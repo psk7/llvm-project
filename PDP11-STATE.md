@@ -4,10 +4,12 @@
 > или в новом чате. ТЗ и проектные решения — в `PDP11.md` (единый источник истины,
 > журнал решений §20). Исходная постановка — `PDPTASK.md`.
 >
-> Контрольная точка обновлена: **2026-12-13 — E1.4 завершён** (восьмеричный
-> лексер MACRO-11 + `.radix`, регрессия X86/Masm/MSP430 зелёная; попутно найдены
-> и закрыты два скрытых бага E1.1: сравнение имён директив без точки и отсутствие
-> `.word`/`.short`). Следующий шаг — E1.5 (локальные метки `n$`).
+> Контрольная точка обновлена: **2026-12-13 — E1.5 завершён** (локальные
+> метки MACRO-11 `n$` с блоками по §18: лексинг, привatisation в
+> `.Lpdp11$<блок>$<n>`, `.enabl/.dsabl lsb`, диагностики; попутно закрыт
+> пробел писателя — мапинг generic-фиксаций `FK_Data_*`; регрессия
+> X86/Masm/MSP430 зелёная; найден и закрыт UB-баг createTok-dangling).
+> Следующий шаг — E1.6 (модель-зависимые формы: предупреждения).
 
 ---
 
@@ -62,7 +64,7 @@ $env:PATH = "E:\etc\msys2\clang64\bin;D:\dev\llvm\llvm-aipdp11-debug\bin;$env:PA
 
 ---
 
-## 3. E1 — ТЕКУЩИЙ СТАТУС (E1.1–E1.4 ЗАВЕРШЕНЫ 2026-12-13)
+## 3. E1 — ТЕКУЩИЙ СТАТУС (E1.1–E1.5 ЗАВЕРШЕНЫ 2026-12-13)
 
 ### 3.1 Созданные файлы (всё в `llvm/lib/Target/PDP11/`)
 
@@ -92,9 +94,11 @@ getRegIndex/getInstSizeInBytes — реализация в PDP11MCTargetDesc.cpp
 
 AsmParser/: `PDP11AsmParser.cpp` — полностью ручной парсер, все 12 форм §1.2,
 feature-гейтинг с сообщением «instruction requires: <feature>», директивы
-.blkw/.blkb/.even/.word/.short/.byte/.radix (E1.4); восьмеричный лексинг
-MACRO-11 включён по умолчанию, выключение `-pdp11-asm-octal=false`
-(E1.4). Disassembler/: `PDP11Disassembler.cpp` — таблицы TableGen + DecodeGenOpSrc/Dst,
+.blkw/.blkb/.even/.word/.short/.byte/.radix (E1.4), локальные метки «n$»
+(§18, E1.5): isLabel-перехват, цепочки «n$: n$: nop», блоки
+(onLabelParsed/секции/.enabl/.dsabl lsb/onEndOfFile), приватные символы
+`.Lpdp11$<блок>$<n>`; восьмеричный лексинг MACRO-11 включён по умолчанию,
+выключение `-pdp11-asm-octal=false` (E1.4). Disassembler/: `PDP11Disassembler.cpp` — таблицы TableGen + DecodeGenOpSrc/Dst,
 DecodeBrTarget/SOBTarget (создают MCConstantExpr абсолютного адреса), DecodeGR16RegisterClass;
 размер = 2×(счётчик потреблённых слов).
 
@@ -198,22 +202,75 @@ AsmParser (CodeGenTypes, MC, MCParser, …), Disassembler (**обязателе�
   MC/AsmParser, 10 шт в MC/X86; после E2 пересобрать llc и убрать этот
   пункт.
 
+### 3.6 E1.5 — локальные метки MACRO-11 «n$» (ЗАВЕРШЁН 2026-12-13)
+
+Реализация (PDP11.md §18):
+- Лексер (`AsmLexer.cpp`, ВЕТКА ТОЛЬКО при LexMacro11Integers): `[0-9]+$`
+  → Identifier «N$» (проверка ПОСЛЕ чтения цифр, ДО маркера точки «.»);
+  слипшийся «10$x» — ошибка лексера с полной цепочкой в тексте.
+  Номер — всегда ДЕСЯТИЧНЫЙ текст (§18, урок §5.32), диапазон 1..65535
+  проверяет парсер. «n$» — часть диалекта: при
+  `-pdp11-asm-octal=false` не лексируется (цифры → число, «$» → мусор).
+- Определение «n$:»: хук `isLabel()` возвращает false для «n$» — иначе
+  общий parseSymbol создал бы НЕприватный символ «10$» (попал бы в
+  ELF symtab; переименовать нельзя — MCSymbol::rename в LLVM 23 НЕТ).
+  parseInstruction разбирает цепочку «10$: 20$: nop» (метки + мнемоника
+  на одной строке) и передаёт маркеры k_LocalLabel;
+  matchAndEmitInstruction эмитит `emitLabel(.Lpdp11$<блок>$<n>)` со
+  сдвигом базы операндов. Директива после метки на той же строке —
+  диагностика «перенесите на новую строку» (зафиксировано в §20).
+- Ссылки («BNE 10$», «MOV #10$,R0», «.word 10$», цели Bcc/SOB/JMP):
+  перехват `parseLSBAwareExpression` в parseGenOp (все 5 точек),
+  parseExprOperand и .word/.short/.byte — до общего parseExpression
+  (общий код создал бы неприватный «10$»; хук parsePrimaryExpr LLVM
+  для ведущего операнда НЕ вызывает).
+- Блоки (§18): обычная метка рвёт — хук onLabelParsed (имена с «.» и
+  temporary/directional «1:» — НЕ рвут); смена секции — parseDirective
+  (.text/.data/.section/.bss/.pushsection/.popsection → closeLSBBlock()
+  + NoMatch); `.enabl lsb`/`.dsabl lsb` — обе закрывают блок,
+  .enabl lsb до .dsabl — метки не рвут (направление — ПО БУКВЕ §18,
+  исторический MACRO-11 инвертирует пару — см. §20); конец файла —
+  onEndOfFile. Незакрытые ссылки при закрытии — ошибка с позицией
+  первой; повторное определение в блоке — ошибка.
+- **Попутно закрыт пробел E1.1 писателя**: `.word 10$` рождает
+  generic-фиксацию FK_Data_2 (не-PCRel символьные фиксации LLVM НЕ
+  резолвит на месте — только absolute) → писатель падал «неизвестный
+  вид». Канон LLVM (проверен на MSP430): релокация пишется НА СЕКЦИЮ
+  (addend = смещение), temp-символы в symtab НЕ попадают. Добавлены:
+  FK_Data_1→R_PDP11_8, FK_Data_2→R_PDP11_16, FK_Data_4→R_PDP11_32
+  (PDP11ELFObjectWriter) + страховочные кейсы в adjustFixupValue.
+  ВАЖНО СЛЕДСТВИЕ: «.word 10$»/«#10$» всегда дают релокацию на секцию
+  (поле 00 00, адденд в .rela) — как у MSP430/X86, так и должно быть.
+- **Найден и закрыт UB-баг**: createTok(InstrName.lower(), …) хранил
+  StringRef во временном std::string (clang-сборка «работала», MSVC
+  давал «неизвестная мнемоника») — теперь передаётся StringRef из
+  буфера лексера (lowercase делает matchMnemonicOpcode).
+- Тесты: `MC/PDP11/{local-labels,local-labels-invalid,
+  local-labels-octal-off,local-labels-relax}.s` — MC/PDP11 8/8 PASS.
+- Регрессия: MC/X86 687/697, MC/MSP430 — все, tools/llvm-ml 21/21,
+  MC/AsmParser — все кроме 6 llc-зависимых; ручные smoke x86
+  ($10/$10$+2/0x10) и msp430 — без изменений. Ручные прогоны n$:
+  блоки/секции/.enabl/.dsabl/010$-нормализация/самоссылка/цепочка
+  «10$: 20$: nop»/релаксация BRCC_FAR через границу — все верны.
+- Отложено (зафиксировано в §20): «каждая вставка inline asm —
+  отдельный блок» — реализуемо только на AsmPrinter-уровне (E3+),
+  на MC-уровне вставок нет; макросы (.macro) с «n$» в теле при
+  множественных вызовах дают повторное определение (MACRO-11
+  перенумеровывает; при необходимости — счётчик блоков на
+  инстанциацию).
+
 ---
 
 ## 4. Что осталось по E1 (по порядку)
 
-1. E1.5: локальные метки MACRO-11 `n$` (§18) + `.enabl/.dsabl lsb` — лексер при
-   включённом флаге разбирает `[0-9]+$` как идентификатор (до radix-ветки!);
-   переименование в `.Lpdp11$<блок>$<n>`; блоки закрываются меткой/секцией/.dsabl.
-   Число `n` ВСЕГДА десятичное (не зависит от восьмеричного режима — §18).
-2. E1.6: предупреждения о модель-зависимых формах `-Wpdp11-model-dependent`
+1. E1.6: предупреждения о модель-зависимых формах `-Wpdp11-model-dependent`
    (`PDP11MCChecks::isModelDependent(MCInst)`; (а)–(д) из §1.4 п.3; (е) — ошибка)
    + сюда же диагностику переполнения imm в emitExtWord (см. §3.4).
-3. E1.7: полный тестовый набор `llvm/test/MC/PDP11/` (encoding всех команд × режимы,
+2. E1.7: полный тестовый набор `llvm/test/MC/PDP11/` (encoding всех команд × режимы,
    ошибки features, octal, relax-branch с границей ±127/128, elf-relocs, wraparound,
    BRCC_FAR) + `llvm/test/MC/Disassembler/PDP11/`; прогон через контрольную сборку
    (llvm-lit.cmd); `lit.local.cfg` не нужен.
-4. Обновить README.md таргета и журнал §20 по итогам E1; убрать «(E1 в работе)».
+3. Обновить README.md таргета и журнал §20 по итогам E1; убрать «(E1 в работе)».
 
 ---
 
@@ -324,6 +381,32 @@ AsmParser (CodeGenTypes, MC, MCParser, …), Disassembler (**обязателе�
     вывод MCObjectStreamer, а не печать ассемблера; CHECK-строки писать
     по фактическому выводу. «4.» в инструкции печатается как значение 4
     (точка — только входная запись).
+34. **«n$» нельзя отдавать общему механизму меток**: хук
+    `MCTargetAsmParser::isLabel()` → false, иначе `parseSymbol("10$")`
+    создаст НЕприватный символ (уйдёт в ELF symtab). Определение тогда
+    попадает в parseInstruction (маркер-операнд) + matchAndEmit
+    (emitLabel). `MCSymbol::rename()` в LLVM 23 УДАЛЁН — переименовать
+    созданный символ нельзя, надо не давать его создавать.
+35. **`createTok(X.lower(), …)` — ДАНГЛИНГ**: StringRef-член операнда
+    указывает во временный std::string; clang-сборка «работает» (UB),
+    MSVC даёт мусор («неизвестная мнемоника»). StringRef-операнды
+    обязаны указывать в стабильный буфер (токен лексера / IDVal
+    вызывающего); приведение к нижнему регистру — внутри матчера.
+36. **Не-PCRel символьная фиксация НЕ резолвится ассемблером**
+    (MCAssembler::evaluateFixup: `IsResolved = Target.isAbsolute()`):
+    «.word символ» / «#символ» ВСЕГДА уходит релокацией — и это канон
+    (проверено на MSP430: релокация пишется НА СЕКЦИЮ, addend =
+    смещение). Следствия: (а) ELFObjectTargetWriter обязан мапить
+    generic FK_Data_1/2/4; (б) temp-символы («.L…») в symtab НЕ
+    попадают даже при релокации; (в) поле в объекте — 00 00 (RELA).
+37. Общий parseExpression НЕ вызывает хук `parsePrimaryExpr` таргета
+    для ВЕДУЩЕГО выражения (только для RHS бинарных) — перехват ссылок
+    «n$» делается в целевом parseGenOp/директивах ДО parseExpression.
+38. PowerShell-обёртки портят проверки: `2>`-редирект пишет UTF-16 c
+    BOM, пайп в FileCheck транскодит кириллицу; ручные прогоны
+    FileCheck — только через `cmd /c … 2> файл` (сырые байты) или через
+    lit. Плюс `Select-Object -First N` обрезает stdout — сверять
+    вывод по полному лог-файлу (не по усечённой консоли).
 
 ---
 
@@ -331,12 +414,15 @@ AsmParser (CodeGenTypes, MC, MCParser, …), Disassembler (**обязателе�
 
 - Файлы-репро и скрипты: `F:\etc\temp\opencode\` (pdp11-e1*.s/.o, t3–t5.s/.o,
   far-fwd-br/far-fwd-bcc/far-bwd/bnd127/bnd128/sob-fwd/odd.s+o, oct-smoke/
-  radix-smoke/invalid-smoke/hexdot/dat/w.s+o, fbuild.cmd, cfg-check.cmd,
-  lit-*.log). Временные — можно чистить, кроме скриптов.
+  radix-smoke/invalid-smoke/hexdot/dat/w.s+o, lsb1/lsb2/lsb5/lsb-e1..e7/
+  lsb-min/w2/w3/tchk/ch1/ch2/nrm/nrm2/cb-chk/msp-l/x-smoke/msp-smoke.s+o,
+  inv-*.txt/lit-*.log, fbuild.cmd, cfg-check.cmd). Временные — можно
+  чистить, кроме скриптов.
 - **Репро-файлы E1.1–E1.3 писались ДО восьмеричного лексера**: числа в них
   теперь читаются восьмерично (значения изменились — это норма диалекта,
-  не баг). Канонические проверки E1.4 — в lit-тестах.
+  не баг). Канонические проверки E1.4/E1.5 — в lit-тестах.
 - Контрольная сборка переконфигурирована (cfg-check.cmd): цели
   X86;MSP430 + PDP11 (для обязательной регрессии ТЗ). В bin добавлены
-  llvm-ml64 (symlink-цель) и пересобранный llvm-mc.
-- `PDP11.md` §20 — запись об E1.4; README таргета обновлён (E1.1–E1.4).
+  llvm-ml64 (symlink-цель) и пересобранные llvm-mc + LLVMMCParser.
+- `PDP11.md` §20 — записи об E1.4 и E1.5; README таргета обновлён
+  (E1.1–E1.5).

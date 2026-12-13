@@ -173,6 +173,16 @@ uint64_t PDP11AsmBackend::adjustFixupValue(const MCFixup &Fixup,
   case PDP11::fixup_pdp11_pc32:
     return Value;
 
+  // Generic-фиксации данных: на практике всегда неразрешённые (см.
+  // ELF-писатель), но маскируем и их — поведение при принудительной
+  // фиксации (.reloc) остаётся осмысленным: little-endian по размеру.
+  case FK_Data_1:
+    return Value & 0xFF;
+  case FK_Data_2:
+    return Value & 0xFFFF;
+  case FK_Data_4:
+    return Value;
+
   default:
     llvm_unreachable("Неизвестный вид фиксации PDP-11");
   }

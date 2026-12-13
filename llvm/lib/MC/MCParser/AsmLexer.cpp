@@ -411,6 +411,8 @@ static std::string radixName(unsigned Radix) {
 ///     [0-9]+. — decimal (trailing period is the decimal marker),
 ///     0x[0-9a-fA-F]+ — hexadecimal,
 ///     digits 8/9 without a period under octal radix — error with a hint.
+///   MACRO-11 local label (same flag, PDP11.md §18):
+///     [0-9]+$ — lexed as an identifier («10$»), decimal by text.
 AsmToken AsmLexer::LexDigit() {
   // MACRO-11 (PDP-11) целые константы (PDP11.md §6.3). Режим включает
   // только таргет PDP-11 (PDP11AsmParser); прочие таргеты идут прежним
@@ -447,6 +449,31 @@ AsmToken AsmLexer::LexDigit() {
     while (isDigit(*CurPtr))
       ++CurPtr;
     StringRef Text(TokStart, CurPtr - TokStart);
+
+    // Локальная метка MACRO-11 «n$» (PDP11.md §18): последовательность
+    // цифр, завершённая «$», лексится как ИДЕНТИФИКАТОР («10$»), а не
+    // число; целевой парсер превращает её в приватный символ
+    // «.Lpdp11$<блок>$<n>». Проверка стоит ДО маркера десятичной
+    // записи: номер метки — всегда десятичный ТЕКСТ (§18), он не
+    // зависит ни от radix, ни от точки («10$» и «010$» — метка 10).
+    if (*CurPtr == '$') {
+      ++CurPtr;
+      // Символ, слипшийся с меткой («10$x»), — не локальная метка
+      // и не число; в сообщение включается вся слипшаяся цепочка,
+      // иначе диагностика показывала бы «'10$'» и вводила в заблуждение.
+      if (isIdentifierChar(*CurPtr, AllowAtInIdentifier,
+                           AllowHashInIdentifier)) {
+        while (isIdentifierChar(*CurPtr, AllowAtInIdentifier,
+                                AllowHashInIdentifier))
+          ++CurPtr;
+        return ReturnError(TokStart,
+                           "invalid MACRO-11 local label '" +
+                               StringRef(TokStart, CurPtr - TokStart).str() +
+                               "': a local label is digits followed by '$'");
+      }
+      return AsmToken(AsmToken::Identifier,
+                      StringRef(TokStart, CurPtr - TokStart));
+    }
 
     // Завершающая точка — десятичная запись; потребляем её в токен.
     if (*CurPtr == '.') {

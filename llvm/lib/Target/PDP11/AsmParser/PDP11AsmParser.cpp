@@ -23,13 +23,17 @@
 // Восьмеричные константы MACRO-11 — E1.4 (§6.3): «голые» числа восьмеричные,
 // «N.» — десятичные, «0x» — шестнадцатеричные (лексер AsmLexer, флаг
 // LexMacro11Integers; отключение -pdp11-asm-octal=false; директива .radix).
-// Локальные метки n$ — этап E1.5 (§18).
+// Локальные метки MACRO-11 «n$» — E1.5 (§18): блоки, привatisation в
+// невидимые .Lpdp11$<блок>$<n>, .enabl/.dsabl lsb, ссылки вперёд/назад.
 //
 //===----------------------------------------------------------------------===//
 
 #include "MCTargetDesc/PDP11BaseInfo.h"
 #include "MCTargetDesc/PDP11MCTargetDesc.h"
 #include "TargetInfo/PDP11TargetInfo.h"
+#include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCExpr.h"
 #include "llvm/MC/MCInst.h"
@@ -75,10 +79,11 @@ namespace {
 class PDP11Operand : public MCParsedAsmOperand {
 public:
   enum KindTy {
-    k_Tok,   ///< мнемоника (нулевой элемент списка)
-    k_Reg,   ///< простой регистр (JSR R, SOB R, RTS R, FIS R)
-    k_GenOp, ///< общий операнд: {mode, reg, ext}
-    k_Imm    ///< число или выражение (MARK/EMT/TRAP, цели переходов)
+    k_Tok,        ///< мнемоника (нулевой элемент списка)
+    k_Reg,        ///< простой регистр (JSR R, SOB R, RTS R, FIS R)
+    k_GenOp,      ///< общий операнд: {mode, reg, ext}
+    k_Imm,        ///< число или выражение (MARK/EMT/TRAP, цели переходов)
+    k_LocalLabel  ///< определение локальной метки MACRO-11 «n$:» (§18, E1.5)
   };
 
 private:
@@ -95,6 +100,7 @@ private:
     MCRegister Reg;
     GenOpTy GenOp;
     const MCExpr *Imm;
+    uint64_t LabelN;      ///< номер локальной метки «n$» (десятичный)
   };
 
   SMLoc Start, End;
@@ -109,6 +115,8 @@ public:
       : Kind(k_GenOp), GenOp({Mode, R, Ext}), Start(S), End(E) {}
   PDP11Operand(const MCExpr *Expr, SMLoc const &S, SMLoc const &E)
       : Kind(k_Imm), Imm(Expr), Start(S), End(E) {}
+  PDP11Operand(KindTy K, uint64_t N, SMLoc const &S, SMLoc const &E)
+      : Kind(K), LabelN(N), Start(S), End(E) {}
 
   /// Общий операнд -> три MCOperand (mode, reg, ext) — контракт GenOp (§6.1).
   void addGenOpOperands(MCInst &Inst) const {
@@ -146,6 +154,7 @@ public:
   unsigned getMode() const { return GenOp.Mode; }
   MCRegister getGenReg() const { return GenOp.Reg; }
   StringRef getToken() const { return Tok; }
+  uint64_t getLocalLabel() const { return LabelN; }
 
   //--- Реализация интерфейса MCParsedAsmOperand ---
   bool isToken() const override { return Kind == k_Tok; }
@@ -175,12 +184,30 @@ public:
                                                   SMLoc E) {
     return std::make_unique<PDP11Operand>(Expr, S, E);
   }
+  /// Маркер определения локальной метки «n$:» (§18): сам символ
+  /// создаётся и эмитится в matchAndEmitInstruction.
+  static std::unique_ptr<PDP11Operand> createLocalLabel(uint64_t N, SMLoc S,
+                                                        SMLoc E) {
+    return std::make_unique<PDP11Operand>(k_LocalLabel, N, S, E);
+  }
 };
 
 /// Парсер ассемблера PDP-11.
 class PDP11AsmParser : public MCTargetAsmParser {
   MCAsmParser &Parser;
   const MCRegisterInfo *MRI;
+
+  //===--------------------------------------------------------------------===//
+  // Локальные метки MACRO-11 «n$» (PDP11.md §18, E1.5)
+  //===--------------------------------------------------------------------===//
+  /// Счётчик блоков локальных символов (блок = область видимости «n$»).
+  unsigned LSBBlock = 0;
+  /// Действие «.enabl lsb»: обычные метки не разрывают блок до «.dsabl lsb».
+  bool LSBIgnoreLabels = false;
+  /// Номера «n$», определённые в текущем блоке.
+  SmallVector<unsigned, 16> LSBDefined;
+  /// Незакрытые ссылки текущего блока: {номер, позиция первой ссылки}.
+  SmallVector<std::pair<unsigned, SMLoc>, 16> LSBPending;
 
   bool matchAndEmitInstruction(SMLoc IDLoc, unsigned &Opcode,
                                 OperandVector &Operands, MCStreamer &Out,
@@ -195,6 +222,18 @@ class PDP11AsmParser : public MCTargetAsmParser {
                         SMLoc NameLoc, OperandVector &Operands) override;
 
   ParseStatus parseDirective(AsmToken DirectiveID) override;
+
+  /// «n$» не отдаём общему механизму меток (§18): иначе будет создан
+  /// НЕприватный символ «10$», попадающий в таблицу символов ELF.
+  /// Определение обрабатывает сам PDP11AsmParser (parseInstruction).
+  bool isLabel(AsmToken &Token) override;
+
+  /// Обычная (неприватная) метка закрывает блок локальных символов (§18);
+  /// имена с «.» (метки компилятора) и временные (directional «1:») — нет.
+  void onLabelParsed(MCSymbol *Symbol) override;
+
+  /// Конец файла закрывает последний блок: незакрытые ссылки — ошибка.
+  void onEndOfFile() override;
 
   /// Разбор одного операнда (GenOp / регистр / число/выражение).
   bool parseOneOperand(OperandVector &Operands);
@@ -218,6 +257,33 @@ class PDP11AsmParser : public MCTargetAsmParser {
 
   /// Ожидание закрывающей скобки «)».
   bool expectRParen(SMLoc Loc);
+
+  /// Текст — имя локальной метки MACRO-11 «цифры$»? Возвращает десятичный
+  /// номер (по тексту, не зависит от radix — §18 и урок §5.32).
+  static bool isMacro11LocalLabel(StringRef Text, uint64_t &N);
+
+  /// Разбор и проверка номера «n$» (диапазон 1..65535, §18).
+  /// По ошибке печатает диагностику и возвращает false.
+  bool parseLocalLabelNumber(StringRef Text, SMLoc Loc, uint64_t &N) const;
+
+  /// Приватный символ блока для метки «n$»: «.Lpdp11$<блок>$<n>».
+  /// Имя начинается с «.L», поэтому в таблицу символов ELF не попадает.
+  /// Незакрытая ссылка регистрируется в LSBPending.
+  MCSymbol *getOrCreateLSBSymbol(uint64_t N, SMLoc RefLoc);
+
+  /// Определение «n$:» (из matchAndEmitInstruction): регистрация в
+  /// блоке (повторное определение — ошибка) и emitLabel.
+  bool emitLSBLabelDefinition(uint64_t N, SMLoc Loc, MCStreamer &Out);
+
+  /// Закрытие блока локальных символов (§18): незакрытые ссылки —
+  /// ошибка с позицией первой; сброс таблиц и новый номер блока.
+  void closeLSBBlock();
+
+  /// Разбор выражения с поддержкой ссылок «n$» (§18): токен-идентификатор
+  /// вида «цифры$» превращается в ссылку на приватный символ текущего
+  /// блока; иначе — общий parseExpression. Применяется во всех позициях
+  /// операндов и в списках .word/.short/.byte.
+  bool parseLSBAwareExpression(const MCExpr *&E, SMLoc &EndLoc);
 
   MCAsmParser &getParser() const { return Parser; }
   AsmLexer &getLexer() const { return Parser.getLexer(); }
@@ -261,6 +327,41 @@ static std::optional<MCRegister> matchRegName(StringRef Name) {
   if (Found == MCRegister::NoRegister)
     return std::nullopt;
   return Found;
+}
+
+/// Текст — имя локальной метки MACRO-11 «цифры$» (§18)? Номер всегда
+/// ДЕСЯТИЧНЫЙ по тексту и не зависит ни от radix, ни от маркера точки
+/// («10$» == «010$» — метка 10); диапазон 1..65535 проверяется выше.
+/// При переполнении возвращает заведомо недопустимый номер (70000),
+/// который диагностируется как «вне диапазона».
+bool PDP11AsmParser::isMacro11LocalLabel(StringRef Text, uint64_t &N) {
+  N = 0;
+  if (!Text.ends_with("$"))
+    return false;
+  StringRef Digits = Text.drop_back(1);
+  if (Digits.empty())
+    return false;
+  for (char C : Digits)
+    if (C < '0' || C > '9')
+      return false;
+  // Переполнение uint64 практически недостижимо, но на всякий случай
+  // отнесём номер к заведомо недопустимым.
+  if (Digits.getAsInteger(10, N))
+    N = 70000;
+  return true;
+}
+
+bool PDP11AsmParser::parseLocalLabelNumber(StringRef Text, SMLoc Loc,
+                                           uint64_t &N) const {
+  // isMacro11LocalLabel уже подтверждён вызывающим; здесь — диапазон §18.
+  if (N < 1 || N > 65535) {
+    SmallString<72> Msg;
+    raw_svector_ostream(Msg) << "номер локальной метки «" << Text
+                             << "» вне диапазона 1..65535";
+    getParser().Error(Loc, Msg.str());
+    return false;
+  }
+  return true;
 }
 
 /// Текущий лексический токен — регистр? (без потребления)
@@ -307,6 +408,117 @@ bool PDP11AsmParser::expectRParen(SMLoc Loc) {
   return false;
 }
 
+//===----------------------------------------------------------------------===//
+// Локальные метки MACRO-11 «n$» (§18)
+//===----------------------------------------------------------------------===//
+
+bool PDP11AsmParser::isLabel(AsmToken &Token) {
+  // «n$» (в режиме MACRO-11) не отдаём общему механизму меток: parseSymbol
+  // создал бы НЕприватный символ «10$», попадающий в таблицу символов ELF,
+  // а ссылка «BNE 10$» уходила бы на другой (.Lpdp11$…) символ. Обрабатывает
+  // определение сам парсер — parseInstruction/matchAndEmitInstruction.
+  if (PDP11AsmOctal && Token.is(AsmToken::Identifier)) {
+    uint64_t N;
+    if (isMacro11LocalLabel(Token.getString(), N))
+      return false;
+  }
+  return true;
+}
+
+void PDP11AsmParser::onLabelParsed(MCSymbol *Symbol) {
+  // Закрытие блока локальных символов (§18): обычная метка начинает
+  // новый блок. НЕ закрывают блок:
+  //  * имена, начинающиеся с «.» — метки компилятора (.L…) и наши
+  //    приватные «.Lpdp11$…» (иначе смешение с кодом компилятора
+  //    ломало бы блоки);
+  //  * временные символы — GNU-directional «1:» (их имена не имеют
+  //    «.»-префикса, но это тоже локальные метки — «наравне», §18);
+  //  * любые метки при действующем «.enabl lsb».
+  if (LSBIgnoreLabels)
+    return;
+  if (Symbol->isTemporary())
+    return;
+  if (Symbol->getName().starts_with("."))
+    return;
+  closeLSBBlock();
+}
+
+void PDP11AsmParser::onEndOfFile() {
+  // Последний блок закрывается концом файла: незакрытые ссылки — ошибка.
+  closeLSBBlock();
+}
+
+MCSymbol *PDP11AsmParser::getOrCreateLSBSymbol(uint64_t N, SMLoc RefLoc) {
+  // Приватное детерминированное имя: ссылка и определение в одном блоке
+  // сходятся на одном символе; «.L»-префикс исключает его из ELF symtab.
+  SmallString<40> Name;
+  raw_svector_ostream(Name) << ".Lpdp11$" << LSBBlock << "$" << N;
+  MCSymbol *Sym = getContext().getOrCreateSymbol(Name);
+  // Определённая метка не требует отложенной проверки; для прочих
+  // запоминаем позицию ПЕРВОЙ ссылки (для диагностики при закрытии).
+  if (!is_contained(LSBDefined, (unsigned)N) &&
+      none_of(LSBPending, [N](const auto &P) { return P.first == N; }))
+    LSBPending.push_back({(unsigned)N, RefLoc});
+  return Sym;
+}
+
+bool PDP11AsmParser::emitLSBLabelDefinition(uint64_t N, SMLoc Loc,
+                                            MCStreamer &Out) {
+  // Повторное определение в том же блоке — ошибка (§18).
+  if (is_contained(LSBDefined, (unsigned)N)) {
+    SmallString<72> Msg;
+    raw_svector_ostream(Msg) << "локальная метка «" << N
+                             << "$» уже определена в этом блоке";
+    getParser().Error(Loc, Msg.str());
+    return true;
+  }
+  // Регистрируем определение ДО создания символа: getOrCreateLSBSymbol
+  // записывает в незакрытые ссылки только неопределённые метки.
+  LSBDefined.push_back((unsigned)N);
+  // Ссылки на n в этом блоке закрыты определением.
+  llvm::erase_if(LSBPending,
+                 [N](const auto &P) { return P.first == (unsigned)N; });
+  MCSymbol *Sym = getOrCreateLSBSymbol(N, Loc);
+  Out.emitLabel(Sym, Loc);
+  return false;
+}
+
+void PDP11AsmParser::closeLSBBlock() {
+  // Незакрытые ссылки — ошибка с позицией первой (§18).
+  if (!LSBPending.empty()) {
+    auto [N, Loc] = LSBPending.front();
+    SmallString<80> Msg;
+    raw_svector_ostream(Msg) << "локальная метка «" << N
+                             << "$» не определена в блоке";
+    getParser().Error(Loc, Msg.str());
+  }
+  LSBPending.clear();
+  LSBDefined.clear();
+  ++LSBBlock;
+}
+
+bool PDP11AsmParser::parseLSBAwareExpression(const MCExpr *&E,
+                                             SMLoc &EndLoc) {
+  // Ссылка на локальную метку MACRO-11 — идентификатор «цифры$».
+  // Общий parsePrimaryExpr создал бы по этому имени неприватный символ
+  // «10$», поэтому перехватываем до него (§18).
+  if (PDP11AsmOctal && getLexer().is(AsmToken::Identifier)) {
+    uint64_t N;
+    if (isMacro11LocalLabel(getLexer().getTok().getString(), N)) {
+      SMLoc StartLoc = getLexer().getLoc();
+      if (!parseLocalLabelNumber(getLexer().getTok().getString(), StartLoc,
+                                 N))
+        return true;
+      MCSymbol *Sym = getOrCreateLSBSymbol(N, StartLoc);
+      getLexer().Lex(); // «n$»
+      E = MCSymbolRefExpr::create(Sym, getContext());
+      EndLoc = getLexer().getLoc();
+      return false;
+    }
+  }
+  return getParser().parseExpression(E, EndLoc);
+}
+
 /// Разбор общего операнда GenOp (§1.2). Грамматика (по первому токену):
 ///   '#' expr                         -> (2, PC)     [#n]
 ///   '@' '#' expr                      -> (3, PC)     [@#A]
@@ -331,7 +543,7 @@ bool PDP11AsmParser::parseGenOp(OperandVector &Operands) {
     getLexer().Lex(); // '#'
     const MCExpr *E;
     SMLoc EndLoc;
-    if (getParser().parseExpression(E, EndLoc))
+    if (parseLSBAwareExpression(E, EndLoc))
       return true;
     Operands.push_back(PDP11Operand::createGenOp(
         PDP11::encodeMode(PDP11::AM_Imm), PDP11::R7, E, S, EndLoc));
@@ -348,7 +560,7 @@ bool PDP11AsmParser::parseGenOp(OperandVector &Operands) {
       getLexer().Lex(); // '#'
       const MCExpr *E;
       SMLoc EndLoc;
-      if (getParser().parseExpression(E, EndLoc))
+      if (parseLSBAwareExpression(E, EndLoc))
         return true;
       Operands.push_back(PDP11Operand::createGenOp(
           PDP11::encodeMode(PDP11::AM_Abs), PDP11::R7, E, S, EndLoc));
@@ -412,7 +624,7 @@ bool PDP11AsmParser::parseGenOp(OperandVector &Operands) {
     // …иначе «@A» / «@X(Rn)» — косвенный относительный (режим 77/7).
     const MCExpr *E;
     SMLoc EndLoc;
-    if (getParser().parseExpression(E, EndLoc))
+    if (parseLSBAwareExpression(E, EndLoc))
       return true;
     if (getLexer().getTok().is(AsmToken::LParen)) {
       getLexer().Lex(); // '('
@@ -495,7 +707,7 @@ bool PDP11AsmParser::parseGenOp(OperandVector &Operands) {
   // --- «X(Rn)» / «A» : режимы 6 (индексный / относительный) ---------------
   const MCExpr *E;
   SMLoc EndLoc;
-  if (getParser().parseExpression(E, EndLoc))
+  if (parseLSBAwareExpression(E, EndLoc))
     return true;
   if (getLexer().getTok().is(AsmToken::LParen)) {
     getLexer().Lex(); // '('
@@ -535,7 +747,7 @@ bool PDP11AsmParser::parseExprOperand(OperandVector &Operands) {
   SMLoc S = getLexer().getLoc();
   const MCExpr *E;
   SMLoc EndLoc;
-  if (getParser().parseExpression(E, EndLoc))
+  if (parseLSBAwareExpression(E, EndLoc))
     return true;
   Operands.push_back(PDP11Operand::createImm(E, S, EndLoc));
   return false;
@@ -557,6 +769,83 @@ bool PDP11AsmParser::parseOneOperand(OperandVector &Operands) {
 bool PDP11AsmParser::parseInstruction(ParseInstructionInfo &Info,
                                       StringRef Name, SMLoc NameLoc,
                                       OperandVector &Operands) {
+  // Определение локальных меток MACRO-11 «n$:» (§18, E1.5). Сюда
+  // statement попадает потому, что isLabel() отклоняет «n$» для общего
+  // механизма меток (иначе был бы создан неприватный символ «10$»).
+  // MACRO-11 допускает и цепочку меток, и инструкцию на той же строке:
+  //   «10$:» / «10$: 20$:» / «10$: NOP». Директива после метки на той же
+  // строке не поддерживается — просим перенести на новую строку.
+  if (PDP11AsmOctal) {
+    uint64_t N;
+    if (isMacro11LocalLabel(Name, N)) {
+      // Первая метка строки.
+      if (!parseLocalLabelNumber(Name, NameLoc, N))
+        return true;
+      if (getLexer().isNot(AsmToken::Colon)) {
+        getParser().Error(NameLoc, "локальная метка «" + Name +
+                                       "» ожидает «:» (определение)");
+        return true;
+      }
+      getLexer().Lex(); // ':'
+      Operands.push_back(PDP11Operand::createLocalLabel(N, NameLoc,
+                                                        getLexer().getLoc()));
+      // Продолжение цепочки «10$: 20$: …».
+      while (getLexer().is(AsmToken::Identifier)) {
+        uint64_t N2;
+        StringRef Next = getLexer().getTok().getString();
+        if (!isMacro11LocalLabel(Next, N2))
+          break;
+        SMLoc NextLoc = getLexer().getLoc();
+        if (!parseLocalLabelNumber(Next, NextLoc, N2))
+          return true;
+        getLexer().Lex(); // «n$»
+        if (getLexer().isNot(AsmToken::Colon)) {
+          getParser().Error(NextLoc,
+                            "локальная метка «" + Next +
+                                "» ожидает «:» (определение)");
+          return true;
+        }
+        getLexer().Lex(); // ':'
+        Operands.push_back(
+            PDP11Operand::createLocalLabel(N2, NextLoc, getLexer().getLoc()));
+      }
+      // Хвост строки: либо конец, либо инструкция (метки уже сняты).
+      if (!getLexer().is(AsmToken::EndOfStatement)) {
+        if (getLexer().isNot(AsmToken::Identifier) ||
+            getLexer().getTok().getString().starts_with(".")) {
+          getParser().Error(getLexer().getLoc(),
+                            "после «n$:» допускается только инструкция; "
+                            "директиву перенесите на новую строку");
+          return true;
+        }
+        // NB: имя хранится как StringRef в буфер лексера (стабилен до
+        // конца разбора); к нижнему регистру приводит сам
+        // matchMnemonicOpcode — копия через .lower() создала бы
+        // временный буфер и «висячий» StringRef (UB, MSVC ловит сразу).
+        StringRef InstrName = getLexer().getTok().getString();
+        SMLoc InstrLoc = getLexer().getLoc();
+        getLexer().Lex(); // мнемоника
+        Operands.push_back(PDP11Operand::createTok(InstrName, InstrLoc));
+        // Операнды через запятую до конца строки.
+        if (!getLexer().is(AsmToken::EndOfStatement)) {
+          while (true) {
+            if (parseGenOp(Operands))
+              return true;
+            if (getLexer().is(AsmToken::EndOfStatement))
+              break;
+            if (getLexer().is(AsmToken::Comma)) {
+              getLexer().Lex();
+              continue;
+            }
+            return TokError("ожидается «,» или конец инструкции");
+          }
+        }
+      }
+      getLexer().Lex(); // EndOfStatement
+      return false;
+    }
+  }
+
   Operands.push_back(PDP11Operand::createTok(Name, NameLoc));
 
   // Операнды через запятую до конца строки.
@@ -703,7 +992,26 @@ bool PDP11AsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned &,
                                              MCStreamer &Out, uint64_t &,
                                              bool MatchingInlineAsm) {
   assert(!Operands.empty() && "Пустой список операндов");
-  auto &MnemonicOp = static_cast<PDP11Operand &>(*Operands[0]);
+
+  // Определения локальных меток MACRO-11 «n$:» (§18): parseInstruction
+  // передал их маркерами k_LocalLabel в начале строки («10$: 20$: NOP»).
+  // Побочные действия здесь: регистрация определения в блоке (повторное
+  // определение — ошибка) и emitLabel приватного символа.
+  size_t Base = 0;
+  while (Base < Operands.size() &&
+         static_cast<PDP11Operand &>(*Operands[Base]).getKind() ==
+             PDP11Operand::k_LocalLabel) {
+    auto &LblOp = static_cast<PDP11Operand &>(*Operands[Base]);
+    if (emitLSBLabelDefinition(LblOp.getLocalLabel(), LblOp.getStartLoc(),
+                               Out))
+      return true;
+    ++Base;
+  }
+  // Строка была только метками («10$:») — инструкции нет.
+  if (Base == Operands.size())
+    return false;
+
+  auto &MnemonicOp = static_cast<PDP11Operand &>(*Operands[Base]);
   assert(MnemonicOp.getKind() == PDP11Operand::k_Tok);
 
   unsigned Opcode = matchMnemonicOpcode(MnemonicOp.getToken());
@@ -750,10 +1058,10 @@ bool PDP11AsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned &,
   MCInst Inst;
   Inst.setOpcode(Opcode);
 
-  // Число разобранных операндов (без мнемоники).
-  size_t N = Operands.size() - 1;
+  // Число разобранных операндов (без мнемоники; метки «n$» уже сняты).
+  size_t N = Operands.size() - Base - 1;
   auto GetOp = [&](size_t I) -> PDP11Operand & {
-    return static_cast<PDP11Operand &>(*Operands[I + 1]);
+    return static_cast<PDP11Operand &>(*Operands[Base + 1 + I]);
   };
 
   /// Выражение цели/константы из операнда: GenOp-режим 67 (голое выражение)
@@ -880,15 +1188,66 @@ bool PDP11AsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned &,
 /// Целевые директивы (§6.3): .blkw n (= .space 2n), .blkb n, .even
 /// (= .p2align 1), .word/.short/.byte (списки значений; в LLVM их
 /// разбирает таргет, как в MSP430), .radix 8|10 (переключение radix
-/// «голых» чисел, E1.4). Остальные — общий набор GNU.
+/// «голых» чисел, E1.4), .enabl/.dsabl lsb (локальные метки, §18).
+/// Остальные — общий набор GNU.
 /// ВАЖНО: имя директивы приходит С ВЕДУЩЕЙ ТОЧКОЙ (токен «.blkw» целиком,
 /// как у MSP430: IDVal.lower() == ".long"), сравнивать нужно с точкой.
 ParseStatus PDP11AsmParser::parseDirective(AsmToken DirectiveID) {
   StringRef IDVal = DirectiveID.getIdentifier();
   SMLoc DirLoc = DirectiveID.getLoc();
 
+  // Смена секции (§18: «.section»/«.text»/«.data») закрывает блок
+  // локальных меток MACRO-11; .bss/.pushsection/.popsection добавлены
+  // по смыслу (тоже границы секций). Саму директиву разбирает общий
+  // парсер — здесь только закрытие блока (NoMatch пропускает далее).
+  if (IDVal.equals_insensitive(".text") || IDVal.equals_insensitive(".data") ||
+      IDVal.equals_insensitive(".section") ||
+      IDVal.equals_insensitive(".bss") ||
+      IDVal.equals_insensitive(".pushsection") ||
+      IDVal.equals_insensitive(".popsection")) {
+    closeLSBBlock();
+    return ParseStatus::NoMatch;
+  }
+
+  // .enabl lsb / .dsabl lsb — управление разрывом блоков обычными
+  // метками (§18). Обе директивы ЗАКРЫВАЮТ текущий блок; после
+  // «.enabl lsb» и до «.dsabl lsb» обычные метки блок не разрывают.
+  // Направление переключателя — по букве §18 (согласовано); исторический
+  // MACRO-11 инвертирует смысл пары (.DSABL LSB снимает разрыв), при
+  // необходимости инверсии меняется одна строка (LSBIgnoreLabels=Enable).
+  if (IDVal.equals_insensitive(".enabl") ||
+      IDVal.equals_insensitive(".dsabl")) {
+    bool Enable = IDVal.equals_insensitive(".enabl");
+    if (getLexer().isNot(AsmToken::Identifier) ||
+        !getLexer().getTok().getString().equals_insensitive("lsb")) {
+      getParser().Error(getLexer().getLoc(),
+                        "поддерживается только «.enabl lsb» / «.dsabl lsb»");
+      return ParseStatus::Failure;
+    }
+    getLexer().Lex(); // «lsb»
+    if (getLexer().isNot(AsmToken::EndOfStatement)) {
+      getParser().Error(getLexer().getLoc(),
+                        "после «.enabl/.dsabl lsb» ожидается конец строки");
+      return ParseStatus::Failure;
+    }
+    getLexer().Lex(); // конец строки
+    closeLSBBlock();
+    LSBIgnoreLabels = Enable;
+    return ParseStatus::Success;
+  }
+
   if (IDVal.equals_insensitive(".blkw") || IDVal.equals_insensitive(".blkb")) {
     bool IsWords = IDVal.equals_insensitive(".blkw");
+    // Размер — число; локальная метка «n$» здесь бессмысленна и, не будучи
+    // перехваченной, породила бы мусорный неприватный символ (§18).
+    if (PDP11AsmOctal && getLexer().is(AsmToken::Identifier)) {
+      uint64_t N;
+      if (isMacro11LocalLabel(getLexer().getTok().getString(), N)) {
+        getParser().Error(getLexer().getLoc(),
+                          "размер блока не может быть локальной меткой «n$»");
+        return ParseStatus::Failure;
+      }
+    }
     int64_t Count;
     if (getParser().parseAbsoluteExpression(Count))
       return ParseStatus::Failure;
@@ -912,13 +1271,15 @@ ParseStatus PDP11AsmParser::parseDirective(AsmToken DirectiveID) {
   // .word/.short (2 байта) и .byte (1 байт): списки выражений через
   // запятую. В LLVM это НЕ generic-директивы (их разбирает таргет,
   // как в MSP430); числа подчиняются режиму MACRO-11 (§6.3):
-  // «.word 177776» — восьмеричное, «.word 65535.» — десятичное.
+  // «.word 177776» — восьмеричное, «.word 65535.» — десятичное,
+  // «.word 10$» — ссылка на локальную метку (§18).
   if (IDVal.equals_insensitive(".word") || IDVal.equals_insensitive(".short") ||
       IDVal.equals_insensitive(".byte")) {
     unsigned Size = IDVal.equals_insensitive(".byte") ? 1 : 2;
     auto parseOne = [&]() -> bool {
       const MCExpr *Value;
-      if (getParser().parseExpression(Value))
+      SMLoc ValueEndLoc;
+      if (parseLSBAwareExpression(Value, ValueEndLoc))
         return true;
       getStreamer().emitValue(Value, Size, DirLoc);
       return false;

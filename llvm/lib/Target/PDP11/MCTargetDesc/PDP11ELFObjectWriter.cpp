@@ -32,6 +32,21 @@ unsigned PDP11ELFObjectWriter::getRelocType(const MCFixup &Fixup,
   default:
     report_fatal_error("PDP11: неизвестный вид фиксации в ELF-писателе");
 
+  // Generic-фиксации данных (FK_Data_*): приходят из директив значений
+  // (.byte/.word/.short) на неразрешимые на этапе ассемблирования
+  // выражения. По канону LLVM (как MSP430/X86) релокация на локальный
+  // или временный символ записывается НА СЕКЦИЮ с аддендом-смещением
+  // (ELFObjectWriter::recordRelocation), поэтому временные символы
+  // «.Lpdp11$…» (§18) в таблицу символов не попадают.
+  case FK_Data_1:
+    return ELF::R_PDP11_8;
+
+  case FK_Data_2:
+    return ELF::R_PDP11_16;
+
+  case FK_Data_4:
+    return ELF::R_PDP11_32;
+
   case PDP11::fixup_pdp11_16:
     return ELF::R_PDP11_16;
 
