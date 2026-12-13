@@ -20,7 +20,10 @@
 // Feature-гейтинг: mul/eis/fis/mxps/vm1 с сообщением
 // «instruction requires: <feature>».
 //
-// Восьмеричные константы и метки n$ — этапы E1.4/E1.5 (§6.3, §18).
+// Восьмеричные константы MACRO-11 — E1.4 (§6.3): «голые» числа восьмеричные,
+// «N.» — десятичные, «0x» — шестнадцатеричные (лексер AsmLexer, флаг
+// LexMacro11Integers; отключение -pdp11-asm-octal=false; директива .radix).
+// Локальные метки n$ — этап E1.5 (§18).
 //
 //===----------------------------------------------------------------------===//
 
@@ -40,11 +43,23 @@
 #include "llvm/MC/MCSymbol.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Casting.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Compiler.h"
 #include "llvm/Support/raw_ostream.h"
 #include <optional>
 
 using namespace llvm;
+
+// Восьмеричный лексинг MACRO-11 (PDP11.md §6.3): по умолчанию включён —
+// «голые» числа читаются восьмерично, «N.» — десятично, «0x» —
+// шестнадцатерично. Опция `-mllvm -pdp11-asm-octal=false` возвращает
+// стандартную десятичную интерпретацию (совместимость с GNU-стилем);
+// директива «.radix» при выключенной опции недоступна.
+static cl::opt<bool> PDP11AsmOctal(
+    "pdp11-asm-octal",
+    cl::desc("PDP-11: lex bare integers as MACRO-11 octal "
+             "('N.' is decimal, '0x' is hex)"),
+    cl::init(true));
 
 // Коды инструкций/регистров из TableGen.
 #define GET_INSTRINFO_ENUM
@@ -125,7 +140,7 @@ public:
   }
 
   KindTy getKind() const { return Kind; }
-  MCRegister getReg() const { return Reg; }
+  MCRegister getReg() const override { return Reg; }
   const MCExpr *getImm() const { return Imm; }
   const MCExpr *getExt() const { return GenOp.Ext; }
   unsigned getMode() const { return GenOp.Mode; }
@@ -215,6 +230,10 @@ public:
     MRI = getContext().getRegisterInfo();
     // Доступные feature-биты (для гейтинга инструкций расширений).
     setAvailableFeatures(STI.getFeatureBits());
+    // Восьмеричный лексинг MACRO-11 (§6.3): включён по умолчанию,
+    // отключается опцией -pdp11-asm-octal=false (для остальных таргетов
+    // флаг лексера не выставляется вовсе).
+    getLexer().setLexMacro11Integers(PDP11AsmOctal);
   }
 };
 
@@ -859,13 +878,17 @@ bool PDP11AsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned &,
 //===----------------------------------------------------------------------===//
 
 /// Целевые директивы (§6.3): .blkw n (= .space 2n), .blkb n, .even
-/// (= .p2align 1). Остальные — общий набор GNU (E1.4 добавит .radix).
+/// (= .p2align 1), .word/.short/.byte (списки значений; в LLVM их
+/// разбирает таргет, как в MSP430), .radix 8|10 (переключение radix
+/// «голых» чисел, E1.4). Остальные — общий набор GNU.
+/// ВАЖНО: имя директивы приходит С ВЕДУЩЕЙ ТОЧКОЙ (токен «.blkw» целиком,
+/// как у MSP430: IDVal.lower() == ".long"), сравнивать нужно с точкой.
 ParseStatus PDP11AsmParser::parseDirective(AsmToken DirectiveID) {
   StringRef IDVal = DirectiveID.getIdentifier();
   SMLoc DirLoc = DirectiveID.getLoc();
 
-  if (IDVal.equals_insensitive("blkw") || IDVal.equals_insensitive("blkb")) {
-    bool IsWords = IDVal.equals_insensitive("blkw");
+  if (IDVal.equals_insensitive(".blkw") || IDVal.equals_insensitive(".blkb")) {
+    bool IsWords = IDVal.equals_insensitive(".blkw");
     int64_t Count;
     if (getParser().parseAbsoluteExpression(Count))
       return ParseStatus::Failure;
@@ -878,11 +901,63 @@ ParseStatus PDP11AsmParser::parseDirective(AsmToken DirectiveID) {
     return ParseStatus::Success;
   }
 
-  if (IDVal.equals_insensitive("even")) {
+  if (IDVal.equals_insensitive(".even")) {
     // Выравнивание на слово (§6.3): .even = .p2align 1.
     getStreamer().emitValueToAlignment(Align(2), /*Value=*/0,
                                         /*ValueSize=*/1,
                                         /*MaxBytesToEmit=*/0);
+    return ParseStatus::Success;
+  }
+
+  // .word/.short (2 байта) и .byte (1 байт): списки выражений через
+  // запятую. В LLVM это НЕ generic-директивы (их разбирает таргет,
+  // как в MSP430); числа подчиняются режиму MACRO-11 (§6.3):
+  // «.word 177776» — восьмеричное, «.word 65535.» — десятичное.
+  if (IDVal.equals_insensitive(".word") || IDVal.equals_insensitive(".short") ||
+      IDVal.equals_insensitive(".byte")) {
+    unsigned Size = IDVal.equals_insensitive(".byte") ? 1 : 2;
+    auto parseOne = [&]() -> bool {
+      const MCExpr *Value;
+      if (getParser().parseExpression(Value))
+        return true;
+      getStreamer().emitValue(Value, Size, DirLoc);
+      return false;
+    };
+    if (getParser().parseMany(parseOne))
+      return ParseStatus::Failure;
+    return ParseStatus::Success;
+  }
+
+  // .radix 8|10 — переключение radix «голых» чисел MACRO-11 (§6.3).
+  // Аргумент всегда читается ДЕСЯТИЧНЫМ текстом токена (независимо от
+  // текущего режима лексинга): иначе «.radix 10» при восьмеричном режиме
+  // означало бы восемь и переключиться на десятичный было бы невозможно.
+  // Запись «10.» также допускается (точка — маркер десятичной записи).
+  if (IDVal.equals_insensitive(".radix")) {
+    if (!PDP11AsmOctal) {
+      getParser().Error(DirLoc,
+                        "«.radix» требует восьмеричного режима MACRO-11 "
+                        "(выключен опцией -pdp11-asm-octal=false)");
+      return ParseStatus::Failure;
+    }
+    if (getLexer().isNot(AsmToken::Integer)) {
+      getParser().Error(getLexer().getLoc(),
+                        "«.radix» ожидает число 8 или 10");
+      return ParseStatus::Failure;
+    }
+    StringRef Num = getLexer().getTok().getString();
+    (void)Num.consume_back("."); // «10.» — допустимая запись десятичного
+    unsigned Radix;
+    if (Num.getAsInteger(10, Radix) || (Radix != 8 && Radix != 10)) {
+      getParser().Error(getLexer().getLoc(),
+                        "«.radix» поддерживает только 8 или 10, получено «" +
+                            Num + "»");
+      return ParseStatus::Failure;
+    }
+    getLexer().Lex(); // число
+    if (getLexer().isNot(AsmToken::EndOfStatement))
+      return TokError("после аргумента «.radix» ожидается конец строки");
+    getLexer().setMacro11Radix(Radix);
     return ParseStatus::Success;
   }
 

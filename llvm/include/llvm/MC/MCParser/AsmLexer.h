@@ -71,6 +71,11 @@ class AsmLexer {
   unsigned DefaultRadix = 10;
   bool LexHLASMIntegers = false;
   bool LexHLASMStrings = false;
+  bool LexMacro11Integers = false;
+  /// Основание «голых» (без точки) чисел MACRO-11: 8 по умолчанию,
+  /// 10 — после директивы «.radix 10». Используется только при
+  /// включённом LexMacro11Integers.
+  unsigned Macro11Radix = 8;
   AsmCommentConsumer *CommentConsumer = nullptr;
 
   LLVM_ABI AsmToken LexToken();
@@ -190,6 +195,18 @@ public:
   /// setting this option to true, will disable lexing for character and string
   /// literals.
   void setLexHLASMStrings(bool V) { LexHLASMStrings = V; }
+
+  /// Set whether to lex MACRO-11 (PDP-11) integer literals (PDP11.md §6.3):
+  /// a bare digit sequence is octal (or decimal if the default radix was
+  /// switched, see setMacro11Radix), `N.` with a trailing period is decimal,
+  /// and `0x`/`0X` is hexadecimal. Digits 8 and 9 without a trailing period
+  /// are invalid octal and are diagnosed with a hint. Other targets are not
+  /// affected: the mode is enabled by the PDP-11 target parser only.
+  void setLexMacro11Integers(bool V) { LexMacro11Integers = V; }
+
+  /// Set the radix of bare (undotted) digit sequences while MACRO-11 integer
+  /// lexing is enabled: 8 (default; `.radix 8`) or 10 (`.radix 10`).
+  void setMacro11Radix(unsigned Radix) { Macro11Radix = Radix; }
 
   /// Set buffer to be lexed.
   /// `Buf` must be NULL-terminated. NULL terminator must reside at `Buf.end()`.

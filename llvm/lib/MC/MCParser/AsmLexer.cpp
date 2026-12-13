@@ -406,7 +406,83 @@ static std::string radixName(unsigned Radix) {
 ///   Octal integer: 0[0-7]+
 ///   Hex integer: 0x[0-9a-fA-F]+ or [0x]?[0-9][0-9a-fA-F]*[hH]
 ///   Decimal integer: [1-9][0-9]*
+///   MACRO-11 integer (LexMacro11Integers, PDP-11 only):
+///     [0-7]+ — octal (or decimal after `.radix 10`),
+///     [0-9]+. — decimal (trailing period is the decimal marker),
+///     0x[0-9a-fA-F]+ — hexadecimal,
+///     digits 8/9 without a period under octal radix — error with a hint.
 AsmToken AsmLexer::LexDigit() {
+  // MACRO-11 (PDP-11) целые константы (PDP11.md §6.3). Режим включает
+  // только таргет PDP-11 (PDP11AsmParser); прочие таргеты идут прежним
+  // путём. «Голая» последовательность цифр читается по текущему radix
+  // (8 по умолчанию, 10 после «.radix 10»); завершающая точка — всегда
+  // маркер десятичной записи («10.» = десять); 0x/0X — шестнадцатеричное.
+  if (LexMacro11Integers && isdigit(CurPtr[-1])) {
+    // Шестнадцатеричное: 0x… / 0X… (шестнадцатеричных дробей в MACRO-11
+    // нет, поэтому после цифр точка просто завершает токен).
+    if (CurPtr[-1] == '0' && (*CurPtr == 'x' || *CurPtr == 'X')) {
+      ++CurPtr;
+      const char *NumStart = CurPtr;
+      while (isHexDigit(CurPtr[0]))
+        ++CurPtr;
+      // Требуется хотя бы одна шестнадцатеричная цифра.
+      if (CurPtr == NumStart)
+        return ReturnError(CurPtr - 2, "invalid hexadecimal number");
+      // Точка после hex-цифр — ошибочная запись «0x1F.»: маркер десятичной
+      // записи применим только к десятичным цифрам (иначе парсер упрётся
+      // в «.» со невнятной диагностикой).
+      if (*CurPtr == '.')
+        return ReturnError(TokStart,
+                           "invalid hexadecimal number: unexpected period "
+                           "(the decimal marker '.' is only valid after "
+                           "decimal digits, e.g. '17.')");
+      APInt Result(128, 0);
+      if (StringRef(TokStart, CurPtr - TokStart).getAsInteger(0, Result))
+        return ReturnError(TokStart, "invalid hexadecimal number");
+      return intToken(StringRef(TokStart, CurPtr - TokStart), Result);
+    }
+
+    // Цифровая последовательность (все десятичные цифры; допустимость
+    // 8/9 проверяется ниже по выбранному radix).
+    while (isDigit(*CurPtr))
+      ++CurPtr;
+    StringRef Text(TokStart, CurPtr - TokStart);
+
+    // Завершающая точка — десятичная запись; потребляем её в токен.
+    if (*CurPtr == '.') {
+      ++CurPtr;
+      // Цифра сразу после точки — ошибочная запись вида «1.5»: у MACRO-11
+      // дробных литералов нет, десятичная запись — это «N.».
+      if (isDigit(*CurPtr))
+        return ReturnError(TokStart,
+                           "invalid decimal number: unexpected digit after "
+                           "decimal point (MACRO-11 decimal is written as "
+                           "'N.')");
+      APInt Value(128, 0, true);
+      if (Text.getAsInteger(10, Value))
+        return ReturnError(TokStart, "invalid decimal number");
+      return intToken(StringRef(TokStart, CurPtr - TokStart), Value);
+    }
+
+    unsigned Radix = Macro11Radix;
+    if (Radix == 8) {
+      // 8/9 — не восьмеричные цифры. Подсказка: десятичная запись
+      // требует завершающей точки («19.» — девятнадцать).
+      for (char C : Text)
+        if (C == '8' || C == '9')
+          return ReturnError(TokStart,
+                             "invalid octal number '" + Text.str() +
+                                 "': digits 8 and 9 require a decimal point "
+                                 "for decimal, e.g. '" +
+                                 Text.str() + "." + "'");
+    }
+
+    APInt Value(128, 0, true);
+    if (Text.getAsInteger(Radix, Value))
+      return ReturnError(TokStart, "invalid " + radixName(Radix) + " number");
+    return intToken(Text, Value);
+  }
+
   // MASM-flavor binary integer: [01]+[yY] (if DefaultRadix < 16, [bByY])
   // MASM-flavor octal integer: [0-7]+[oOqQ]
   // MASM-flavor decimal integer: [0-9]+[tT] (if DefaultRadix < 16, [dDtT])
