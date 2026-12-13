@@ -96,6 +96,15 @@ TEST(TripleTest, ParsedIDs) {
   EXPECT_EQ(Triple::Hurd, T.getOS());
   EXPECT_EQ(Triple::GNU, T.getEnvironment());
 
+  T = Triple("pdp11-unknown-none-elf");
+  EXPECT_EQ(Triple::pdp11, T.getArch());
+  EXPECT_EQ(Triple::UnknownVendor, T.getVendor());
+  EXPECT_EQ(Triple::UnknownOS, T.getOS());
+  // Компонента «elf» — не окружение, а формат объекта (parseFormat,
+  // Triple.cpp: ObjectFormat = parseFormat(Components[3])).
+  EXPECT_EQ(Triple::UnknownEnvironment, T.getEnvironment());
+  EXPECT_EQ(Triple::ELF, T.getObjectFormat());
+
   T = Triple("i686-pc-linux-gnu");
   EXPECT_EQ(Triple::x86, T.getArch());
   EXPECT_EQ(Triple::PC, T.getVendor());
@@ -1968,6 +1977,12 @@ TEST(TripleTest, BitWidthChecks) {
   EXPECT_FALSE(T.isArch64Bit());
   EXPECT_EQ(T.getArchPointerBitWidth(), 16U);
 
+  T.setArch(Triple::pdp11);
+  EXPECT_TRUE(T.isArch16Bit());
+  EXPECT_FALSE(T.isArch32Bit());
+  EXPECT_FALSE(T.isArch64Bit());
+  EXPECT_EQ(T.getArchPointerBitWidth(), 16U);
+
   T.setArch(Triple::ppc);
   EXPECT_FALSE(T.isArch16Bit());
   EXPECT_TRUE(T.isArch32Bit());
@@ -2174,6 +2189,10 @@ TEST(TripleTest, BitWidthArchVariants) {
   EXPECT_EQ(Triple::ppc, T.get32BitArchVariant().getArch());
   EXPECT_EQ(Triple::ppc64, T.get64BitArchVariant().getArch());
 
+  T.setArch(Triple::pdp11);
+  EXPECT_EQ(Triple::UnknownArch, T.get32BitArchVariant().getArch());
+  EXPECT_EQ(Triple::UnknownArch, T.get64BitArchVariant().getArch());
+
   T.setArch(Triple::nvptx);
   EXPECT_EQ(Triple::nvptx, T.get32BitArchVariant().getArch());
   EXPECT_EQ(Triple::nvptx64, T.get64BitArchVariant().getArch());
@@ -2363,6 +2382,12 @@ TEST(TripleTest, EndianArchVariants) {
   T.setArch(Triple::arm);
   EXPECT_EQ(Triple::UnknownArch, T.getBigEndianArchVariant().getArch());
   EXPECT_EQ(Triple::arm, T.getLittleEndianArchVariant().getArch());
+
+  T.setArch(Triple::pdp11);
+  EXPECT_EQ(Triple::UnknownArch, T.getBigEndianArchVariant().getArch());
+  EXPECT_EQ(Triple::pdp11, T.getLittleEndianArchVariant().getArch());
+  T = Triple("pdp11");
+  EXPECT_TRUE(T.isLittleEndian());
   T = Triple("arm");
   EXPECT_TRUE(T.isLittleEndian());
   T = Triple("thumb");
@@ -2952,6 +2977,9 @@ TEST(TripleTest, FileFormat) {
   EXPECT_EQ(Triple::ELF, Triple("systemz-ibm-linux").getObjectFormat());
   EXPECT_EQ(Triple::ELF, Triple("systemz-ibm-unknown").getObjectFormat());
 
+  EXPECT_EQ(Triple::ELF, Triple("pdp11-unknown-none-elf").getObjectFormat());
+  EXPECT_EQ(Triple::ELF, Triple("pdp11-unknown-unknown").getObjectFormat());
+
   EXPECT_EQ(Triple::GOFF, Triple("s390x-ibm-zos").getObjectFormat());
   EXPECT_EQ(Triple::GOFF, Triple("systemz-ibm-zos").getObjectFormat());
   EXPECT_EQ(Triple::GOFF, Triple("s390x-ibm-zos-goff").getObjectFormat());
@@ -3119,6 +3147,8 @@ TEST(TripleTest, DefaultExceptionHandling) {
       Triple("loongarch64-unknown-unknown").getDefaultExceptionHandling());
   EXPECT_EQ(ExceptionHandling::DwarfCFI,
             Triple("msp430-unknown-unknown").getDefaultExceptionHandling());
+  EXPECT_EQ(ExceptionHandling::DwarfCFI,
+            Triple("pdp11-unknown-unknown").getDefaultExceptionHandling());
   EXPECT_EQ(ExceptionHandling::DwarfCFI,
             Triple("m68k-unknown-unknown").getDefaultExceptionHandling());
   EXPECT_EQ(ExceptionHandling::DwarfCFI,

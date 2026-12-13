@@ -1,0 +1,29 @@
+## Проверка: llvm-readobj/llvm-readelf читают заголовок ELF PDP-11
+## и печатают биты e_flags (EF_PDP11_*) по именам (PDP11.md §3.2, этап E0).
+
+# RUN: yaml2obj %s -o %t
+# RUN: llvm-readobj --file-headers %t | FileCheck %s --check-prefix=READOBJ
+# RUN: llvm-readelf --file-headers %t | FileCheck %s --check-prefix=READELF
+
+# READOBJ: Format: elf32-pdp11
+# READOBJ: Arch: pdp11
+# READOBJ: Machine: EM_PDP11 (0x41)
+# READOBJ: Flags [
+# READOBJ:   EF_PDP11_EIS (0x1)
+# READOBJ:   EF_PDP11_FIS (0x2)
+# READOBJ:   EF_PDP11_MUL (0x8)
+# READOBJ:   EF_PDP11_MXPS (0x4)
+# READOBJ:   EF_PDP11_VM1 (0x10)
+# READOBJ: ]
+
+# READELF: Machine: Digital Equipment Corp. PDP-11
+# READELF: Flags: 0x1f, EIS, FIS, MXPS, MUL, VM1
+
+--- !ELF
+FileHeader:
+  Class:           ELFCLASS32
+  Data:            ELFDATA2LSB
+  Type:            ET_REL
+  Machine:         EM_PDP11
+  Flags:           [ EF_PDP11_EIS, EF_PDP11_FIS, EF_PDP11_MXPS, EF_PDP11_MUL,
+                     EF_PDP11_VM1 ]

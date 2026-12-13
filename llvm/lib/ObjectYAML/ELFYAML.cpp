@@ -590,6 +590,15 @@ void ScalarBitSetTraits<ELFYAML::ELF_EF>::bitset(IO &IO,
     BCaseMask(EF_XTENSA_MACH_NONE, EF_XTENSA_MACH);
     BCase(EF_XTENSA_XT_LIT);
     break;
+  case ELF::EM_PDP11:
+    // PDP-11: биты e_flags отражают включённые расширения процессора
+    // (см. PDP11.md §3.2); записываются ELFObjectWriter по target features.
+    BCase(EF_PDP11_EIS);
+    BCase(EF_PDP11_FIS);
+    BCase(EF_PDP11_MXPS);
+    BCase(EF_PDP11_MUL);
+    BCase(EF_PDP11_VM1);
+    break;
   case ELF::EM_AMDGPU:
     BCaseMask(EF_AMDGPU_MACH_NONE, EF_AMDGPU_MACH);
 #define X(NUM, ENUM, NAME) BCaseMask(ENUM, EF_AMDGPU_MACH);
@@ -922,6 +931,9 @@ void ScalarEnumerationTraits<ELFYAML::ELF_REL>::enumeration(
     break;
   case ELF::EM_XTENSA:
 #include "llvm/BinaryFormat/ELFRelocs/Xtensa.def"
+    break;
+  case ELF::EM_PDP11:
+#include "llvm/BinaryFormat/ELFRelocs/PDP11.def"
     break;
   default:
     // Nothing to do.

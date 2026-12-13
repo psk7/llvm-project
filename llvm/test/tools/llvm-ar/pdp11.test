@@ -1,0 +1,22 @@
+## Проверка: llvm-ar работает с ELF PDP-11 (PDP11.md §3.2, этап E0):
+## создание архива и чтение таблицы имён.
+
+# RUN: yaml2obj %s -o %t.o
+# RUN: rm -f %t.a
+# RUN: llvm-ar rc %t.a %t.o
+# RUN: llvm-ar t %t.a | FileCheck %s
+
+# CHECK: {{.*}}.o
+
+--- !ELF
+FileHeader:
+  Class:           ELFCLASS32
+  Data:            ELFDATA2LSB
+  Type:            ET_REL
+  Machine:         EM_PDP11
+Sections:
+  - Name:            .text
+    Type:            SHT_PROGBITS
+    Flags:           [ SHF_ALLOC, SHF_EXECINSTR ]
+    AddressAlign:    0x2
+    Content:         '0105000000'

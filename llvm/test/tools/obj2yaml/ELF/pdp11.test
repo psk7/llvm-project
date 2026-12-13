@@ -1,0 +1,46 @@
+## Проверка: obj2yaml печатает EM_PDP11, биты EF_PDP11_* и имена релокаций
+## R_PDP11_* (обратное направление к yaml2obj; PDP11.md §3.2, этап E0).
+
+# RUN: yaml2obj %s -o %t
+# RUN: obj2yaml %t | FileCheck %s
+
+# CHECK:      Machine:         EM_PDP11
+# CHECK:      Flags:           [ EF_PDP11_EIS, EF_PDP11_FIS, EF_PDP11_MXPS,
+# CHECK-SAME:                   EF_PDP11_MUL, EF_PDP11_VM1 ]
+# CHECK:      Type:            R_PDP11_16
+# CHECK:      Type:            R_PDP11_PC16
+# CHECK:      Type:            R_PDP11_BR8
+
+--- !ELF
+FileHeader:
+  Class:           ELFCLASS32
+  Data:            ELFDATA2LSB
+  Type:            ET_REL
+  Machine:         EM_PDP11
+  Flags:           [ EF_PDP11_EIS, EF_PDP11_FIS, EF_PDP11_MXPS, EF_PDP11_MUL,
+                     EF_PDP11_VM1 ]
+Sections:
+  - Name:            .text
+    Type:            SHT_PROGBITS
+    Flags:           [ SHF_ALLOC, SHF_EXECINSTR ]
+    AddressAlign:    0x2
+    Content:         '0105000000'
+  - Name:            .rel.text
+    Type:            SHT_REL
+    Info:            .text
+    Relocations:
+      - Offset:          0x2
+        Type:           R_PDP11_16
+        Symbol:          extsym
+      - Offset:          0x4
+        Type:           R_PDP11_PC16
+        Symbol:          extsym
+      - Offset:          0x6
+        Type:           R_PDP11_BR8
+        Symbol:          funcsym
+Symbols:
+  - Name:            extsym
+    Binding:         STB_GLOBAL
+  - Name:            funcsym
+    Binding:         STB_GLOBAL
+    Type:             STT_FUNC

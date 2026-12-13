@@ -1037,6 +1037,20 @@ enum {
 #include "ELFRelocs/MSP430.def"
 };
 
+// PDP11 specific e_flags
+enum : unsigned {
+  EF_PDP11_EIS = 0x1,
+  EF_PDP11_FIS = 0x2,
+  EF_PDP11_MXPS = 0x4,
+  EF_PDP11_MUL = 0x8,
+  EF_PDP11_VM1 = 0x10,
+};
+
+// ELF Relocation types for PDP11
+enum {
+#include "ELFRelocs/PDP11.def"
+};
+
 // ELF Relocation type for VE.
 enum {
 #include "ELFRelocs/VE.def"

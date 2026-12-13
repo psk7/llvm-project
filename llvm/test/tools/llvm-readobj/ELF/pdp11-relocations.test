@@ -1,0 +1,48 @@
+## Проверка: llvm-readobj/llvm-readelf печатают релокации R_PDP11_* по именам
+## (частная нумерация, PDP11.md §3.2, этап E0).
+
+# RUN: yaml2obj %s -o %t
+# RUN: llvm-readobj -r %t | FileCheck %s --check-prefix=READOBJ
+# RUN: llvm-readelf -r %t | FileCheck %s --check-prefix=READELF
+
+# READOBJ: Relocations [
+# READOBJ:   0x2 R_PDP11_16 extsym
+# READOBJ:   0x4 R_PDP11_PC16 extsym
+# READOBJ:   0x6 R_PDP11_BR8 funcsym
+
+# READELF: Relocation section '.rel.text' at offset {{.*}} contains 3 entries
+# READELF: 00000002  00000101 R_PDP11_16             00000000   extsym
+# READELF: 00000004  00000102 R_PDP11_PC16           00000000   extsym
+# READELF: 00000006  00000204 R_PDP11_BR8             00000000   funcsym
+
+--- !ELF
+FileHeader:
+  Class:           ELFCLASS32
+  Data:            ELFDATA2LSB
+  Type:            ET_REL
+  Machine:         EM_PDP11
+Sections:
+  - Name:            .text
+    Type:            SHT_PROGBITS
+    Flags:           [ SHF_ALLOC, SHF_EXECINSTR ]
+    AddressAlign:    0x2
+    Content:         '0105000000'
+  - Name:            .rel.text
+    Type:            SHT_REL
+    Info:            .text
+    Relocations:
+      - Offset:          0x2
+        Type:           R_PDP11_16
+        Symbol:          extsym
+      - Offset:          0x4
+        Type:           R_PDP11_PC16
+        Symbol:          extsym
+      - Offset:          0x6
+        Type:           R_PDP11_BR8
+        Symbol:          funcsym
+Symbols:
+  - Name:            extsym
+    Binding:         STB_GLOBAL
+  - Name:            funcsym
+    Binding:         STB_GLOBAL
+    Type:             STT_FUNC

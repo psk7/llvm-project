@@ -1,0 +1,22 @@
+## Проверка: llvm-dwarfdump открывает ELF PDP-11 и распознаёт формат
+## (PDP11.md §3.2, этап E0). Отладочной информации нет — проверяется только
+## строка формата; диагностика MCRegInfo исчезнет на этапе E1, когда появится
+## MC-слой, поэтому в CHECK её не включаем.
+
+# RUN: yaml2obj %s -o %t
+# RUN: llvm-dwarfdump %t 2>/dev/null | FileCheck %s
+
+# CHECK: file format elf32-pdp11
+
+--- !ELF
+FileHeader:
+  Class:           ELFCLASS32
+  Data:            ELFDATA2LSB
+  Type:            ET_REL
+  Machine:         EM_PDP11
+Sections:
+  - Name:            .text
+    Type:            SHT_PROGBITS
+    Flags:           [ SHF_ALLOC, SHF_EXECINSTR ]
+    AddressAlign:    0x2
+    Content:         '0105000000'

@@ -592,6 +592,11 @@ std::string Triple::computeDataLayout(StringRef ABIName) const {
     return computeMipsDataLayout(*this, ABIName);
   case Triple::msp430:
     return "e-m:e-p:16:16-i32:16-i64:16-f32:16-f64:16-a:8-n8:16-S16";
+  case Triple::pdp11:
+    // Целочисленная модель PDP-11: все типы выравниваются по слову (2 байта),
+    // указатели 16 бит; i1/i8 — 8-битные в памяти (PDP11.md §7.1).
+    return "e-m:e-p:16:16-i1:8-i8:8-i16:16-i32:16-i64:16-f32:16-f64:16-a:8-n16"
+           "-S16";
   case Triple::ppc:
   case Triple::ppcle:
   case Triple::ppc64:

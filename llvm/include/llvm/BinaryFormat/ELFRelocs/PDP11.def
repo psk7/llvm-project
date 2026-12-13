@@ -1,0 +1,25 @@
+#ifndef ELF_RELOC
+#error "ELF_RELOC must be defined"
+#endif
+
+// Релокации PDP-11 (частная нумерация, EM_PDP11 = 65 — официальный номер).
+// Значения и правила вычисления см. PDP11.md §3.2:
+//   R_PDP11_16   — word16, S + A: «#sym», «@#sym», «.word sym», DW_FORM_addr.
+//   R_PDP11_PC16 — word16, S + A − P: PC-относительные режимы 67/77 («sym», «@sym»),
+//                  addend учитывает «PC после слова» (addend = −2).
+//   R_PDP11_8    — byte, S + A: «.byte sym».
+//   R_PDP11_BR8  — младшие 8 бит инструкции перехода, (S + A − P) / 2,
+//                  диапазон −128..127 слов (Bcc/BR на символ другой секции).
+//   R_PDP11_32   — word32 LE, S + A: «.long», смещения секций DWARF32.
+//   R_PDP11_PC32 — word32 LE, S + A − P: DWARF CFI pc-relative (.eh_frame).
+//   R_PDP11_RELATIVE — динамическая релокация word16, B + A: PIE.
+// Отдельная релокация для SOB не вводится: SOB работает только внутри секции,
+// выход за диапазон — ошибка ассемблера.
+ELF_RELOC(R_PDP11_NONE,     0)
+ELF_RELOC(R_PDP11_16,       1)
+ELF_RELOC(R_PDP11_PC16,     2)
+ELF_RELOC(R_PDP11_8,        3)
+ELF_RELOC(R_PDP11_BR8,      4)
+ELF_RELOC(R_PDP11_32,       5)
+ELF_RELOC(R_PDP11_PC32,     6)
+ELF_RELOC(R_PDP11_RELATIVE, 7)

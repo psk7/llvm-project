@@ -1,0 +1,25 @@
+## Проверка: llvm-size работает с ELF PDP-11 (PDP11.md §3.2, этап E0).
+
+# RUN: yaml2obj %s -o %t
+# RUN: llvm-size %t | FileCheck %s
+
+# CHECK: text    data     bss     dec     hex filename
+# CHECK: {{^[ \t]*5[ \t]+4[ \t]+0[ \t]+9[ \t]+9[ \t]+}}
+
+--- !ELF
+FileHeader:
+  Class:           ELFCLASS32
+  Data:            ELFDATA2LSB
+  Type:            ET_REL
+  Machine:         EM_PDP11
+Sections:
+  - Name:            .text
+    Type:            SHT_PROGBITS
+    Flags:           [ SHF_ALLOC, SHF_EXECINSTR ]
+    AddressAlign:    0x2
+    Content:         '0105000000'
+  - Name:            .data
+    Type:            SHT_PROGBITS
+    Flags:           [ SHF_WRITE, SHF_ALLOC ]
+    AddressAlign:    0x2
+    Size:            0x4

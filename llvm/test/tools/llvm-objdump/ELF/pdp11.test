@@ -1,0 +1,48 @@
+## Проверка: llvm-objdump работает с ELF PDP-11 — заголовки секций и релокации
+## (PDP11.md §3.2, этап E0). Дизассемблирование появится на этапе E1.
+
+# RUN: yaml2obj %s -o %t
+# RUN: llvm-objdump -h %t | FileCheck %s --check-prefix=SECTIONS
+# RUN: llvm-objdump -r %t | FileCheck %s --check-prefix=RELOCS
+
+# SECTIONS: file format elf32-pdp11
+# SECTIONS: .text
+# SECTIONS: .rel.text
+
+# RELOCS: file format elf32-pdp11
+# RELOCS: RELOCATION RECORDS FOR [.text]
+# RELOCS: 00000002 R_PDP11_16               extsym
+# RELOCS: 00000004 R_PDP11_PC16             extsym
+# RELOCS: 00000006 R_PDP11_BR8              funcsym
+
+--- !ELF
+FileHeader:
+  Class:           ELFCLASS32
+  Data:            ELFDATA2LSB
+  Type:            ET_REL
+  Machine:         EM_PDP11
+Sections:
+  - Name:            .text
+    Type:            SHT_PROGBITS
+    Flags:           [ SHF_ALLOC, SHF_EXECINSTR ]
+    AddressAlign:    0x2
+    Content:         '0105000000'
+  - Name:            .rel.text
+    Type:            SHT_REL
+    Info:            .text
+    Relocations:
+      - Offset:          0x2
+        Type:           R_PDP11_16
+        Symbol:          extsym
+      - Offset:          0x4
+        Type:           R_PDP11_PC16
+        Symbol:          extsym
+      - Offset:          0x6
+        Type:           R_PDP11_BR8
+        Symbol:          funcsym
+Symbols:
+  - Name:            extsym
+    Binding:         STB_GLOBAL
+  - Name:            funcsym
+    Binding:         STB_GLOBAL
+    Type:             STT_FUNC

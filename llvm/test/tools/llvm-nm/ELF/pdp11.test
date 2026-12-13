@@ -1,0 +1,26 @@
+## Проверка: llvm-nm работает с ELF PDP-11 (PDP11.md §3.2, этап E0).
+
+# RUN: yaml2obj %s -o %t
+# RUN: llvm-nm %t | FileCheck %s
+
+# CHECK:      U extsym
+# CHECK-NEXT: U funcsym
+
+--- !ELF
+FileHeader:
+  Class:           ELFCLASS32
+  Data:            ELFDATA2LSB
+  Type:            ET_REL
+  Machine:         EM_PDP11
+Sections:
+  - Name:            .text
+    Type:            SHT_PROGBITS
+    Flags:           [ SHF_ALLOC, SHF_EXECINSTR ]
+    AddressAlign:    0x2
+    Content:         '0105000000'
+Symbols:
+  - Name:            extsym
+    Binding:         STB_GLOBAL
+  - Name:            funcsym
+    Binding:         STB_GLOBAL
+    Type:             STT_FUNC

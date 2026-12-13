@@ -177,6 +177,44 @@ static uint64_t resolveMSP430(uint64_t Type, uint64_t Offset, uint64_t S,
   }
 }
 
+// PDP-11: вычисление значений релокаций (см. PDP11.md §3.2).
+// Относительные релокации используют «PC после слова» — addend уже содержит
+// поправку −2, поэтому здесь остаётся только S + Addend − Offset.
+static bool supportsPDP11(uint64_t Type) {
+  switch (Type) {
+  case ELF::R_PDP11_8:
+  case ELF::R_PDP11_16:
+  case ELF::R_PDP11_PC16:
+  case ELF::R_PDP11_BR8:
+  case ELF::R_PDP11_32:
+  case ELF::R_PDP11_PC32:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static uint64_t resolvePDP11(uint64_t Type, uint64_t Offset, uint64_t S,
+                             uint64_t /*LocData*/, int64_t Addend) {
+  switch (Type) {
+  case ELF::R_PDP11_8:
+    return (S + Addend) & 0xFF;
+  case ELF::R_PDP11_16:
+    return (S + Addend) & 0xFFFF;
+  case ELF::R_PDP11_PC16:
+    return (S + Addend - Offset) & 0xFFFF;
+  case ELF::R_PDP11_BR8:
+    // Смещение перехода хранится в словах от PC+2 (после слова инструкции).
+    return ((S + Addend - Offset) / 2) & 0xFF;
+  case ELF::R_PDP11_32:
+    return (S + Addend) & 0xFFFFFFFF;
+  case ELF::R_PDP11_PC32:
+    return (S + Addend - Offset) & 0xFFFFFFFF;
+  default:
+    llvm_unreachable("Invalid relocation type");
+  }
+}
+
 static bool supportsPPC64(uint64_t Type) {
   switch (Type) {
   case ELF::R_PPC64_ADDR32:
@@ -872,6 +910,8 @@ getRelocationResolver(const ObjectFile &Obj) {
       return {supportsMips32, resolveMips32};
     case Triple::msp430:
       return {supportsMSP430, resolveMSP430};
+    case Triple::pdp11:
+      return {supportsPDP11, resolvePDP11};
     case Triple::sparc:
       return {supportsSparc32, resolveSparc32};
     case Triple::hexagon:

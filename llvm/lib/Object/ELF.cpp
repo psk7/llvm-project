@@ -155,6 +155,13 @@ StringRef llvm::object::getELFRelocationTypeName(uint32_t Machine,
       break;
     }
     break;
+  case ELF::EM_PDP11:
+    switch (Type) {
+#include "llvm/BinaryFormat/ELFRelocs/PDP11.def"
+    default:
+      break;
+    }
+    break;
   case ELF::EM_VE:
     switch (Type) {
 #include "llvm/BinaryFormat/ELFRelocs/VE.def"

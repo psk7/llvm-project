@@ -54,6 +54,9 @@
 /* Define if the MSP430 target is built in */
 #cmakedefine01 LLVM_HAS_MSP430_TARGET
 
+/* Define if the PDP11 target is built in */
+#cmakedefine01 LLVM_HAS_PDP11_TARGET
+
 /* Define if the NVPTX target is built in */
 #cmakedefine01 LLVM_HAS_NVPTX_TARGET
 

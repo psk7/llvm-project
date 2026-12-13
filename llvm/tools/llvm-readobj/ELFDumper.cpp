@@ -1729,6 +1729,16 @@ constexpr EnumStringDef<unsigned, 2> ElfHeaderRISCVFlagsDefs[] = {
 constexpr auto ElfHeaderRISCVFlags =
     BUILD_ENUM_STRINGS(ElfHeaderRISCVFlagsDefs);
 
+constexpr EnumStringDef<unsigned, 2> ElfHeaderPDP11FlagsDefs[] = {
+    ENUM_ENT(EF_PDP11_EIS, "EIS"),
+    ENUM_ENT(EF_PDP11_FIS, "FIS"),
+    ENUM_ENT(EF_PDP11_MXPS, "MXPS"),
+    ENUM_ENT(EF_PDP11_MUL, "MUL"),
+    ENUM_ENT(EF_PDP11_VM1, "VM1"),
+};
+constexpr auto ElfHeaderPDP11Flags =
+    BUILD_ENUM_STRINGS(ElfHeaderPDP11FlagsDefs);
+
 constexpr EnumStringDef<unsigned, 2> ElfHeaderSPARCFlagsDefs[] = {
     ENUM_ENT(EF_SPARC_32PLUS, "V8+ ABI"),
     ENUM_ENT(EF_SPARC_SUN_US1, "Sun UltraSPARC I extensions"),
@@ -3757,6 +3767,8 @@ template <class ELFT> void GNUELFDumper<ELFT>::printFileHeaders() {
         unsigned(ELF::EF_MIPS_ABI), unsigned(ELF::EF_MIPS_MACH));
   else if (e.e_machine == EM_RISCV)
     ElfFlags = printFlags(e.e_flags, EnumStrings(ElfHeaderRISCVFlags));
+  else if (e.e_machine == EM_PDP11)
+    ElfFlags = printFlags(e.e_flags, EnumStrings(ElfHeaderPDP11Flags));
   else if (e.e_machine == EM_SPARC32PLUS || e.e_machine == EM_SPARCV9)
     ElfFlags = printFlags(e.e_flags, EnumStrings(ElfHeaderSPARCFlags),
                           unsigned(ELF::EF_SPARCV9_MM));
@@ -7656,6 +7668,8 @@ template <class ELFT> void LLVMELFDumper<ELFT>::printFileHeaders() {
       }
     } else if (E.e_machine == EM_RISCV)
       W.printFlags("Flags", E.e_flags, EnumStrings(ElfHeaderRISCVFlags));
+    else if (E.e_machine == EM_PDP11)
+      W.printFlags("Flags", E.e_flags, EnumStrings(ElfHeaderPDP11Flags));
     else if (E.e_machine == EM_SPARC32PLUS || E.e_machine == EM_SPARCV9)
       W.printFlags("Flags", E.e_flags, EnumStrings(ElfHeaderSPARCFlags),
                    unsigned(ELF::EF_SPARCV9_MM));
