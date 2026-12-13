@@ -18,6 +18,7 @@
 
 #include "PDP11MCTargetDesc.h"
 #include "PDP11BaseInfo.h"
+#include "PDP11MCChecks.h"
 #include "PDP11ELFObjectWriter.h"
 #include "PDP11InstPrinter.h"
 #include "PDP11MCAsmInfo.h"
@@ -45,6 +46,11 @@ using namespace llvm;
 
 #define GET_INSTRINFO_MC_DESC
 #define ENABLE_INSTR_PREDICATE_VERIFIER
+#include "PDP11GenInstrInfo.inc"
+
+// Коды инструкций (PDP11::JMP, PDP11::JSR, …) — нужны предикату
+// модель-зависимых форм PDP11MCChecks (§1.4 п.3, §9.3 п.3).
+#define GET_INSTRINFO_ENUM
 #include "PDP11GenInstrInfo.inc"
 
 #define GET_SUBTARGETINFO_MC_DESC
@@ -81,6 +87,152 @@ unsigned PDP11::getInstSizeInBytes(const MCInst &MI, const MCInstrDesc &Desc) {
                                       getRegIndex(MI.getOperand(L.DstIdx + 1).getReg())))
     Size += 2;
   return Size;
+}
+
+//===----------------------------------------------------------------------===//
+// Модель-зависимые формы (PDP11.md §1.4 п.3; журнал решений §9.3 п.3)
+//===----------------------------------------------------------------------===//
+
+/// Предикат модель-зависимых комбинаций операндов: результат
+/// различается между моделями PDP-11, для ВМ1 не подтверждён.
+/// Формы (а)–(д) ассемблер принимает с предупреждением, (е) —
+/// ошибка; CodeGen не порождает ни одну из них (§9.3).
+unsigned PDP11MCChecks::findModelDependent(
+    const MCInst &MI, const MCInstrDesc &Desc,
+    SmallVectorImpl<PDP11MCChecks::ModelDepFind> &Finds) {
+  using namespace PDP11;
+  const unsigned Opcode = MI.getOpcode();
+  const Format F = getFormat(Desc);
+  const GenOpLayout L = getGenOpLayout(F);
+  unsigned Mask = MD_None;
+
+  // Режим/база GenOp-операнда (тройка MCOperand: mode, reg, ext).
+  auto Mode = [&MI](unsigned Idx) {
+    return static_cast<unsigned>(MI.getOperand(Idx).getImm());
+  };
+  auto RegIdx = [&MI](unsigned Idx) {
+    return getRegIndex(MI.getOperand(Idx + 1).getReg());
+  };
+  // Режимы 2–5: автоинкремент/автодекремент (прямой и косвенный).
+  auto isAuto = [](unsigned M) {
+    return M == encodeMode(AM_AI) || M == encodeMode(AM_AID) ||
+           M == encodeMode(AM_AD) || M == encodeMode(AM_ADD);
+  };
+  // «Настоящий» автоинкремент/автодекремент: режимы 2–5, КРОМЕ форм
+  // «#»/«@#» (режимы 2/3 с PC) — их исключает уже (д), и в (а)/(б)/(г)
+  // они обычные псевдоформы (константа/абсолютный адрес), а не
+  // авто± с побочным эффектом (пример «MOV PC,@#A» в §1.4 п.3
+  // отнесён только к (в)).
+  auto isAutoReal = [&](unsigned M, unsigned R) {
+    if (!isAuto(M))
+      return false;
+    return !(R == PCRegIdx &&
+             (M == encodeMode(AM_AI) || M == encodeMode(AM_AID)));
+  };
+  // Порядковый номер операнда в исходной строке (для позиции
+  // диагностики): у двухоперандных источник — 0, приёмник — 1;
+  // у JSR/XOR/MUL/DIV/ASH(C) GenOp — второй (после ведущего
+  // регистра); у однооперандных — первый.
+  auto ordinal = [&](unsigned GenIdx) -> unsigned {
+    if (F == Fmt1)
+      return GenIdx == L.SrcIdx ? 0 : 1;
+    if (F == FmtJSR || F == FmtXOR || F == FmtEIS)
+      return 1;
+    return 0;
+  };
+  // Не более одного срабатывания на форму: первая позиция важнее.
+  auto note = [&](ModelDepCase C, unsigned R, unsigned Ord) {
+    if (Mask & C)
+      return;
+    Mask |= C;
+    Finds.push_back({C, R, Ord});
+  };
+
+  // (д) -(PC) / @-(PC): автоинкремент/автодекремент с PC. Режимы 2/3
+  // с PC — формы «#»/«@#» — разрешены (§1.4 п.3).
+  if (L.hasSrc()) {
+    unsigned M = Mode(L.SrcIdx), R = RegIdx(L.SrcIdx);
+    if ((M == encodeMode(AM_AD) || M == encodeMode(AM_ADD)) &&
+        R == PCRegIdx)
+      note(MD_PCAuto, R, ordinal(L.SrcIdx));
+  }
+  if (L.hasDst()) {
+    unsigned M = Mode(L.DstIdx), R = RegIdx(L.DstIdx);
+    if ((M == encodeMode(AM_AD) || M == encodeMode(AM_ADD)) &&
+        R == PCRegIdx)
+      note(MD_PCAuto, R, ordinal(L.DstIdx));
+  }
+
+  // (а) база Rn авто±операнда упомянута в другом операнде той же
+  // команды в любом режиме (только двухоперандные).
+  if (F == Fmt1 && L.hasSrc() && L.hasDst()) {
+    unsigned SM = Mode(L.SrcIdx), SR = RegIdx(L.SrcIdx);
+    unsigned DM = Mode(L.DstIdx), DR = RegIdx(L.DstIdx);
+    if (isAutoReal(SM, SR) && DR == SR)
+      note(MD_AutoBaseMention, SR, 0);
+    if (isAutoReal(DM, DR) && SR == DR)
+      note(MD_AutoBaseMention, DR, 1);
+  }
+
+  // (б) ведущий регистр JSR/XOR/MUL/DIV/ASH(C) (для команд с парой —
+  // оба регистра пары) совпадает с базой авто±операнда. SOB здесь не
+  // проверяется: цель SOB — смещение, базы не имеет (см. PDP11MCChecks.h).
+  switch (Opcode) {
+  case JSR:
+  case XOR:
+  case MUL:
+  case DIV:
+  case ASH:
+  case ASHC: {
+    unsigned GenIdx = L.hasSrc() ? L.SrcIdx : L.DstIdx;
+    unsigned M = Mode(GenIdx), BR = RegIdx(GenIdx);
+    if (!isAutoReal(M, BR))
+      break;
+    unsigned CR = getRegIndex(MI.getOperand(0).getReg());
+    // Регистровая пара — только у MUL/DIV/ASHC и только с чётным
+    // ведущим регистром (R:R+1); ASH работает с одиночным регистром.
+    bool HasPair = (Opcode == MUL || Opcode == DIV || Opcode == ASHC) &&
+                   (CR % 2) == 0;
+    if (CR == BR || (HasPair && BR == CR + 1))
+      note(MD_RegBaseClash, CR, 0);
+    break;
+  }
+  default:
+    break;
+  }
+
+  // (в) SP/PC как источник (режим 0) при приёмнике, использующем тот
+  // же регистр с побочным эффектом, или с доп. словом (любая база).
+  if (F == Fmt1 && L.hasSrc() && L.hasDst()) {
+    unsigned SM = Mode(L.SrcIdx), SR = RegIdx(L.SrcIdx);
+    if (SM == encodeMode(AM_Rn) && (SR == SPRegIdx || SR == PCRegIdx)) {
+      unsigned DM = Mode(L.DstIdx), DR = RegIdx(L.DstIdx);
+      if ((isAutoReal(DM, DR) && DR == SR) || hasExtWord(DM, DR))
+        note(MD_SrcSPPCDstComplex, SR, 0);
+    }
+  }
+
+  // (г) JMP (R)+ / JMP @(R)+ / JSR R,(R)+ (для JSR в §1.4 п.3 назван
+  // только прямой автоинкремент).
+  if (Opcode == JMP && L.hasDst()) {
+    unsigned M = Mode(L.DstIdx), R = RegIdx(L.DstIdx);
+    if (isAutoReal(M, R) &&
+        (M == encodeMode(AM_AI) || M == encodeMode(AM_AID)))
+      note(MD_BrAutoInc, R, 0);
+  }
+  if (Opcode == JSR && L.hasDst()) {
+    unsigned M = Mode(L.DstIdx), R = RegIdx(L.DstIdx);
+    if (isAutoReal(M, R) && M == encodeMode(AM_AI))
+      note(MD_BrAutoInc, R, 1);
+  }
+
+  // (е) JMP Rn / JSR R,Rn (режим 0) — аварийное прерывание.
+  if (Opcode == JMP && L.hasDst() && Mode(L.DstIdx) == encodeMode(AM_Rn))
+    note(MD_RegBranch, RegIdx(L.DstIdx), 0);
+  if (Opcode == JSR && L.hasDst() && Mode(L.DstIdx) == encodeMode(AM_Rn))
+    note(MD_RegBranch, RegIdx(L.DstIdx), 1);
+
+  return Mask;
 }
 
 //===----------------------------------------------------------------------===//

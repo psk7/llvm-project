@@ -37,6 +37,8 @@
 #include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/Support/EndianStream.h"
 
+#include <cstdint>
+
 #define DEBUG_TYPE "mccodeemitter"
 
 using namespace llvm;
@@ -152,6 +154,12 @@ bool PDP11MCCodeEmitter::emitExtWord(const MCOperand &Mode,
 
   uint16_t Word = 0;
   if (Ext.isImm()) {
+    // Переполнение доп. слова (§3.4): константы вне 16 бит отклоняет
+    // парсер (диагностика с позицией); сюда такая может попасть только
+    // из CodeGen (E2+) или ручной сборки MCInst — молчаливое усечение
+    // недопустимо, ловим assert'ом.
+    assert(Ext.getImm() >= INT16_MIN && Ext.getImm() <= UINT16_MAX &&
+           "Константа доп. слова не влезает в 16 бит");
     Word = static_cast<uint16_t>(Ext.getImm());
   } else {
     assert(Ext.isExpr() && "Ожидалось imm или выражение в доп. слове");

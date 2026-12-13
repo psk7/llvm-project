@@ -20,6 +20,7 @@
 
 #include "llvm/ADT/StringRef.h"
 #include "llvm/MC/MCInst.h"
+#include "llvm/MC/MCInstrDesc.h"
 
 namespace llvm {
 
@@ -80,10 +81,15 @@ enum Bcc : unsigned {
 /// enum регистров PDP11::R0…R7).
 unsigned getRegIndex(MCRegister PhysReg);
 
+/// Индексы SP и PC в нумерации регистров 0..7 (R6 = SP, R7 = PC).
+/// Используются вместо «магии чисел» в проверках режимов адресации.
+constexpr unsigned SPRegIdx = 6;
+constexpr unsigned PCRegIdx = 7;
+
 /// Есть ли у операнда доп. слово (режимы 6, 7, 27, 37, 67, 77)?
 /// RegIdx — номер регистра 0..7 (7 = PC).
 inline bool hasExtWord(unsigned Mode, unsigned RegIdx) {
-  if (RegIdx == 7) // PC: особые формы #, @#, rel, @rel — все с доп. словом
+  if (RegIdx == PCRegIdx) // PC: #, @#, rel, @rel — все с доп. словом
     return Mode == 2 || Mode == 3 || Mode == 6 || Mode == 7;
   return Mode == 6 || Mode == 7;
 }
@@ -92,7 +98,7 @@ inline bool hasExtWord(unsigned Mode, unsigned RegIdx) {
 /// Байтовые операции дают шаг 1 для остальных регистров; различение
 /// словная/байтовая выполняется по опкоду (в CodeGen, этапы E2+).
 inline unsigned sideEffectStep(unsigned Mode, unsigned RegIdx, bool IsByte) {
-  if (RegIdx == 6 || RegIdx == 7)
+  if (RegIdx == SPRegIdx || RegIdx == PCRegIdx)
     return 2;
   return IsByte ? 1 : 2;
 }
@@ -157,8 +163,12 @@ inline bool hasGenOp(Format F) {
   return L.hasSrc() || L.hasDst();
 }
 
-/// Формат инструкции по TSFlags MCInstrDesc.
-inline Format getFormat(const MCInstrDesc &Desc);
+/// Формат инструкции по TSFlags MCInstrDesc: младшие 4 бита TSFlags —
+/// enum Format (значения 0..14, см. выше). Единая точка доступа для
+/// всех потребителей (PDP11MCChecks, эмиттер, анализ).
+inline Format getFormat(const MCInstrDesc &Desc) {
+  return static_cast<Format>(Desc.TSFlags & 0xf);
+}
 
 /// Размер инструкции в байтах по собранной MCInst: 2 + 2 за каждое доп.
 /// слово (§6.2). Определение — в PDP11MCTargetDesc.cpp (нужен доступ

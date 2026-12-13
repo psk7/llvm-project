@@ -4,12 +4,12 @@
 > или в новом чате. ТЗ и проектные решения — в `PDP11.md` (единый источник истины,
 > журнал решений §20). Исходная постановка — `PDPTASK.md`.
 >
-> Контрольная точка обновлена: **2026-12-13 — E1.5 завершён** (локальные
-> метки MACRO-11 `n$` с блоками по §18: лексинг, привatisation в
-> `.Lpdp11$<блок>$<n>`, `.enabl/.dsabl lsb`, диагностики; попутно закрыт
-> пробел писателя — мапинг generic-фиксаций `FK_Data_*`; регрессия
-> X86/Masm/MSP430 зелёная; найден и закрыт UB-баг createTok-dangling).
-> Следующий шаг — E1.6 (модель-зависимые формы: предупреждения).
+> Контрольная точка обновлена: **2026-12-13 — E1.6 завершён**
+> (модель-зависимые формы §1.4 п.3: единый предикат PDP11MCChecks,
+> предупреждения (а)–(д) с отключением, (е) — ошибка; диагностика
+> переполнения imm; попутно закрыт баг молчаливой потери
+> модификаторов в целях Bcc/SOB; регрессия зелёная).
+> Следующий шаг — E1.7 (полный lit-набор MC/PDP11).
 
 ---
 
@@ -64,7 +64,7 @@ $env:PATH = "E:\etc\msys2\clang64\bin;D:\dev\llvm\llvm-aipdp11-debug\bin;$env:PA
 
 ---
 
-## 3. E1 — ТЕКУЩИЙ СТАТУС (E1.1–E1.5 ЗАВЕРШЕНЫ 2026-12-13)
+## 3. E1 — ТЕКУЩИЙ СТАТУС (E1.1–E1.6 ЗАВЕРШЕНЫ 2026-12-13)
 
 ### 3.1 Созданные файлы (всё в `llvm/lib/Target/PDP11/`)
 
@@ -84,11 +84,13 @@ TD (полный канонический набор, PDP11.md §6.1 — «од�
   сверка с журналом «Микропроцессорные средства и системы» 1984 №4, решение в §20).
 
 MCTargetDesc/: `PDP11BaseInfo.h` (enum AM, Format 0–14, GenOpLayout, encodeMode,
-getRegIndex/getInstSizeInBytes — реализация в PDP11MCTargetDesc.cpp), `PDP11FixupKinds.h`
+getRegIndex/getInstSizeInBytes/getFormat — реализация в PDP11MCTargetDesc.cpp,
+SPRegIdx/PCRegIdx), `PDP11MCChecks.h` (предикат модель-зависимых форм §1.4 п.3 —
+реализация в PDP11MCTargetDesc.cpp, E1.6), `PDP11FixupKinds.h`
 (7 fixups), `PDP11MCAsmInfo.{h,cpp}` (наследник MCAsmInfoELF), `PDP11InstPrinter.{h,cpp}`
 (все 12 форм операнда, PC-спецформы, восьмеричная печать imm), `PDP11MCCodeEmitter.cpp`
-(+ручная запись доп. слов в аппаратном порядке, BRCC_FAR→«B!cc .+6; JMP», getMachineOpValue),
-`PDP11AsmBackend.cpp` (fixups, релаксация через fixupNeedsRelaxationAdvanced),
+(+ручная запись доп. слов в аппаратном порядке, BRCC_FAR→«B!cc .+6; JMP», getMachineOpValue,
+assert диапазона доп. слова), `PDP11AsmBackend.cpp` (fixups, релаксация через fixupNeedsRelaxationAdvanced),
 `PDP11ELFObjectWriter.{h,cpp}` (MCELFObjectTargetWriter→R_PDP11_*), `PDP11ELFStreamer.cpp`
 (e_flags по features), `PDP11MCTargetDesc.{h,cpp}` (регистрация + MCInstrAnalysis).
 
@@ -98,7 +100,10 @@ feature-гейтинг с сообщением «instruction requires: <feature>
 (§18, E1.5): isLabel-перехват, цепочки «n$: n$: nop», блоки
 (onLabelParsed/секции/.enabl/.dsabl lsb/onEndOfFile), приватные символы
 `.Lpdp11$<блок>$<n>`; восьмеричный лексинг MACRO-11 включён по умолчанию,
-выключение `-pdp11-asm-octal=false` (E1.4). Disassembler/: `PDP11Disassembler.cpp` — таблицы TableGen + DecodeGenOpSrc/Dst,
+выключение `-pdp11-asm-octal=false` (E1.4); модель-зависимые формы —
+предупреждения (а)–(д)/ошибка (е) через PDP11MCChecks, отключение
+`-pdp11-warn-model-dependent=false`, проверка диапазона константных доп. слов,
+цели Bcc/SOB — только режим 67 (E1.6). Disassembler/: `PDP11Disassembler.cpp` — таблицы TableGen + DecodeGenOpSrc/Dst,
 DecodeBrTarget/SOBTarget (создают MCConstantExpr абсолютного адреса), DecodeGR16RegisterClass;
 размер = 2×(счётчик потреблённых слов).
 
@@ -259,18 +264,62 @@ AsmParser (CodeGenTypes, MC, MCParser, …), Disassembler (**обязателе�
   перенумеровывает; при необходимости — счётчик блоков на
   инстанциацию).
 
+### 3.7 E1.6 — модель-зависимые формы + диагностика imm (ЗАВЕРШЁН 2026-12-13)
+
+Реализация (PDP11.md §1.4 п.3, §9.3 п.3; §3.4):
+- **Единый предикат** `PDP11MCChecks::findModelDependent(MCInst,
+  MCInstrDesc, Finds)` — новый заголовок
+  `MCTargetDesc/PDP11MCChecks.h`, определение в
+  PDP11MCTargetDesc.cpp (добавлен GET_INSTRINFO_ENUM). Возвращает
+  маску MD_* ((а)–(е)) + по элементу на форму: «виновный» регистр
+  и ПОРЯДКОВЫЙ НОМЕР операнда (для позиции диагностики). Удобная
+  форма `isModelDependent(MI, Desc)` — для будущих проверок CodeGen
+  и тестов (§9.3 п.3). Дизассемблер формы печатает как есть —
+  проверено (objdump без замечаний).
+- **(а)–(д) — предупреждения** в позиции соответствующего операнда
+  (`getParser().Warning`), отключение глобальной опцией
+  `-pdp11-warn-model-dependent=false` (llvm-mc — напрямую;
+  для llc/clang — через -mllvm, доступно после E2). Не более одного
+  предупреждения на форму; одна инструкция может дать несколько
+  (проверено: «mov pc,-(pc)» → (д)+(а)+(в)).
+- **(е) JMP Rn / JSR R,Rn — жёсткая ошибка** (аварийное
+  прерывание), опцией НЕ отключается (тест OPTOFF).
+- **Интерпретация** (зафиксирована в §20): формы «#»/«@#»
+  (режимы 2/3 с PC) НЕ считаются «настоящим» авто± и в (а)/(б)/(г) —
+  исключение уже сформулировано в (д); иначе «MOV PC,@#A»
+  (пример из (в)) ложно попадал бы и в (а). Пары MUL/DIV/ASHC —
+  R:R+1 при ЧЁТНОМ ведущем (ASH — одиночный).
+- **Переполнение imm (хвост §3.4)**: константные доп. слова вне
+  −32768..65535 — ошибка парсера `checkExtWordRange` (все 5 форм
+  операнда: #, @#, X(Rn), @A/@X(Rn), A); ранее усекались молча.
+  Плюс страховочный assert в emitExtWord (CodeGen-путь, E2+).
+- **Попутно закрыт баг парсера**: цели Bcc/SOB разбирались любой
+  формой GenOp с МОЛЧАЛИВОЙ потерей модификатора («br 10(R0)»
+  собирался как переход на адрес 10₈!). Теперь — только голое
+  выражение (режим 67; проверка И режима, И базы: режимы 6/7 у
+  X(Rn) и A кодируются ОДИНАКОВО — различие только в регистре PC,
+  см. урок §5.39). (б)-SOB тем самым вакуумен: цель смещения базы
+  не имеет.
+- `getFormat(Desc)` в PDP11BaseInfo.h — определён (был мёртвой
+  декларацией); добавлены именованные `SPRegIdx`/`PCRegIdx`
+  (используются вместо «магии» 6/7).
+- Тесты: `MC/PDP11/{model-dependent-warn,
+  model-dependent-invalid,imm-range,imm-range-invalid,
+  branch-target-invalid}.s` — **MC/PDP11 13/13 PASS**.
+- Регрессия: MC/X86 687/697, MC/MSP430 — все, tools/llvm-ml 21/21,
+  MC/AsmParser — все кроме 6 llc-зависимых (списки идентичны
+  известным); objdump EIS-форм требует `--mattr=+eis` (норма
+  декодера, задокументировано ранее для vm1).
+
 ---
 
 ## 4. Что осталось по E1 (по порядку)
 
-1. E1.6: предупреждения о модель-зависимых формах `-Wpdp11-model-dependent`
-   (`PDP11MCChecks::isModelDependent(MCInst)`; (а)–(д) из §1.4 п.3; (е) — ошибка)
-   + сюда же диагностику переполнения imm в emitExtWord (см. §3.4).
-2. E1.7: полный тестовый набор `llvm/test/MC/PDP11/` (encoding всех команд × режимы,
+1. E1.7: полный тестовый набор `llvm/test/MC/PDP11/` (encoding всех команд × режимы,
    ошибки features, octal, relax-branch с границей ±127/128, elf-relocs, wraparound,
    BRCC_FAR) + `llvm/test/MC/Disassembler/PDP11/`; прогон через контрольную сборку
    (llvm-lit.cmd); `lit.local.cfg` не нужен.
-3. Обновить README.md таргета и журнал §20 по итогам E1; убрать «(E1 в работе)».
+2. Обновить README.md таргета и журнал §20 по итогам E1; убрать «(E1 в работе)».
 
 ---
 
@@ -407,6 +456,22 @@ AsmParser (CodeGenTypes, MC, MCParser, …), Disassembler (**обязателе�
     FileCheck — только через `cmd /c … 2> файл` (сырые байты) или через
     lit. Плюс `Select-Object -First N` обрезает stdout — сверять
     вывод по полному лог-файлу (не по усечённой консоли).
+39. **Режимы 6/7 у «X(Rn)» и «A» (то же с @) кодируются ОДИНАКОВО**
+    (AM_IX=AM_Rel=6, AM_IXD=AM_RelD=7) — «индексный» и
+    «относительный» различаются ТОЛЬКО регистром (PC=R7). Любая
+    проверка «операнд — голое выражение?» обязана смотреть И режим,
+    И базу (баг E1.6: `br 10(R0)` проходил проверку по режиму).
+    Аналогично различаются «#»/«(PC)+» и «@#»/«@(PC)+».
+40. Формы «#»/«@#» (режимы 2/3 с PC) — НЕ «настоящий» авто±: в
+    §1.4 п.3 их исключение сформулировано в (д), и та же логика
+    обязана применяться в (а)/(б)/(г) (иначе «MOV PC,@#A» из
+    примера (в) ложно попадает и в (а)).
+41. `MCAsmParser::Warning(SMLoc, Twine, SMRange={})` — есть и
+    работает (llvm-mc печатает «warning:», exit code НЕ меняет);
+    опции таргета в llvm-mc — напрямую (`-pdp11-warn-model-
+    dependent=false`), как у `-pdp11-asm-octal`. В lit «чистый
+    вывод» проверяется ведущим+хвостовым `CHECK-NOT` вокруг
+    положительной строки.
 
 ---
 
@@ -416,13 +481,18 @@ AsmParser (CodeGenTypes, MC, MCParser, …), Disassembler (**обязателе�
   far-fwd-br/far-fwd-bcc/far-bwd/bnd127/bnd128/sob-fwd/odd.s+o, oct-smoke/
   radix-smoke/invalid-smoke/hexdot/dat/w.s+o, lsb1/lsb2/lsb5/lsb-e1..e7/
   lsb-min/w2/w3/tchk/ch1/ch2/nrm/nrm2/cb-chk/msp-l/x-smoke/msp-smoke.s+o,
-  inv-*.txt/lit-*.log, fbuild.cmd, cfg-check.cmd). Временные — можно
-  чистить, кроме скриптов.
+  inv-*.txt/lit-*.log, md-warn*/md-err*/md-ok/immr/mdw/md-multi.s+o+txt,
+  fbuild.cmd, cfg-check.cmd). Временные — можно чистить, кроме скриптов.
 - **Репро-файлы E1.1–E1.3 писались ДО восьмеричного лексера**: числа в них
   теперь читаются восьмерично (значения изменились — это норма диалекта,
-  не баг). Канонические проверки E1.4/E1.5 — в lit-тестах.
+  не баг). Канонические проверки E1.4–E1.6 — в lit-тестах.
 - Контрольная сборка переконфигурирована (cfg-check.cmd): цели
   X86;MSP430 + PDP11 (для обязательной регрессии ТЗ). В bin добавлены
   llvm-ml64 (symlink-цель) и пересобранные llvm-mc + LLVMMCParser.
-- `PDP11.md` §20 — записи об E1.4 и E1.5; README таргета обновлён
-  (E1.1–E1.5).
+- `PDP11.md` §20 — записи об E1.4, E1.5 и E1.6; README таргета обновлён
+  (E1.1–E1.6).
+- **Git**: E0+E1.1–E1.3, E1.4 и E1.5 закоммичены пользователем
+  (8ecca1f9b8bd, 7ff18d995ca6, ab4937f9a2f1 — поэтапные коммиты);
+  изменения E1.6 НЕ закоммичены (рабочее дерево: парсер, BaseInfo,
+  PDP11MCChecks.h (новый), MCTargetDesc.cpp, CodeEmitter, README,
+  STATE, PDP11.md §20 + 5 тестов) — коммитит пользователь.

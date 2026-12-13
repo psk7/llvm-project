@@ -25,10 +25,16 @@
 // LexMacro11Integers; отключение -pdp11-asm-octal=false; директива .radix).
 // Локальные метки MACRO-11 «n$» — E1.5 (§18): блоки, привatisation в
 // невидимые .Lpdp11$<блок>$<n>, .enabl/.dsabl lsb, ссылки вперёд/назад.
+// Модель-зависимые формы — E1.6 (§1.4 п.3): (а)–(д) принимаются
+// с предупреждением (-pdp11-warn-model-dependent=false отключает),
+// (е) JMP Rn / JSR R,Rn — ошибка; проверка — общий предикат
+// PDP11MCChecks (§9.3 п.3). Константные доп. слова вне 16 бит —
+// ошибка (ранее молчаливо усекались эмиттером).
 //
 //===----------------------------------------------------------------------===//
 
 #include "MCTargetDesc/PDP11BaseInfo.h"
+#include "MCTargetDesc/PDP11MCChecks.h"
 #include "MCTargetDesc/PDP11MCTargetDesc.h"
 #include "TargetInfo/PDP11TargetInfo.h"
 #include "llvm/ADT/SmallString.h"
@@ -50,6 +56,7 @@
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Compiler.h"
 #include "llvm/Support/raw_ostream.h"
+#include <cstdint>
 #include <optional>
 
 using namespace llvm;
@@ -63,6 +70,18 @@ static cl::opt<bool> PDP11AsmOctal(
     "pdp11-asm-octal",
     cl::desc("PDP-11: lex bare integers as MACRO-11 octal "
              "('N.' is decimal, '0x' is hex)"),
+    cl::init(true));
+
+// Предупреждения о модель-зависимых формах (§1.4 п.3, (а)–(д)): их
+// результат различается между моделями PDP-11 и не подтверждён для
+// ВМ1, поэтому ассемблер принимает их только предупреждая. Опция
+// отключает предупреждения (сборки «под конкретную модель»);
+// для llc/clang — через -mllvm, llvm-mc принимает имя напрямую.
+// Форма (е) — ошибка всегда и опцией не отключается.
+static cl::opt<bool> PDP11WarnModelDependent(
+    "pdp11-warn-model-dependent",
+    cl::desc("PDP-11: warn about model-dependent operand combinations "
+             "(PDP11.md 1.4.3 (a)-(d))"),
     cl::init(true));
 
 // Коды инструкций/регистров из TableGen.
@@ -285,6 +304,21 @@ class PDP11AsmParser : public MCTargetAsmParser {
   /// операндов и в списках .word/.short/.byte.
   bool parseLSBAwareExpression(const MCExpr *&E, SMLoc &EndLoc);
 
+  /// Диагностика модель-зависимых форм (§1.4 п.3) по собранной MCInst:
+  /// (е) — ошибка (возврат true), (а)–(д) — предупреждения в позиции
+  /// соответствующего операнда (отключается
+  /// -pdp11-warn-model-dependent=false). Предикат — общий для MC-слоя
+  /// PDP11MCChecks::findModelDependent (§9.3 п.3).
+  bool reportModelDependentForms(const MCInst &Inst,
+                                 const OperandVector &Operands, size_t Base,
+                                 SMLoc IDLoc);
+
+  /// Константное доп. слово обязано влезать в 16 бит (значения
+  /// −32768..65535): усечение ранее происходило молча в эмиттере
+  /// (§3.4, диагностика переполнения imm). Символьные выражения не
+  /// проверяются — их значения вычисляет фиксация/линкер.
+  bool checkExtWordRange(const MCExpr *E, SMLoc Loc);
+
   MCAsmParser &getParser() const { return Parser; }
   AsmLexer &getLexer() const { return Parser.getLexer(); }
 
@@ -327,6 +361,16 @@ static std::optional<MCRegister> matchRegName(StringRef Name) {
   if (Found == MCRegister::NoRegister)
     return std::nullopt;
   return Found;
+}
+
+/// Имя регистра для текста диагностики по индексу 0..7
+/// (6 = SP, 7 = PC — PDP11BaseInfo.h). Печать как в ассемблере:
+/// R0..R5, SP, PC.
+static StringRef regNameByIdx(unsigned Idx) {
+  static constexpr StringRef Names[] = {"R0", "R1", "R2", "R3",
+                                        "R4", "R5", "SP", "PC"};
+  assert(Idx <= PDP11::PCRegIdx && "Индекс регистра вне 0..7");
+  return Names[Idx];
 }
 
 /// Текст — имя локальной метки MACRO-11 «цифры$» (§18)? Номер всегда
@@ -519,6 +563,97 @@ bool PDP11AsmParser::parseLSBAwareExpression(const MCExpr *&E,
   return getParser().parseExpression(E, EndLoc);
 }
 
+//===----------------------------------------------------------------------===//
+// Модель-зависимые формы (§1.4 п.3) и диапазон доп. слова
+//===----------------------------------------------------------------------===//
+
+bool PDP11AsmParser::checkExtWordRange(const MCExpr *E, SMLoc Loc) {
+  // Проверяются только константы (§3.4): «#70000.», «70000.(R0)».
+  // Выражения с символами уходят фиксацией — их диапазон контролирует
+  // линкер; цели переходов имеют собственные фиксации/релаксацию.
+  const auto *CE = dyn_cast<MCConstantExpr>(E);
+  if (!CE)
+    return false;
+  int64_t V = CE->getValue();
+  if (V >= INT16_MIN && V <= UINT16_MAX)
+    return false;
+  SmallString<72> Msg;
+  raw_svector_ostream(Msg) << "значение " << V
+                            << " не влезает в 16-битное доп. слово";
+  getParser().Error(Loc, Msg.str());
+  return true;
+}
+
+bool PDP11AsmParser::reportModelDependentForms(const MCInst &Inst,
+                                               const OperandVector &Operands,
+                                               size_t Base, SMLoc IDLoc) {
+  using namespace PDP11MCChecks;
+
+  SmallVector<ModelDepFind, 4> Finds;
+  findModelDependent(Inst, MII.get(Inst.getOpcode()), Finds);
+
+  // (е) JMP Rn / JSR R,Rn — жёсткая ошибка (§1.4 п.3): аварийное
+  // прерывание на всех моделях; опцией не отключается.
+  for (const auto &Fd : Finds) {
+    if (Fd.Case != MD_RegBranch)
+      continue;
+    const char *Msg =
+        Inst.getOpcode() == PDP11::JSR
+            ? "«JSR R,Rn» (режим 0) вызывает аварийное прерывание — "
+              "переход по регистру не поддерживается"
+            : "«JMP Rn» (режим 0) вызывает аварийное прерывание — "
+              "переход по регистру не поддерживается";
+    getParser().Error(IDLoc, Msg);
+    return true;
+  }
+
+  if (!PDP11WarnModelDependent)
+    return false;
+
+  // (а)–(д): предупреждение в позиции соответствующего операнда.
+  // Форма (д) — всегда PC; (г) — операнд перехода; (а)/(б)/(в) —
+  // «виновный» регистр в тексте сообщения.
+  for (const auto &Fd : Finds) {
+    assert(Fd.OpOrdinal < Operands.size() - Base - 1 &&
+           "Номер операнда вне списка");
+    SMLoc Loc = static_cast<PDP11Operand &>(*Operands[Base + 1 + Fd.OpOrdinal])
+                    .getStartLoc();
+    SmallString<96> Msg;
+    raw_svector_ostream OS(Msg);
+    switch (Fd.Case) {
+    case MD_AutoBaseMention:
+      OS << "модель-зависимая форма (а): база " << regNameByIdx(Fd.RegIdx)
+         << " автоинкрементного/автодекрементного операнда упомянута "
+            "и в другом операнде";
+      break;
+    case MD_RegBaseClash:
+      OS << "модель-зависимая форма (б): регистр команды "
+         << regNameByIdx(Fd.RegIdx)
+         << " совпадает с базой автоинкрементного/автодекрементного "
+            "операнда";
+      break;
+    case MD_SrcSPPCDstComplex:
+      OS << "модель-зависимая форма (в): " << regNameByIdx(Fd.RegIdx)
+         << " как источник при приёмнике с побочным эффектом или "
+            "доп. словом (разрешена только форма MOV PC,Rn)";
+      break;
+    case MD_BrAutoInc:
+      OS << "модель-зависимая форма (г): переход по автоинкрементному "
+            "операнду " << regNameByIdx(Fd.RegIdx);
+      break;
+    case MD_PCAuto:
+      OS << "модель-зависимая форма (д): автоинкрементный/автодекрементный "
+            "режим с PC (разрешены только формы # и @#)";
+      break;
+    case MD_RegBranch:
+    case MD_None:
+      llvm_unreachable("(е) обработана выше; MD_None не попадает в Finds");
+    }
+    getParser().Warning(Loc, Msg.str());
+  }
+  return false;
+}
+
 /// Разбор общего операнда GenOp (§1.2). Грамматика (по первому токену):
 ///   '#' expr                         -> (2, PC)     [#n]
 ///   '@' '#' expr                      -> (3, PC)     [@#A]
@@ -545,6 +680,8 @@ bool PDP11AsmParser::parseGenOp(OperandVector &Operands) {
     SMLoc EndLoc;
     if (parseLSBAwareExpression(E, EndLoc))
       return true;
+    if (checkExtWordRange(E, S))
+      return true;
     Operands.push_back(PDP11Operand::createGenOp(
         PDP11::encodeMode(PDP11::AM_Imm), PDP11::R7, E, S, EndLoc));
     return false;
@@ -561,6 +698,8 @@ bool PDP11AsmParser::parseGenOp(OperandVector &Operands) {
       const MCExpr *E;
       SMLoc EndLoc;
       if (parseLSBAwareExpression(E, EndLoc))
+        return true;
+      if (checkExtWordRange(E, S))
         return true;
       Operands.push_back(PDP11Operand::createGenOp(
           PDP11::encodeMode(PDP11::AM_Abs), PDP11::R7, E, S, EndLoc));
@@ -625,6 +764,8 @@ bool PDP11AsmParser::parseGenOp(OperandVector &Operands) {
     const MCExpr *E;
     SMLoc EndLoc;
     if (parseLSBAwareExpression(E, EndLoc))
+      return true;
+    if (checkExtWordRange(E, S))
       return true;
     if (getLexer().getTok().is(AsmToken::LParen)) {
       getLexer().Lex(); // '('
@@ -708,6 +849,8 @@ bool PDP11AsmParser::parseGenOp(OperandVector &Operands) {
   const MCExpr *E;
   SMLoc EndLoc;
   if (parseLSBAwareExpression(E, EndLoc))
+    return true;
+  if (checkExtWordRange(E, S))
     return true;
   if (getLexer().getTok().is(AsmToken::LParen)) {
     getLexer().Lex(); // '('
@@ -987,6 +1130,21 @@ static MnemGroup getMnemonicGroup(unsigned Opcode) {
   }
 }
 
+/// Операнд — корректная цель Bcc/SOB: голое выражение (режим 67, PC).
+/// ВАЖНО: режимы 6/7 кодируются одинаково для X(Rn)/@X(Rn) и A/@A —
+/// «индексный» и «относительный» различаются ТОЛЬКО регистром (PC),
+/// поэтому проверяется и база. Прочие формы (#n, X(Rn), @#A, (Rn)+)
+/// для смещения перехода смысла не имеют и ранее разбирались с
+/// МОЛЧАЛИВОЙ потерей модификатора («br 10(R0)» собирался как
+/// переход на адрес 10₈) — отклоняются (E1.6, журнал §20).
+static bool isBranchTargetOperand(const PDP11Operand &Op) {
+  if (Op.getKind() == PDP11Operand::k_Imm)
+    return true;
+  return Op.getKind() == PDP11Operand::k_GenOp &&
+         Op.getMode() == PDP11::encodeMode(PDP11::AM_Rel) &&
+         Op.getGenReg() == PDP11::R7;
+}
+
 bool PDP11AsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned &,
                                              OperandVector &Operands,
                                              MCStreamer &Out, uint64_t &,
@@ -1119,8 +1277,16 @@ bool PDP11AsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned &,
   case GR_Br: {
     if (N != 1)
       return getParser().Error(IDLoc, "ожидается цель перехода"), true;
-    // Цель разбирается как GenOp-режим 67 (голое выражение) — берём expr.
-    const MCExpr *Target = getTargetExpr(GetOp(0));
+    // Цель Bcc — метка/адрес (режим 67); прочие формы адресации
+    // отклоняются (см. isBranchTargetOperand).
+    const PDP11Operand &BrOp = GetOp(0);
+    if (!isBranchTargetOperand(BrOp))
+      return getParser().Error(
+                 BrOp.getStartLoc(),
+                 "цель перехода — метка или адрес (без модификаторов "
+                 "адресации)"),
+             true;
+    const MCExpr *Target = getTargetExpr(BrOp);
     if (!Target)
       return getParser().Error(IDLoc, "ожидается метка/адрес"), true;
     Inst.addOperand(MCOperand::createExpr(Target));
@@ -1135,7 +1301,17 @@ bool PDP11AsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned &,
         RegOp.getKind() == PDP11Operand::k_GenOp ? RegOp.getGenReg()
                                                  : RegOp.getReg();
     Inst.addOperand(MCOperand::createReg(Reg));
-    const MCExpr *Target = getTargetExpr(GetOp(1));
+    // Как и у Bcc, цель SOB — метка/адрес (режим 67): смещение не
+    // имеет базы-регистра, формы с модификаторами отклоняются
+    // (см. isBranchTargetOperand).
+    const PDP11Operand &BrOp = GetOp(1);
+    if (!isBranchTargetOperand(BrOp))
+      return getParser().Error(
+                 BrOp.getStartLoc(),
+                 "цель перехода — метка или адрес (без модификаторов "
+                 "адресации)"),
+             true;
+    const MCExpr *Target = getTargetExpr(BrOp);
     if (!Target)
       return getParser().Error(IDLoc, "ожидается метка/адрес"), true;
     Inst.addOperand(MCOperand::createExpr(Target));
@@ -1175,6 +1351,13 @@ bool PDP11AsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned &,
     break;
   }
   }
+
+  // Модель-зависимые формы (§1.4 п.3): единый предикат PDP11MCChecks
+  // (§9.3 п.3). (е) — ошибка; (а)–(д) — предупреждения, отключаемые
+  // -pdp11-warn-model-dependent=false. Инструкция при этом собирается
+  // (дизассемблер печатает такие формы как есть).
+  if (reportModelDependentForms(Inst, Operands, Base, IDLoc))
+    return true;
 
   // Отдаём собранную инструкцию стримеру (в emits через Out.emitInstruction).
   Out.emitInstruction(Inst, getSTI());
