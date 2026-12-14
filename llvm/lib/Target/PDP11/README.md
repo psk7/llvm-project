@@ -8,13 +8,25 @@
 - **Целевой triple**: `pdp11-unknown-none-elf`.
 - **Включение в сборку**:
   `-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=PDP11`
-- **Текущее состояние**: этап E2 (CodeGen минимальный) — **E2.1 ЗАВЕРШЁН
-  (2026-12-14)** — каркас: `PDP11TargetMachine/Subtarget/TTI/
-  SelectionDAGInfo/AsmPrinter/MCInstLower`, библиотека `LLVMPDP11CodeGen`,
-  E0-времянки удалены; `llc` собирается, `-version` показывает `pdp11`,
-  модули БЕЗ функций → корректный `elf32-pdp11` (readobj/objdump; тест
+- **Текущее состояние**: этап E2 (CodeGen минимальный) — **E2.2 ЗАВЕРШЁН
+  (2026-12-14)** — машинный слой: `PDP11RegisterInfo.{h,cpp}`
+  (reserved SP/PC/PSW+R5 при FP; CSR-наборы §7.2 по типу результата
+  Ret16/Ret32/Ret64; eliminateFrameIndex SP-относительно с SPAdj),
+  `PDP11InstrInfo.{h,cpp}` (getInstSizeInBytes §6.2;
+  analyzeBranch/reverse/insert/remove для канонических BR/Bcc/SOB §12;
+  copyPhysReg/спилы — честный fatal до CodeGen-only MOV_rr/MOV_mr/rm
+  E2.3/E2.4 — канонические MC-команды не имеют def-слотов),
+  оболочка `PDP11FrameLowering.{h,cpp}` (параметры кадра §7.3,
+  hasFP, hasReservedCallFrame; полный пролог — E2.6); TD:
+  GR16Alloc/GR16Ptr/GR16Odd/GR32Pair (пары — RegisterTuples:
+  enum R0..R7 не тронут) + CSR_PDP11_*.
+  Предыдущий шаг E2.1 (2026-12-14) — каркас:
+  `PDP11TargetMachine/Subtarget/TTI/SelectionDAGInfo/AsmPrinter/
+  MCInstLower`, библиотека `LLVMPDP11CodeGen`, E0-времянки удалены;
+  `llc` собирается, `-version` показывает `pdp11`, модули БЕЗ функций
+  → корректный `elf32-pdp11` (readobj/objdump; тест
   `CodeGen/PDP11/globals.ll`). Функции в llc поддерживаются с E2.3
-  (селекция), машинный слой — E2.2; llc на модуле С функциями до E2.4
+  (селекция), TargetLowering — E2.4; llc на модуле С функциями до E2.4
   падает (LLVM 23 разыменовывает getTargetLowering() до ISel — известное
   промежуточное состояние). Этап E1 (MC-слой) — **ЗАВЕРШЁН ПОЛНОСТЬЮ
   (E1.1–E1.7, 2026-12-14)**

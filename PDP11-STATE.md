@@ -4,13 +4,17 @@
 > или в новом чате. ТЗ и проектные решения — в `PDP11.md` (единый источник истины,
 > журнал решений §20). Исходная постановка — `PDPTASK.md`.
 >
-> Контрольная точка обновлена: **2026-12-14 — ШАГ E2.1 ЗАВЕРШЁН
-> (каркас CodeGen: LLVMPDP11CodeGen, llc собирается и работает на модулях
-> без функций; E0-времянки удалены; 16 llc-падений E1 сняты; регрессия
-> 1112 тестов без провалов; тест CodeGen/PDP11/globals.ll зелёный)**
-> — итог §3.5, решения/отступления — журнал PDP11.md §20 (запись E2.1).
-> **Дальше — ШАГ E2.2 (машинный слой: RegisterInfo/InstrInfo, §4 этого
-> файла). Выполнение — по одному шагу за сессию, с фиксацией и остановкой.**
+> Контрольная точка обновлена: **2026-12-14 — ШАГ E2.2 ЗАВЕРШЁН
+> (машинный слой: PDP11RegisterInfo/InstrInfo + оболочка
+> PDP11FrameLowering; классы GR16Alloc/GR16Ptr/GR32Pair/GR16Odd и
+> CSR-наборы §7.2 в TD; пары — RegisterTuples, континуум enum
+> R0..R7 сохранён; сборка/регрессия 1112 зелёные; критерии E2.2
+> выполнены)** — итог §3.6, решения/отступления — журнал PDP11.md §20
+> (запись E2.2, включая ВЫНУЖДЕННУЮ оболочку FrameLowering до E2.6).
+> **Дальше — ШАГ E2.3 (CodeGen-инструкции минимум + MCInstLower:
+> ret и арифметика, §4 этого файла; в нём же — реальный copyPhysReg
+> через MOV_rr и MachineVerifier в каждом CodeGen-тесте).
+> Выполнение — по одному шагу за сессию, с фиксацией и остановкой.**
 
 ---
 
@@ -67,13 +71,16 @@ $env:PATH = "E:\etc\msys2\clang64\bin;D:\dev\llvm\llvm-aipdp11-debug\bin;$env:PA
   `PDP11.cpp`, `include_directories(BEFORE…)`) — **УДАЛЕНЫ на E2.1**
   (см. §3.5); вместо зонта — полноценная `LLVMPDP11CodeGen`.
 - **Переходное состояние (до E2.4):** llc собирается и работает на модулях
-  БЕЗ функций (критерий E2.1). llc на модуле С функциями — access
-  violation в ExpandIRInstsPass: LLVM 23 разыменовывает
-  `STI->getTargetLowering()` ещё ДО ISel (ExpandIRInsts.cpp:1454), а
-  минимальный субтаргет E2.1 возвращает nullptr (машинный слой — E2.2,
-  TargetLowering — E2.4; пустой TargetLowering раньше срока НЕ ставили:
+  БЕЗ функций (критерии E2.1/E2.2). С E2.2 машинный слой существует
+  (RegisterInfo/InstrInfo/оболочка FrameLowering, субтаргет отдаёт их
+  реально), но llc на модуле С функциями — прежний access violation в
+  ExpandIRInstsPass: LLVM 23 разыменовывает `STI->getTargetLowering()`
+  ещё ДО ISel (ExpandIRInsts.cpp:1454), а субтаргет возвращает nullptr
+  (TargetLowering — E2.4; пустой TargetLowering раньше срока НЕ ставили:
   функции без селекции дали бы молча пустые тела). Первый
-  функциональный критерий — E2.3 (ret), полный — E2.4.
+  функциональный критерий — E2.3 (ret), полный — E2.4. Оболочка
+  PDP11FrameLowering пропускает только ПУСТОЙ кадр (пролог/эпилог
+  непустого — честный fatal до E2.6).
 
 ---
 
@@ -284,12 +291,86 @@ pdp11-features (FEAT/BARE-прогоны), pdp11-unknown (зарезервиро
   found», X86-тест без PDP11).
 - Юнит-тесты Triple не гонялись повторно (TargetParser не менялся).
 
-**Осознанно отложено (владельцы по плану §4):** машинный слой — E2.2;
-ISel-проход и CodeGen-инструкции/InstrMapping — E2.3; TargetLowering и
+**Осознанно отложено (владельцы по плану §4):** ISel-проход и
+CodeGen-инструкции/InstrMapping — E2.3; TargetLowering и
 снятие крэша llc-на-функциях — E2.4; BranchRelaxation — E2.5;
 вызов/кадр/CC — E2.6; формат чисел asm-вывода (round-trip «.short 42»
 наш лексер читает восьмерично → 0x22≠0x2a; известная грабля плана) —
 E2.6; новый CodeGen-пайплайн — E2.3.
+
+### 3.6 ИТОГ ШАГА E2.2 — МАШИННЫЙ СЛОЙ (2026-12-14)
+
+**TD (`PDP11RegisterInfo.td`):**
+- `GR16Alloc` (R0,R1,R2,R3,R4,R5 — R5 последним, FP-кандидат §5.2),
+  `GR16Ptr` (GR16Alloc+SP — базы режимов 1–7), `GR16Odd` (R1,R3,R5).
+- Пары чёт+нечёт: `sub_hi` (биты 31..16, ЧЁТНЫЙ регистр)/`sub_lo`
+  (биты 15..0, нечётный) + **`RegisterTuples`** → синтез `R0_R1`,
+  `R2_R3`, `R4_R5` (имена — ровно §5.2); `GR32Pair` [i32] Size=32.
+  **КЛЮЧЕВОЕ (префлайтом проверено):** синтезированные пары получают
+  enum-значения ПОСЛЕ всех явных регистров (PSW=1, R0..R7=2..9,
+  R0_R1/R2_R3/R4_R5=10..12) — континуум R0..R7 НЕ тронут, дизассемблер
+  (`PDP11::R0+idx`) и `PDP11::getRegIndex` работают как раньше. Явные
+  `RegisterWithSubRegs` рвали бы enum (LessRecordRegister сортирует
+  «натурально» по ИМЕНИ: R0_R1 встал бы МЕЖДУ R0 и R1) — НЕ ИСПОЛЬЗОВАТЬ.
+- CSR-наборы §7.2: `CSR_PDP11_Ret16` (R1..R5, void/i16), `Ret32`
+  (R2..R5), `Ret64` (R4,R5), `Intr` (R0..R5, этап E5).
+
+**C++ (новое):**
+- `PDP11FrameLowering.{h,cpp}` — ОБОЛОЧКА (вынуждена сгенерированным
+  контрактом, см. §5 п.52): StackGrowsDown/слот 2/**LocalAreaOffset
+  -2** (адрес возврата JSR — схема MSP430; eliminateFrameIndex
+  возвращает его слагаемым +2); `hasFPImpl` = DisableFramePointerElim
+  ∨ VLA ∨ FrameAddressTaken; `hasReservedCallFrame` = !VLA (Фаза 1);
+  emitPrologue/emitEpilogue: пустой кадр (без FP, CSI пуст,
+  StackSize 0) проходит, иначе честный fatal «E2.6». Полный пролог —
+  E2.6.
+- `PDP11RegisterInfo.{h,cpp}`: ЕДИНСТВЕННЫЙ TU с GET_REGINFO_TARGET_DESC
+  (vtable/маски/devirt-хелпер сгенерированного класса; требует полного
+  PDP11FrameLowering — include до секции!). RA базового класса =
+  `PDP11::R7` (PC). `getCalleeSavedRegs` — по РАЗМЕРУ результата
+  (void/≤2→Ret16, ≤4→Ret32, иначе Ret64; f32/f64 по размеру; Intr —
+  E5, TODO в коде). `getReservedRegs`: R6(SP)/R7(PC)/PSW всегда,
+  R5+**R4_R5** (суперрегистр пары!) при FP. `eliminateFrameIndex` §7.3:
+  BasePtr = R5/SP; ObjectOffset +2 (адрес возврата) + (FP? +2 слота
+  R5 : StackSize) + SPAdj + imm; полная проверка — E2.6.
+  `getFrameRegister` = R5/SP.
+- `PDP11InstrInfo.{h,cpp}`: getInstSizeInBytes — псевдо-свитч MSP430
+  + §6.2 (2 + 2×GenOp-доп.слова по формату TSFlags; CodeGen-only
+  формы добавят свои правила на E2.3); ветви §12 — по каноническим
+  опкодам BR/Bcc/SOB (isBranch-флаги на канонические defs НЕ ставлены
+  до решения E2.3 «канонические vs CodeGen-only», фиксация — E2.5):
+  Cond={imm опкод} (условие В ОПКОДЕ; reverseBranchCondition — пары
+  BEQ/BNE, BGE/BLT, BGT/BLE, BHI/BLOS, BCC/BCS, BPL/BMI, BVC/BVS;
+  SOB — Cond={SOB,reg}, необратим); цель: Bcc=операнд 0, SOB=операнд 1;
+  JMP — «не разбираем» (косвенный); insertBranch: Cond.empty→BR,
+  SOB→SOB(+копия reg-операнда с флагами), Bcc→опкод+MBB, FBB→+BR;
+  removeBranch: хвост BR/Bcc/SOB. **copyPhysReg/
+  storeRegToStackSlot/loadRegFromStackSlot — честные fatal** до
+  MOV_rr (E2.3)/MOV_mr/rm (E2.4): канонические MC не имеют def-слотов
+  (MachineVerifier «Explicit operand marked as def» — §5 п.51);
+  до селекции пути недостижимы. ADJCALLSTACKDOWN/UP в базовый класс
+  передадутся на E2.3 (сейчас дефолты ~0u).
+- `PDP11Subtarget.{h,cpp}`: владеет InstrInfo (включая RegisterInfo)
+  и FrameLowering ПО ЗНАЧЕНИЮ (MSP430-паттерн); getInstrInfo()/
+  getFrameLowering()/getRegisterInfo() — реальные; covariant
+  `const PDP11InstrInfo *getInstrInfo()`.
+
+**Проверено (контрольная сборка, полные пути):**
+- Префлайт PDP11CommonTableGen: enum/классы/сабреги/CSR-таблицы —
+  layout ровно расчётный (см. выше).
+- `LLVMPDP11CodeGen` + `llc` зелёные, 0 предупреждений MSVC в новых TU;
+  `llc -version` → `pdp11`.
+- Тест `CodeGen/PDP11/globals.ll` PASS (поведение E2.1 сохранено).
+- Регрессия 1112 тестов — **0 провалов** (55 Unsupported + 1 XFAIL —
+  прежние таргет-независимые).
+- llc на модуле С функцией — прежний крэш ExpandIRInsts (тот же адрес
+  кадра 0x25647a): машинный слой его не меняет, причина —
+  TargetLowering (E2.4).
+
+**Осознанно отложено (владельцы по плану §4):** реальный copyPhysReg —
+E2.3 (MOV_rr); спилы — E2.4 (MOV_mr/rm); полный пролог/эпилог — E2.6;
+isBranch-флаги/решение по ветвям — E2.3 (фиксация §20 — E2.5);
+eliminateFrameIndex полноценно проверяется — E2.6.
 
 ---
 
@@ -318,7 +399,7 @@ E2.6; новый CodeGen-пайплайн — E2.3.
 - Ветвления — ШТАТНЫЙ BranchRelaxation (§12, НЕ свой BranchSelector):
   подключение — `PassConfig::addPreEmitPass` →
   `addPass(&BranchRelaxationPassID)` (образец RISCVTargetMachine.cpp:591);
-  интерфейс: TLI::isBranchOffsetInRange (Bcc/BR: −256..+254 байт от
+  интерфейс: TII::isBranchOffsetInRange (Bcc/BR: −256..+254 байт от
   PC+2), InstrInfo::analyzeBranch/reverseBranchCondition/insertBranch/
   removeBranch, getInstSizeInBytes (есть в BaseInfo, §6.2).
 - Инструкции CodeGen — CodeGen-only (`isCodeGenOnly=1`) в новом
@@ -359,7 +440,7 @@ E2.6; новый CodeGen-пайплайн — E2.3.
   «llc не собирается» из §2 STATE.
 - Тесты: `CodeGen/PDP11/globals.ll`.
 
-### E2.2 — Машинный слой: RegisterInfo/InstrInfo (§5.2, §12)
+### E2.2 — Машинный слой: RegisterInfo/InstrInfo (§5.2, §12) — ✅ ВЫПОЛНЕН 2026-12-14 (итог §3.6, решения/отступления — §20; оболочка FrameLowering — вынужденная, §5 п.52)
 - `PDP11RegisterInfo.td`: классы GR16Alloc (порядок аллокации
   R0,R1,R2,R3,R4,R5 — сначала scratch, R5 последним), GR16Ptr,
   GR32Pair (sub_hi/sub_lo, чётный+нечётный), GR16Odd — §5.2
@@ -383,10 +464,18 @@ E2.6; новый CodeGen-пайплайн — E2.3.
   rr/ir для MOV/ADD/SUB/CMP/BIS/BIC/BIT; однооперандные
   CLR/INC/DEC/COM/NEG/TST/SWAB (r); PUSH/POP («MOV R,-(SP)» /
   «MOV (SP)+,R» — для прологов E2.6); RET (псевдо → «RTS PC»);
-  ADJCALLSTACKDOWN/UP (псевдо); BR/Bcc с операндом-меткой MBB;
-  `PDP11ISD::Wrapper` (GlobalAddress/ExternalSymbol/BlockAddress, §7.4).
-  Всё isCodeGenOnly=1; PSW-семантика как у канонических (Defs=[PSW] —
-  для optimizeCompareInstr на E4).
+  ADJCALLSTACKDOWN/UP (псевдо; передать их опкоды в базовый
+  PDP11GenInstrInfo — сейчас дефолты ~0u); BR/Bcc с операндом-меткой
+  MBB; `PDP11ISD::Wrapper` (GlobalAddress/ExternalSymbol/BlockAddress,
+  §7.4). Всё isCodeGenOnly=1; PSW-семантика как у канонических
+  (Defs=[PSW] — для optimizeCompareInstr на E4).
+- **Попутно (появились на E2.2 как fatal-заглушки):** реальный
+  copyPhysReg через MOV_rr (MachineVerifier с E2.3 в каждом тесте —
+  канонический MOV с isDef вне defs НЕ проходит); расширить
+  getInstSizeInBytes и analyzeBranch/insert/remove/reverse на
+  CodeGen-only ветви + решить «канонические vs CodeGen-only»
+  (isBranch-флаги на канонические defs — фиксация §20 по плану E2.5);
+  расширить InstrInfo-размеры для CodeGen-only форм.
 - `InstrMapping` «CodeGenToMC» (§6.1 п.3): соответствие
   CodeGen-мнемоника → каноническая MC + подстановка режимов
   (0 reg, 27 imm, 67 symbol) — декларативно.
@@ -498,6 +587,22 @@ E2.6; новый CodeGen-пайплайн — E2.3.
 - CSR-наборы зависят от типа результата: PEI/RegAlloc взаимодействие
   проверить тестами void/i16/i32/i64-результатов уже в E2.6 (i32/i64 —
   RETURN-путь без селекции тела — только return).
+- **ПОДТВЕРЖДЕНО E2.2:** канонические MC-команды НЕ пригодны как цель
+  copyPhysReg/спилов — GenOp-приёмник это тройка imm/reg/imm без
+  def-слота; MachineVerifier «ругается» на isDef вне defs (MachineVerifier.cpp
+  visitMachineOperand). Отсюда fatal-заглушки E2.2: MOV_rr — E2.3,
+  MOV_mr/rm — E2.4. Аналогично ВЕТВЯМ: если E2.3 решит селектировать
+  канонические Bcc с MBB-операндом — понадобятся isBranch/isTerminator
+  на канонических defs (сейчас их нет, analyzeBranch распознаёт по
+  опкодам).
+- **ПОДТВЕРЖДЕНО E2.2:** сгенерированный GET_REGINFO_TARGET_DESC
+  (LLVM 23) содержит devirt-хелпер `static_cast<const
+  PDP11FrameLowering*>` — класс FrameLowering обязан существовать
+  ПОЛНЫМ типом к первому включению секции; PEI разыменовывает
+  getFrameLowering() на любой функции. Оболочка — §5 п.52.
+- Reserved-регистр резервируется ВМЕСТЕ с содержащими его парами
+  (суперрегистрами): R5 при FP → резервируем и R4_R5, иначе GR32Pair-
+  аллокация (E3+) может разрушить FP через «старшую половину» (§5 п.53).
 ---
 
 ## 5. Уроки TableGen/API LLVM 23 (чтобы не наступить повторно)
@@ -710,6 +815,41 @@ E2.6; новый CodeGen-пайплайн — E2.3.
     TargetLowering», а не создавать пустой TargetLowering ради
     избежания крэша (пустой TL дал бы молча пустые тела функций — хуже
     честного падения). Полноценный PDP11ISelLowering — E2.4.
+51. **Порядок enum регистров — «натуральная» сортировка ИМЁН записей
+    (`LessRecordRegister`, Record.h: цифры — численно, буквы —
+    лексикографически), а НЕ порядок определения в .td.** Явная пара
+    `RegisterWithSubRegs<"R0_R1">` встала бы МЕЖДУ `R0` и `R1`
+    (R0 < R0_R1 < R1), разорвав континуум, на который опираются
+    дизассемблер (`PDP11::R0 + idx`, PDP11Disassembler.cpp:135) и
+    `PDP11::getRegIndex` (assert+арифметика). Решение: **пары — ТОЛЬКО
+    через `RegisterTuples`**: синтезированные регистры нумеруются ПОСЛЕ
+    всех явных (CodeGenRegBank: явные → сортировка → нумерация, затем
+    tuples → нумерация), имена синтезируются конкатенацией имён
+    половин через «_» (ARM-паттерн Tuples2Rnosp/GPRPair). Проверено
+    префлайтом: PSW=1, R0..R7=2..9, R0_R1/R2_R3/R4_R5=10..12.
+    Побочно: asm-алиасы регистров (AltNames «sp»/«pc») НЕ создают
+    C++-имён — в коде только PDP11::R6/R7.
+52. **Сгенерированный GET_REGINFO_TARGET_DESC (LLVM 23) содержит
+    devirt-хелпер `PDP11GenRegisterInfo::getFrameLowering(MF)` с
+    `static_cast<const PDP11FrameLowering*>` — класс FrameLowering
+    обязан существовать ПОЛНЫМ типом в единственном TU секции** (у нас —
+    PDP11RegisterInfo.cpp, канон MSP430). Плюс PEI разыменовывает
+    `getSubtarget().getFrameLowering()` на любой функции
+    (PrologEpilogInserter.cpp:861). Отсюда оболочка PDP11FrameLowering
+    на E2.2 (вместо E2.6 по плану): параметры кадра + hasFP + пустой
+    пролог; полный — E2.6. См. также урок 48-стиля: MSVC не тянет
+    транзитивно полные типы (TargetMachine.h/MCAsmInfo.h в наших TU —
+    явными include), а опкоды в InstrInfo-коде требуют GET_INSTRINFO_ENUM
+    (секция НЕ входит в GET_INSTRINFO_HEADER/CTOR_DTOR).
+53. **Reserved-регистр резервируется ВМЕСТЕ с парами (суперрегистрами),
+    его содержащими**: R5 при FP резервируем и как R5, и как R4_R5 —
+    регистровые юниты делятся, и аллокатор GR32Pair (когда появится
+    на E3) мог бы выбрать пару, испортив FP «старшей половиной»
+    (TargetRegisterInfo.h: «reserve the super registers of a reserved
+    register as well»). Аналогично канонические MC-команды НЕ имеют
+    def-слотов (GenOp-тройка): MachineVerifier «Explicit operand
+    marked as def» (MachineVerifier.cpp:2631) — copyPhysReg/спилы
+    требуют CodeGen-only форм (MOV_rr — E2.3, MOV_mr/rm — E2.4).
 
 ---
 
@@ -732,9 +872,9 @@ E2.6; новый CodeGen-пайплайн — E2.3.
   llvm-ml64 (symlink-цель), пересобранные llvm-mc + LLVMMCParser, а на
   E2.1 — llc, opt, llvm-dis (последние два — для llc-зависимых
   CodeGen-тестов X86 и будущих тестов E2).
-- `PDP11.md` §20 — записи об E1.4–E1.7 и E2.1; README таргета — «E2.1
-  завершён» (раздел «Временные механизмы E0» удалён вместе с самими
-  механизмами).
+- `PDP11.md` §20 — записи об E1.4–E1.7, E2.1 и E2.2; README таргета —
+  «E2.2 завершён» (раздел «Временные механизмы E0» удалён вместе с
+  самими механизмами).
 - **Репро E2.1**: `F:\etc\temp\opencode\pdp11-e21-globals.{ll,o,s}`,
   pdp11-e21-globals-feat.o (e_flags 0xF), pdp11-e21-rt.o (round-trip
   через llvm-mc — ловит восьмеричное чтение «.short 42», см. §4
@@ -742,13 +882,28 @@ E2.6; новый CodeGen-пайплайн — E2.3.
   см. §5 п.50), pdp11-e21-{hdr,syms}.txt,
   pdp11-e21-regression{,2}.log (1112 тестов), префлайт-генерации
   pdp11-e21-preflight-*.inc.
+- **Репро E2.2**: `F:\etc\temp\opencode\pdp11-e22-build{,2}.log`
+  (сборка; в первом — итерации фиксов C2027/C2039 enum+полных типов),
+  pdp11-e22-func.ll (llc на функции — прежний крэш ExpandIRInsts,
+  тот же адрес кадра: машинный слой его не меняет),
+  pdp11-e22-regression.log (1112 тестов, 0 провалов); префлайт enum —
+  читать `pdp11-cmake-check\lib\Target\PDP11\
+  PDP11GenRegisterInfoEnums.inc` (PSW=1, R0..R7=2..9,
+  R0_R1/R2_R3/R4_R5=10..12) и CSR-строки в
+  PDP11GenRegisterInfoTargetDesc.inc (350–360).
 - **Git**: этапы E0–E1.7 закоммичены пользователем поэтапно
   (8ecca1f9b8bd, 7ff18d995ca6, ab4937f9a2f1, 558038307c35, c2e910206868);
-  **E2.1 ожидает коммита пользователем**: в дереве — 13 новых файлов
+  **E2.1+E2.2 ожидают коммита пользователем (одним или двумя
+  коммитами — на усмотрение):** E2.1 — 13 новых файлов
   (TargetMachine/Subtarget/SelectionDAGInfo/TTI/AsmPrinter/MCInstLower/
   PDP11.h/PDP11InstrCodeGen.td + тест CodeGen/PDP11/globals.ll),
   правки CMakeLists/PDP11.td/MCTargetDesc.h/PDP11MCAsmInfo{.h,.cpp}/
-  PDP11TargetInfo.cpp, удалён PDP11.cpp; плюс фиксации — PDP11-STATE.md,
+  PDP11TargetInfo.cpp, удалён PDP11.cpp; E2.2 — +6 новых
+  (PDP11RegisterInfo{.h,.cpp}, PDP11InstrInfo{.h,.cpp},
+  PDP11FrameLowering{.h,.cpp}), правки PDP11RegisterInfo.td/
+  PDP11Subtarget{.h,.cpp}/CMakeLists (в TargetMachine.h — снятие
+  лишнего fwd-decl PassManagerBase, тип приходит из
+  CodeGenTargetMachineImpl.h); плюс фиксации — PDP11-STATE.md,
   PDP11.md §20, README таргета. Пользовательская сборка (CLion) с E2.1
   содержит LLVMPDP11CodeGen (перегенерация CMake автоматически), llc там
   не проверялся — по плану E2.7.

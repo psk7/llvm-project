@@ -11,19 +11,18 @@
 // TableGen (GET_SUBTARGETINFO_MACRO); выбор процессора по умолчанию —
 // generic (база PDP-11/40).
 //
-// Машинный слой субтаргета (PDP11InstrInfo/FrameLowering/TargetLowering)
-// появится на этапах E2.2/E2.4 — до этого getRegisterInfo() возвращает
-// nullptr (переопределение чисто виртуального метода). Это безопасно на
-// этапе E2.1: CodeGen-пайплайн обращается к машинному слою только при
-// обработке функций, а критерий E2.1 — модуль БЕЗ функций (см. план
-// PDP11-STATE.md §4, E2.1).
+// Машинный слой (E2.2): владеет PDP11InstrInfo (включая RegisterInfo) и
+// оболочкой PDP11FrameLowering. TargetLowering — этап E2.4.
 //
 //===----------------------------------------------------------------------===//
 
 #ifndef LLVM_LIB_TARGET_PDP11_PDP11SUBTARGET_H
 #define LLVM_LIB_TARGET_PDP11_PDP11SUBTARGET_H
 
+#include "PDP11FrameLowering.h"
+#include "PDP11InstrInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/IR/DataLayout.h"
 #include <memory>
 #include <string>
 
@@ -49,6 +48,12 @@ class PDP11Subtarget : public PDP11GenSubtargetInfo {
   bool ATTRIBUTE = DEFAULT;
 #include "PDP11GenSubtargetInfo.inc"
 
+  /// Машинный слой (этап E2.2): инструкции/регистры и кадр (оболочка
+  /// FrameLowering — полный пролог на E2.6; см. PDP11FrameLowering.h).
+  /// По значению, как у MSP430Subtarget.
+  PDP11InstrInfo InstrInfo;
+  PDP11FrameLowering FrameLowering;
+
   /// Информация SelectionDAG (PDP11SelectionDAGInfo). Хранится через
   /// unique_ptr как у MSP430: объект небольшой и не требует члена
   /// в заголовке.
@@ -56,8 +61,8 @@ class PDP11Subtarget : public PDP11GenSubtargetInfo {
 
 public:
   /// Конструктор: разбирает строку features и выставляет флаги.
-  /// Параметр TM зарезервирован для этапов E2.2+ (TargetLowering,
-  /// FrameLowering — как у MSP430Subtarget).
+  /// Параметр TM зарезервирован для этапа E2.4 (TargetLowering —
+  /// как у MSP430Subtarget).
   PDP11Subtarget(const Triple &TT, const std::string &CPU,
                  const std::string &FS, const TargetMachine &TM);
 
@@ -76,10 +81,13 @@ public:
   bool GETTER() const { return ATTRIBUTE; }
 #include "PDP11GenSubtargetInfo.inc"
 
-  /// Машинный слой — этап E2.2 (PDP11RegisterInfo/InstrInfo, §5.2);
-  /// до него nullptr (см. комментарий к файлу).
-  const TargetRegisterInfo *getRegisterInfo() const override {
-    return nullptr;
+  /// Машинный слой (E2.2): инструкции/регистры/кадр.
+  const PDP11InstrInfo *getInstrInfo() const override { return &InstrInfo; }
+  const PDP11FrameLowering *getFrameLowering() const override {
+    return &FrameLowering;
+  }
+  const PDP11RegisterInfo *getRegisterInfo() const override {
+    return &getInstrInfo()->getRegisterInfo();
   }
 
   const SelectionDAGTargetInfo *getSelectionDAGInfo() const override {

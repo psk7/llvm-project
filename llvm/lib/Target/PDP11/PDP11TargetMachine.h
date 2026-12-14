@@ -28,7 +28,6 @@
 namespace llvm {
 
 class Function;
-class PassManagerBase;
 class StringRef;
 class TargetLoweringObjectFile;
 class TargetPassConfig;

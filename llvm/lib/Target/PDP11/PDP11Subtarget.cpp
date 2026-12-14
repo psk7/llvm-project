@@ -7,9 +7,9 @@
 //===----------------------------------------------------------------------===//
 //
 // Реализация субтаргета PDP-11: разбор -mcpu/-mattr (ParseSubtargetFeatures
-// генерируется TableGen) и хранение информации SelectionDAG. Машинный слой
-// (InstrInfo/FrameLowering/TargetLowering) добавляется на этапах E2.2/E2.4
-// по образцу MSP430Subtarget.cpp.
+// генерируется TableGen), хранение машинного слоя (InstrInfo/RegisterInfo,
+// E2.2; FrameLowering — оболочка до E2.6) и информации SelectionDAG.
+// TargetLowering — этап E2.4 (как у MSP430Subtarget.cpp).
 //
 //===----------------------------------------------------------------------===//
 
@@ -49,9 +49,10 @@ PDP11Subtarget &PDP11Subtarget::initializeSubtargetDependencies(StringRef CPU,
 
 PDP11Subtarget::PDP11Subtarget(const Triple &TT, const std::string &CPU,
                                const std::string &FS, const TargetMachine &TM)
-    : PDP11GenSubtargetInfo(TT, CPU, /*TuneCPU*/ CPU, FS) {
-  // TM пока не используется: TargetLowering/FrameLowering появятся на
-  // этапах E2.2/E2.4 и станут инициализироваться от него, как у MSP430.
+    : PDP11GenSubtargetInfo(TT, CPU, /*TuneCPU*/ CPU, FS),
+      InstrInfo(*this), FrameLowering(*this) {
+  // TM пока не используется: TargetLowering появится на этапе E2.4
+  // и станет инициализироваться от него, как у MSP430.
   (void)TM;
 
   initializeSubtargetDependencies(CPU, FS);
