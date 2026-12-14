@@ -6,14 +6,25 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Минимальный перевод MachineInstr в MCInst (этап E2.1, образец
-// MSP430MCInstLower.cpp): без изменения формы операндов. На E2.3 здесь
-// появится перевод CodeGen-инструкций в канонические MC-мнемоники по
-// декларативной таблице InstrMapping «CodeGenToMC» (PDP11.md §6.1 п.3).
+// Перевод CodeGen-инструкций PDP-11 в канонические MC-мнемоники
+// (PDP11.md §6.1 п.3, этап E2.3):
+//
+//   * опкод — по декларативной таблице InstrMapping «CodeGenToMC»
+//     (генерируется в PDP11GenInstrInfo.inc, секция GET_INSTRMAP_INFO;
+//     строки отношения — класс PDP11MCRel<mc> в TD);
+//   * операнды — тройки «общего операнда» GenOp (mode, reg, ext):
+//     регистр — режим 0 (Rn); непосредственное #imm/#sym — режим 27
+//     (PC, §7.4: non-PIC — «#sym»); метка ветви — выражение-ссылка на
+//     символ блока (PDP11BrTarget, br8-фиксап);
+//   * порядок операндов — аппаратный: источник, затем приёмник.
+//
+// Символьный операнд #sym уходит НЕ-PCRel релокацией (канон E1: fixup
+// 16 бит на секцию) — см. журнал §20 о выборе режима 27 против 67.
 //
 //===----------------------------------------------------------------------===//
 
 #include "PDP11MCInstLower.h"
+#include "MCTargetDesc/PDP11BaseInfo.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/CodeGen/AsmPrinter.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
@@ -29,6 +40,17 @@
 #include "llvm/Target/TargetMachine.h"
 
 using namespace llvm;
+
+// Опкоды PDP11 (PDP11::MOV_rr и т.п.) и регистры (PDP11::R0..R7).
+#define GET_REGINFO_ENUM
+#include "PDP11GenRegisterInfo.inc"
+#define GET_INSTRINFO_ENUM
+#include "PDP11GenInstrInfo.inc"
+
+// Декларативная таблица соответствия «CodeGen → каноническая MC»
+// (PDP11::CodeGenToMC, int32_t; −1 — вне отношения).
+#define GET_INSTRMAP_INFO
+#include "PDP11GenInstrInfo.inc"
 
 /// Символ GlobalAddress-операнда (с проверкой целевых флагов).
 /// Целевые флаги операндов (PDP11MO_*) появятся на E2.4 (обёртки
@@ -110,7 +132,7 @@ PDP11MCInstLower::GetBlockAddressSymbol(const MachineOperand &MO) const {
 /// Символьный операнд -> MCOperand-выражение (Sym+Offset).
 MCOperand
 PDP11MCInstLower::LowerSymbolOperand(const MachineOperand &MO,
-                                     MCSymbol *Sym) const {
+                                      MCSymbol *Sym) const {
   const MCExpr *Expr = MCSymbolRefExpr::create(Sym, Ctx);
 
   switch (MO.getTargetFlags()) {
@@ -128,64 +150,200 @@ PDP11MCInstLower::LowerSymbolOperand(const MachineOperand &MO,
   return MCOperand::createExpr(Expr);
 }
 
-// Коды регистров PDP11 (PDP11::R0 и т.п.) — ниже Lower() по типам
-// операндов номера регистров копируются без изменений.
-#define GET_REGINFO_ENUM
-#include "PDP11GenRegisterInfo.inc"
+namespace {
 
-/// Основной перевод: копия операндов MachineInstr в MCInst по типу.
+/// Все условные переходы CodeGen (Bcc_cg): условие — в опкоде (§12).
+bool isPDP11BccCgOpcode(unsigned Opc) {
+  switch (Opc) {
+  case PDP11::BNE_cg:
+  case PDP11::BEQ_cg:
+  case PDP11::BGE_cg:
+  case PDP11::BLT_cg:
+  case PDP11::BGT_cg:
+  case PDP11::BLE_cg:
+  case PDP11::BPL_cg:
+  case PDP11::BMI_cg:
+  case PDP11::BHI_cg:
+  case PDP11::BLOS_cg:
+  case PDP11::BVC_cg:
+  case PDP11::BVS_cg:
+  case PDP11::BCC_cg:
+  case PDP11::BCS_cg:
+    return true;
+  default:
+    return false;
+  }
+}
+
+} // end anonymous namespace
+
 void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
-  OutMI.setOpcode(MI->getOpcode());
+  unsigned MIOpc = MI->getOpcode();
 
-  for (const MachineOperand &MO : MI->operands()) {
-    MCOperand MCOp;
+  // Канонический опкод — по таблице (декларативно, §6.1 п.3).
+  int32_t MCOpc = PDP11::CodeGenToMC(MIOpc);
+  if (MCOpc < 0) {
+    // Все MachineInstr после селекции/PEI — CodeGen-формы: канонические
+    // не селектируются, ADJCALLSTACK* удаляет PEI. Сюда можно попасть
+    // только при ошибке в пайплайне — честный отказ.
+    MI->print(errs());
+    report_fatal_error("PDP11: MachineInstr без записи CodeGenToMC (ожидалась "
+                       "CodeGen-форма, PDP11.md §6.1)");
+  }
+  OutMI.setOpcode(static_cast<unsigned>(MCOpc));
+
+  // Хелперы сборки «общего операнда» GenOp — тройки MCOperand
+  // (mode, reg, ext; ext — 0 без доп. слова, §6.1).
+  auto AppendGenOp = [this, &OutMI](PDP11::AM Mode, MCRegister Reg,
+                                    MCOperand Ext) {
+    OutMI.addOperand(MCOperand::createImm(PDP11::encodeMode(Mode)));
+    OutMI.addOperand(MCOperand::createReg(Reg));
+    OutMI.addOperand(std::move(Ext));
+  };
+
+  // Источник-регистр (режим 0: Rn).
+  auto AppendGenOpReg = [&AppendGenOp](const MachineOperand &MO) {
+    assert(MO.isReg() && "ожидался регистр");
+    AppendGenOp(PDP11::AM_Rn, MO.getReg().asMCReg(), MCOperand::createImm(0));
+  };
+
+  // Приёмник/источник через SP с фиксированным режимом (PUSH/POP).
+  auto AppendGenOpSP = [&AppendGenOp](PDP11::AM Mode) {
+    AppendGenOp(Mode, MCRegister(PDP11::R6), MCOperand::createImm(0));
+  };
+
+  // Источник-значение: #imm (режим 27, PC) либо #sym (§7.4, non-PIC).
+  auto AppendGenOpImmOrSym = [this, MI, &AppendGenOp](const MachineOperand &MO) {
+    if (MO.isImm()) {
+      // i16 уже гарантирует диапазон; эмиттер возьмёт младшие 16 бит.
+      AppendGenOp(PDP11::AM_Imm, MCRegister(PDP11::R7),
+                  MCOperand::createImm(MO.getImm()));
+      return;
+    }
     switch (MO.getType()) {
+    case MachineOperand::MO_GlobalAddress:
+      AppendGenOp(PDP11::AM_Imm, MCRegister(PDP11::R7),
+                  LowerSymbolOperand(MO, GetGlobalAddressSymbol(MO)));
+      return;
+    case MachineOperand::MO_ExternalSymbol:
+      AppendGenOp(PDP11::AM_Imm, MCRegister(PDP11::R7),
+                  LowerSymbolOperand(MO, GetExternalSymbolSymbol(MO)));
+      return;
+    case MachineOperand::MO_JumpTableIndex:
+      AppendGenOp(PDP11::AM_Imm, MCRegister(PDP11::R7),
+                  LowerSymbolOperand(MO, GetJumpTableSymbol(MO)));
+      return;
+    case MachineOperand::MO_ConstantPoolIndex:
+      AppendGenOp(PDP11::AM_Imm, MCRegister(PDP11::R7),
+                  LowerSymbolOperand(MO, GetConstantPoolIndexSymbol(MO)));
+      return;
+    case MachineOperand::MO_BlockAddress:
+      AppendGenOp(PDP11::AM_Imm, MCRegister(PDP11::R7),
+                  LowerSymbolOperand(MO, GetBlockAddressSymbol(MO)));
+      return;
     default:
       MI->print(errs());
-      llvm_unreachable("Неизвестный тип операнда");
-
-    case MachineOperand::MO_Register:
-      // Неявные (implicit) операнды не попадают в MCInst.
-      if (MO.isImplicit())
-        continue;
-      MCOp = MCOperand::createReg(MO.getReg());
-      break;
-
-    case MachineOperand::MO_Immediate:
-      MCOp = MCOperand::createImm(MO.getImm());
-      break;
-
-    case MachineOperand::MO_MachineBasicBlock:
-      // Метка блока -> ссылка на его символ.
-      MCOp = MCOperand::createExpr(
-          MCSymbolRefExpr::create(MO.getMBB()->getSymbol(), Ctx));
-      break;
-
-    case MachineOperand::MO_GlobalAddress:
-      MCOp = LowerSymbolOperand(MO, GetGlobalAddressSymbol(MO));
-      break;
-
-    case MachineOperand::MO_ExternalSymbol:
-      MCOp = LowerSymbolOperand(MO, GetExternalSymbolSymbol(MO));
-      break;
-
-    case MachineOperand::MO_JumpTableIndex:
-      MCOp = LowerSymbolOperand(MO, GetJumpTableSymbol(MO));
-      break;
-
-    case MachineOperand::MO_ConstantPoolIndex:
-      MCOp = LowerSymbolOperand(MO, GetConstantPoolIndexSymbol(MO));
-      break;
-
-    case MachineOperand::MO_BlockAddress:
-      MCOp = LowerSymbolOperand(MO, GetBlockAddressSymbol(MO));
-      break;
-
-    case MachineOperand::MO_RegisterMask:
-      // Маски регистров — служебная информация, в MCInst не попадают.
-      continue;
+      report_fatal_error("PDP11: неподдерживаемый тип операнда-источника "
+                         "(адресация m/pi/pd — этап E2.4, §6.1)");
     }
+  };
 
-    OutMI.addOperand(MCOp);
+  switch (MIOpc) {
+  // Ветви (BR_cg/Bcc_cg): цель — выражение-ссылка на символ блока
+  // (канонический операнд PDP11BrTarget, br8-фиксап).
+  case PDP11::BR_cg:
+    OutMI.addOperand(MCOperand::createExpr(
+        MCSymbolRefExpr::create(MI->getOperand(0).getMBB()->getSymbol(),
+                               Ctx)));
+    return;
+  default:
+    if (isPDP11BccCgOpcode(MIOpc)) {
+      OutMI.addOperand(MCOperand::createExpr(
+          MCSymbolRefExpr::create(MI->getOperand(0).getMBB()->getSymbol(),
+                                  Ctx)));
+      return;
+    }
+    break;
   }
+
+  // Возврат: «RTS PC» — единственный операнд-регистр PC.
+  if (MIOpc == PDP11::RET) {
+    OutMI.addOperand(MCOperand::createReg(PDP11::R7));
+    return;
+  }
+
+  // PUSH «MOV R,-(SP)» / POP «MOV (SP)+,R» (прологи/эпилоги, E2.6):
+  // источник/приёмник через SP с фиксированными режимами.
+  if (MIOpc == PDP11::PUSH_r) {
+    AppendGenOpReg(MI->getOperand(0)); // src: Rn
+    AppendGenOpSP(PDP11::AM_AD);       // dst: -(SP)
+    return;
+  }
+  if (MIOpc == PDP11::POP_r) {
+    AppendGenOpSP(PDP11::AM_AI);       // src: (SP)+
+    AppendGenOpReg(MI->getOperand(0)); // dst: Rn
+    return;
+  }
+
+  // Однооперандные (CLR/COM/INC/DEC/NEG/SWAB/TST): приёмник — операнд 0
+  // (у TST — читаемый источник в той же dst-позиции, §6.1).
+  switch (MIOpc) {
+  case PDP11::CLR_r:
+  case PDP11::COM_r:
+  case PDP11::INC_r:
+  case PDP11::DEC_r:
+  case PDP11::NEG_r:
+  case PDP11::SWAB_r:
+  case PDP11::TST_r:
+    AppendGenOpReg(MI->getOperand(0));
+    return;
+  default:
+    break;
+  }
+
+  // Тестовые двухоперандные (CMP/BIT, без def): операнды MI уже в
+  // аппаратном порядке «источник, приёмник».
+  switch (MIOpc) {
+  case PDP11::CMP_rr:
+  case PDP11::BIT_rr:
+    AppendGenOpReg(MI->getOperand(0));
+    AppendGenOpReg(MI->getOperand(1));
+    return;
+  case PDP11::CMP_ir:
+  case PDP11::BIT_ir:
+    AppendGenOpImmOrSym(MI->getOperand(0));
+    AppendGenOpReg(MI->getOperand(1));
+    return;
+  default:
+    break;
+  }
+
+  // RMW/пересылка (ADD/SUB/BIS/BIC/MOV): приёмник — def-операнд 0,
+  // источник — ПОСЛЕДНИЙ операнд (связанный $src1 RMW-форм — тот же
+  // регистр, что $dst, и в MC не переносится). Тип источника (reg/imm/
+  // sym) определяет режим GenOp.
+  switch (MIOpc) {
+  case PDP11::MOV_rr:
+  case PDP11::ADD_rr:
+  case PDP11::SUB_rr:
+  case PDP11::BIS_rr:
+  case PDP11::BIC_rr:
+    AppendGenOpReg(MI->getOperand(MI->getNumExplicitOperands() - 1));
+    AppendGenOpReg(MI->getOperand(0));
+    return;
+  case PDP11::MOV_ir:
+  case PDP11::ADD_ir:
+  case PDP11::SUB_ir:
+  case PDP11::BIS_ir:
+  case PDP11::BIC_ir:
+    AppendGenOpImmOrSym(MI->getOperand(MI->getNumExplicitOperands() - 1));
+    AppendGenOpReg(MI->getOperand(0));
+    return;
+  default:
+    break;
+  }
+
+  MI->print(errs());
+  report_fatal_error("PDP11: неизвестная CodeGen-форма в MCInstLower "
+                     "(расширяется по этапам E2.4+, PDP11.md §6.1)");
 }

@@ -8,27 +8,34 @@
 - **Целевой triple**: `pdp11-unknown-none-elf`.
 - **Включение в сборку**:
   `-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=PDP11`
-- **Текущее состояние**: этап E2 (CodeGen минимальный) — **E2.2 ЗАВЕРШЁН
-  (2026-12-14)** — машинный слой: `PDP11RegisterInfo.{h,cpp}`
-  (reserved SP/PC/PSW+R5 при FP; CSR-наборы §7.2 по типу результата
-  Ret16/Ret32/Ret64; eliminateFrameIndex SP-относительно с SPAdj),
-  `PDP11InstrInfo.{h,cpp}` (getInstSizeInBytes §6.2;
-  analyzeBranch/reverse/insert/remove для канонических BR/Bcc/SOB §12;
-  copyPhysReg/спилы — честный fatal до CodeGen-only MOV_rr/MOV_mr/rm
-  E2.3/E2.4 — канонические MC-команды не имеют def-слотов),
-  оболочка `PDP11FrameLowering.{h,cpp}` (параметры кадра §7.3,
-  hasFP, hasReservedCallFrame; полный пролог — E2.6); TD:
-  GR16Alloc/GR16Ptr/GR16Odd/GR32Pair (пары — RegisterTuples:
-  enum R0..R7 не тронут) + CSR_PDP11_*.
-  Предыдущий шаг E2.1 (2026-12-14) — каркас:
-  `PDP11TargetMachine/Subtarget/TTI/SelectionDAGInfo/AsmPrinter/
-  MCInstLower`, библиотека `LLVMPDP11CodeGen`, E0-времянки удалены;
-  `llc` собирается, `-version` показывает `pdp11`, модули БЕЗ функций
-  → корректный `elf32-pdp11` (readobj/objdump; тест
-  `CodeGen/PDP11/globals.ll`). Функции в llc поддерживаются с E2.3
-  (селекция), TargetLowering — E2.4; llc на модуле С функциями до E2.4
-  падает (LLVM 23 разыменовывает getTargetLowering() до ISel — известное
-  промежуточное состояние). Этап E1 (MC-слой) — **ЗАВЕРШЁН ПОЛНОСТЬЮ
+- **Текущее состояние**: этап E2 (CodeGen минимальный) — **E2.3 ЗАВЕРШЁН
+  (2026-12-14) — первый машинный код функций**: селекция через
+  шаблоны `PDP11InstrCodeGen.td` (CodeGen-формы isCodeGenOnly:
+  MOV/ADD/SUB/BIS/BIC rr+ir, CMP/BIT, однооперандные, PUSH/POP, RET,
+  ADJCALLSTACKDOWN/UP, BR_cg/Bcc_cg), минимальный
+  `PDP11ISelLowering.{h,cpp}` (GR16Alloc, дефолтная легализация §7.4,
+  аргумент/возврат — R0-пути §7.2), селектор
+  `PDP11ISelDAGToDAG.cpp`, перевод CodeGen→канонические MC по
+  декларативной таблице `InstrMapping «CodeGenToMC»` (маркер-класс
+  `PDP11MCRel` в TD) в `PDP11MCInstLower.cpp`, реальный copyPhysReg
+  (MOV_rr), опкоды ADJCALLSTACK в базовом классе; ОБА пайплайна llc
+  (legacy + `-enable-new-pm`: `PDP11CodeGenPassBuilder.cpp` +
+  `PDP11PassRegistry.def` + new-PM-обёртки AsmPrinter).
+  `define void @f() { ret void }` → `rts PC`; арифметика i16 →
+  `add #7, R0` и т.п.; round-trip llc→objdump верифицирован;
+  MachineVerifier (`-verify-machineinstrs`) — в каждом CodeGen-тесте;
+  тесты `CodeGen/PDP11/{ret,arith-i16}.ll`. Известные границы шага:
+  ветвления/GlobalAddress/load-store — «Cannot select» (E2.4/E2.5);
+  ≥2 одновременно живых значений — требует callee-saved-пролога
+  (спилы — E2.4, прологи — E2.6).
+  Предыдущие шаги: E2.2 (2026-12-14) — машинный слой
+  `PDP11RegisterInfo/InstrInfo` + оболочка `PDP11FrameLowering`,
+  CSR-наборы §7.2, пары через RegisterTuples; E2.1 (2026-12-14) —
+  каркас `PDP11TargetMachine/Subtarget/TTI/SelectionDAGInfo/
+  AsmPrinter/MCInstLower`, библиотека `LLVMPDP11CodeGen`;
+  `llc` собирается, `-version` показывает `pdp11`, модули без функций
+  → корректный `elf32-pdp11` (тест `CodeGen/PDP11/globals.ll`).
+  Этап E1 (MC-слой) — **ЗАВЕРШЁН ПОЛНОСТЬЮ
   (E1.1–E1.7, 2026-12-14)**
   (TD базового набора + EIS/FIS/VM1, ручной ассемблер, эмиттер, дизассемблер,
   fixup'ы/релаксация/релокации; восьмеричный лексинг MACRO-11: «голые» числа —

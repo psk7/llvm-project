@@ -7,16 +7,21 @@
 //===----------------------------------------------------------------------===//
 //
 // CodeGen-слой PDP-11 (PDP11.md §6.1 п.2): инструкции isCodeGenOnly=1 с
-// обычными операндами (GR16/imm/wrapper) и их ISD-паттерны; перевод в
-// канонические MC-мнемоники — InstrMapping «CodeGenToMC» (§6.1 п.3).
-// Основное наполнение — этап E2.3 (ret и арифметика); подключён к сборке
-// на этапе E2.1.
+// обычными операндами (GR16Alloc/imm/метка) и их ISD-паттерны; перевод в
+// канонические MC-мнемоники — InstrMapping «CodeGenToMC» (§6.1 п.3),
+// подстановку режимов адресации выполняет PDP11MCInstLower (§6.1 п.3).
+// Наполнение — этап E2.3 (минимум: ret и арифметика, PDP11-STATE.md §4).
 //
-// ВАЖНО (E2.1): файл уже содержит первый целевой ISD-узел PDP11Wrapper —
-// MSVC не компилирует пустую таблицу описаний SDNode (PDP11GenSDNodeInfo.inc
-// даёт массив нулевого размера), поэтому «минимальная» SelectionDAGInfo
-// требует хотя бы одного узла. Семантика узла — обёртка адреса (§7.4);
-// использовать его будет Lowering на E2.4, паттерны MOVir — на E2.3.
+// КАНОНИЧЕСКИЕ def-ы, участвующие в отношении CodeGenToMC, наследуют класс
+// PDP11MCRel<...> (PDP11InstrFormats.td) — он и есть декларативная таблица
+// соответствия: CodeGen-форма и каноническая инструкция с одинаковым
+// MCName образуют строку отношения (CodeGen — ключ, каноническая —
+// значение). Сама функция соответствия генерируется в
+// PDP11GenInstrInfo.inc (секция GET_INSTRMAP_INFO): PDP11::CodeGenToMC.
+//
+// ВАЖНО (MSVC): файл обязан содержать хотя бы один SDNode — пустую таблицу
+// описаний (PDP11GenSDNodeInfo.inc, массив нулевого размера) MSVC не
+// компилирует; узел PDP11Wrapper объявлен ещё на E2.1, RET_GLUE — на E2.3.
 //
 //===----------------------------------------------------------------------===//
 
@@ -27,10 +32,248 @@
 
 // Обёртка адреса (глобал/внешний символ/BlockAddress): результат и
 // операнд — один тип (i16-указатель); снимок MSP430Wrapper.
-// На E2.4 ISelLowering заворачивает адреса в PDP11ISD::Wrapper, на E2.3
-// паттерны MOV выбирают материал режимом 67 (PC-rel, §7.4).
+// На E2.4 ISelLowering заворачивает адреса в PDP11ISD::Wrapper; паттерны
+// ниже выбирают материал MOV_ir — режим 27 «#sym» (non-PIC, §7.4:
+// PC-relative 67 — режим для PIC, §14.3).
 def SDT_PDP11Wrapper : SDTypeProfile<1, 1, [SDTCisSameAs<0, 1>]>;
 def PDP11Wrapper      : SDNode<"PDP11ISD::Wrapper", SDT_PDP11Wrapper>;
 
-// Остальные узлы (вызовы/возвраты, BR_CC — по §7.2/§12) добавляются на
-// этапах E2.3/E2.5/E2.6 вместе с их потребителями.
+// Возврат: цепочка (+ результаты в регистрах как вариадик-операнды,
+// MSP430-канон RET_GLUE). Использует LowerReturn (E2.3, минимальный
+// путь R0 по §7.2; полный — E2.6 с RetCC_PDP11).
+def PDP11retglue : SDNode<"PDP11ISD::RET_GLUE", SDTNone,
+                          [SDNPHasChain, SDNPOptInGlue, SDNPVariadic]>;
+
+//===----------------------------------------------------------------------===//
+// Декларативная таблица соответствия «CodeGen → каноническая MC»
+// (PDP11.md §6.1 п.3). Строки — по MCName класса PDP11MCRel, колонки —
+// по IsCanonicalMC: ключ (KeyCol) — CodeGen-форма, значение — каноническая.
+// Генерируется PDP11::CodeGenToMC(uint32_t Opcode) — int32_t, −1 если
+// инструкция в отношении не участвует.
+//===----------------------------------------------------------------------===//
+
+def CodeGenToMC : InstrMapping {
+  let FilterClass = "PDP11MCRel";
+  let RowFields = ["MCName"];
+  let ColFields = ["IsCanonicalMC"];
+  let KeyCol = ["0"];
+  let ValueCols = [["1"]];
+}
+
+//===----------------------------------------------------------------------===//
+// Базовый класс CodeGen-инструкции (§6.1 п.2)
+//===----------------------------------------------------------------------===//
+
+// Псевдо для CodeGen: не входит в ассемблер/дизассемблер/кодировщик
+// (isCodeGenOnly; поле Inst нужно только для InstBits-таблицы
+// MCCodeEmitter — значения все нули, форма никогда не эмитится напрямую).
+// Размер (§6.2) задан здесь декларативно через field CGSize? Нет: единая
+// точка расчёта — PDP11InstrInfo::getInstSizeInBytes (BranchRelaxation
+// E2.5 читает только её; см. комментарий там).
+class PDP11CG<dag outs, dag ins, string asm, list<dag> pattern> : Instruction {
+  let Namespace = "PDP11";
+  field bits<16> Inst;
+  let isCodeGenOnly = 1;
+  let hasNoSchedulingInfo = 1;
+  dag OutOperandList = outs;
+  dag InOperandList = ins;
+  string AsmString = asm;
+  list<dag> Pattern = pattern;
+}
+
+// Метка машинного блока — цель ветвей CodeGen (тип OtherVT, как
+// jmptarget у MSP430). В PDP11MCInstLower превращается в выражение-
+// ссылку на символ блока (канонический операнд PDP11BrTarget).
+def cgbrtarget : Operand<OtherVT>;
+
+//===----------------------------------------------------------------------===//
+// Двухоперандные формы (подмножество режимов r/i по плану E2.3;
+// m/pi/pd — E2.4+). Операнды машинной формы: приёмник первый (def),
+// источник — ПОСЛЕДНИЙ операнд; в канонической MC порядок аппаратный:
+// источник, затем приёмник — переставляет PDP11MCInstLower.
+//===----------------------------------------------------------------------===//
+
+// «and x, not y» — прямое отображение BIC (dst &= ~src).
+def andnot : PatFrag<(ops node:$lhs, node:$rhs),
+                     (and node:$lhs, (not node:$rhs))>;
+
+// MOV: пересылка. Паттерн-«копия» (set $dst, $src) НЕ объявляем:
+// TableGen не умеет отличать её от «узел сам по себе» (RecordNode) и
+// генерирует всесъедающую ветку матчера, перехватывающую ЛЮБЫЕ
+// не сматченные ранее i16-узлы (ср. MSP430: их MOV16rr-паттерн
+// генератором скипается). Реальные копии идут штатным путём
+// COPY → expandPostRAPseudo → copyPhysReg (MOV_rr) — он реализован.
+let Defs = [PSW] in {
+def MOV_rr : PDP11CG<(outs GR16Alloc:$dst), (ins GR16Alloc:$src), "#MOV_rr",
+                     []>,
+            PDP11MCRel<"MOV">;
+def MOV_ir : PDP11CG<(outs GR16Alloc:$dst), (ins i16imm:$src), "#MOV_ir",
+                     [(set GR16Alloc:$dst, imm:$src)]>,
+            PDP11MCRel<"MOV">;
+}
+
+// RMW-формы: dst = dst <op> src; приёмник связан с первым входом
+// (Constraints — двухадресность PDP-11). ir — непосредственный источник
+// (#imm, режим 27). Тип оператора — SDPatternOperator: узел (add/or/…)
+// или PatFrag (andnot для BIC).
+class PDP11BinRmw<string mc, SDPatternOperator node, bit commutes = false>
+  : PDP11CG<(outs GR16Alloc:$dst),
+            (ins GR16Alloc:$src1, GR16Alloc:$src2),
+            !strconcat("#", mc, "_rr"),
+            [(set GR16Alloc:$dst, (node GR16Alloc:$src1, GR16Alloc:$src2))]> {
+  let Defs = [PSW];
+  let Constraints = "$src1 = $dst";
+  let isCommutable = commutes;
+}
+
+class PDP11BinRmwImm<string mc, SDPatternOperator node>
+  : PDP11CG<(outs GR16Alloc:$dst),
+            (ins GR16Alloc:$src1, i16imm:$src2),
+            !strconcat("#", mc, "_ir"),
+            [(set GR16Alloc:$dst, (node GR16Alloc:$src1, imm:$src2))]> {
+  let Defs = [PSW];
+  let Constraints = "$src1 = $dst";
+}
+
+def ADD_rr : PDP11BinRmw<"ADD", add, /*commutes*/ true>, PDP11MCRel<"ADD">;
+def ADD_ir : PDP11BinRmwImm<"ADD", add>, PDP11MCRel<"ADD">;
+def SUB_rr : PDP11BinRmw<"SUB", sub>, PDP11MCRel<"SUB">;
+def SUB_ir : PDP11BinRmwImm<"SUB", sub>, PDP11MCRel<"SUB">;
+def BIS_rr : PDP11BinRmw<"BIS", or, /*commutes*/ true>, PDP11MCRel<"BIS">;
+def BIS_ir : PDP11BinRmwImm<"BIS", or>, PDP11MCRel<"BIS">;
+def BIC_rr : PDP11BinRmw<"BIC", andnot>, PDP11MCRel<"BIC">;
+def BIC_ir : PDP11BinRmwImm<"BIC", andnot>, PDP11MCRel<"BIC">;
+
+// Тестовые формы (приёмник НЕ пишется): CMP/BIT. Паттернов пока нет —
+// потребители BR_CC/SELECT_CC (E2.5/E4, §12/§7.6) выберут их вместе с
+// условиями; Defs=[PSW] — для optimizeCompareInstr (E4).
+class PDP11BinTestRr<string mc>
+  : PDP11CG<(outs), (ins GR16Alloc:$src, GR16Alloc:$dst),
+            !strconcat("#", mc, "_rr"), []> {
+  let Defs = [PSW];
+}
+class PDP11BinTestIr<string mc>
+  : PDP11CG<(outs), (ins i16imm:$src, GR16Alloc:$dst),
+            !strconcat("#", mc, "_ir"), []> {
+  let Defs = [PSW];
+}
+
+def CMP_rr : PDP11BinTestRr<"CMP">, PDP11MCRel<"CMP">;
+def CMP_ir : PDP11BinTestIr<"CMP">, PDP11MCRel<"CMP">;
+def BIT_rr : PDP11BinTestRr<"BIT">, PDP11MCRel<"BIT">;
+def BIT_ir : PDP11BinTestIr<"BIT">, PDP11MCRel<"BIT">;
+
+//===----------------------------------------------------------------------===//
+// Однооперандные формы (r): пишут приёмник (кроме TST — только читает).
+// Паттерны-фолды (add x,1 → INC и т.п.) — на E4 (optimizeCompareInstr/
+// DAGCombine-эпоха), пока селекция идёт через rr/ir.
+//===----------------------------------------------------------------------===//
+
+class PDP11OneRmw<string mc>
+  : PDP11CG<(outs GR16Alloc:$dst), (ins), !strconcat("#", mc, "_r"), []> {
+  let Defs = [PSW];
+}
+
+def CLR_r : PDP11OneRmw<"CLR">, PDP11MCRel<"CLR">;
+def COM_r : PDP11OneRmw<"COM">, PDP11MCRel<"COM">;
+def INC_r : PDP11OneRmw<"INC">, PDP11MCRel<"INC">;
+def DEC_r : PDP11OneRmw<"DEC">, PDP11MCRel<"DEC">;
+def NEG_r : PDP11OneRmw<"NEG">, PDP11MCRel<"NEG">;
+def SWAB_r : PDP11OneRmw<"SWAB">, PDP11MCRel<"SWAB">;
+
+// TST читает приёмник и ставит N/Z (приёмник НЕ пишется).
+let Defs = [PSW] in
+def TST_r : PDP11CG<(outs), (ins GR16Alloc:$dst), "#TST_r", []>,
+           PDP11MCRel<"TST">;
+
+//===----------------------------------------------------------------------===//
+// PUSH/POP — синтаксические псевдо прологов/эпилогов (E2.6, §7.3):
+//   PUSH_r → «MOV R,-(SP)» (источник Rn, приёмник -(SP), режим 40);
+//   POP_r  → «MOV (SP)+,R» (источник (SP)+, режим 20, приёмник Rn).
+// Операндная форма имитирует каноническую MOV: PDP11MCInstLower подставит
+// режимы через SP (см. комментарий там). Стековая семантика — неявные
+// def/use SP; PSW ставится MOV (N/Z по результату).
+//===----------------------------------------------------------------------===//
+
+let Defs = [PSW, R6], Uses = [R6] in {
+def PUSH_r : PDP11CG<(outs), (ins GR16Alloc:$src), "#PUSH_r", []>,
+            PDP11MCRel<"MOV">;
+def POP_r : PDP11CG<(outs GR16Alloc:$dst), (ins), "#POP_r", []>,
+           PDP11MCRel<"MOV">;
+}
+
+//===----------------------------------------------------------------------===//
+// Управление потоком
+//===----------------------------------------------------------------------===//
+
+// Возврат: раскрывается в «RTS PC» (PDP11MCInstLower; семантика стека
+// неявная, PC не моделируется — как RET у MSP430/X86). isBarrier: после
+// возврата потока нет.
+let isReturn = 1, isTerminator = 1, isBarrier = 1 in
+def RET : PDP11CG<(outs), (ins), "#RET", [(PDP11retglue)]>,
+         PDP11MCRel<"RTS">;
+
+// Безусловная ветвь (метка MBB). В MC — BR с br8-фиксапом.
+let isBranch = 1, isTerminator = 1, isBarrier = 1 in
+def BR_cg : PDP11CG<(outs), (ins cgbrtarget:$target), "#BR_cg",
+                    [(br bb:$target)]>,
+           PDP11MCRel<"BR">;
+
+// Условные ветви: условие живёт В ОПКОДЕ (BEQ/BNE/…, §12) — потому
+// отдельные формы, а не cc-операнд. Читают PSW (флаги; сравнение
+// выставляет предшествующая команда). Паттерны (BR_CC-селекция) — E2.5;
+// формы используются уже сейчас: analyzeBranch/insertBranch (§12).
+class PDP11BccCG<string mc>
+  : PDP11CG<(outs), (ins cgbrtarget:$target),
+            !strconcat("#", mc, "_cg"), []> {
+  let isBranch = 1;
+  let isTerminator = 1;
+  let Uses = [PSW];
+}
+
+def BNE_cg  : PDP11BccCG<"BNE">,  PDP11MCRel<"BNE">;
+def BEQ_cg  : PDP11BccCG<"BEQ">,  PDP11MCRel<"BEQ">;
+def BGE_cg  : PDP11BccCG<"BGE">,  PDP11MCRel<"BGE">;
+def BLT_cg  : PDP11BccCG<"BLT">,  PDP11MCRel<"BLT">;
+def BGT_cg  : PDP11BccCG<"BGT">,  PDP11MCRel<"BGT">;
+def BLE_cg  : PDP11BccCG<"BLE">,  PDP11MCRel<"BLE">;
+def BPL_cg  : PDP11BccCG<"BPL">,  PDP11MCRel<"BPL">;
+def BMI_cg  : PDP11BccCG<"BMI">,  PDP11MCRel<"BMI">;
+def BHI_cg  : PDP11BccCG<"BHI">,  PDP11MCRel<"BHI">;
+def BLOS_cg : PDP11BccCG<"BLOS">, PDP11MCRel<"BLOS">;
+def BVC_cg  : PDP11BccCG<"BVC">,  PDP11MCRel<"BVC">;
+def BVS_cg  : PDP11BccCG<"BVS">,  PDP11MCRel<"BVS">;
+def BCC_cg  : PDP11BccCG<"BCC">,  PDP11MCRel<"BCC">;
+def BCS_cg  : PDP11BccCG<"BCS">,  PDP11MCRel<"BCS">;
+
+//===----------------------------------------------------------------------===//
+// Стек вызовов: псевдо ADJCALLSTACKDOWN/UP (штатная семантика PEI;
+// передаются в базовый PDP11GenInstrInfo из PDP11InstrInfo.cpp).
+// Pessimistic PSW: реальное раскрытие (динамический кадр) — add/sub по SP,
+// которые ставят флаги. Сами псевдо никогда не доходят до MCInstLower.
+//===----------------------------------------------------------------------===//
+
+let Defs = [R6, PSW], Uses = [R6] in {
+def ADJCALLSTACKDOWN : PDP11CG<(outs), (ins i16imm:$amt1, i16imm:$amt2),
+                               "#ADJCALLSTACKDOWN $amt1 $amt2", []>;
+def ADJCALLSTACKUP : PDP11CG<(outs), (ins i16imm:$amt1, i16imm:$amt2),
+                             "#ADJCALLSTACKUP $amt1 $amt2", []>;
+}
+
+//===----------------------------------------------------------------------===//
+// Материализация адресов (§7.4): узел Wrapper создаёт ISelLowering
+// (LowerGlobalAddress/ExternalSymbol/BlockAddress — E2.4), здесь —
+// выбор MOV_ir. Non-PIC — «#sym» (режим 27, §7.4); PIC (E7) — rel 67.
+//===----------------------------------------------------------------------===//
+
+def : Pat<(i16 (PDP11Wrapper tglobaladdr:$src)), (MOV_ir tglobaladdr:$src)>;
+def : Pat<(i16 (PDP11Wrapper texternalsym:$src)), (MOV_ir texternalsym:$src)>;
+def : Pat<(i16 (PDP11Wrapper tblockaddress:$src)), (MOV_ir tblockaddress:$src)>;
+
+//===----------------------------------------------------------------------===//
+// Далее по плану E2 (PDP11-STATE.md §4):
+//   E2.4 — формы _rm/_mr (load/store i16), константы в Lowering;
+//   E2.5 — BR_CC → CMP/BIT + Bcc_cg, BranchRelaxation;
+//   E2.6 — JSR/CALL, эпилоги через POP/RET, PDP11CallingConv.td;
+//   E3/E4 — байтовые формы, сдвиги, RMW-паттерны, фолды (INC/DEC/CLR).
+//===----------------------------------------------------------------------===//

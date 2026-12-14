@@ -31,28 +31,35 @@ include "PDP11InstrFormats.td"
 let Defs = [PSW] in {
 
 // MOV/MOVB: ставят N и Z; C не трогают.
-def MOV  : F1<0b0001, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "mov $src, $dst">;
+def MOV  : F1<0b0001, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "mov $src, $dst">,
+          PDP11MCRel<"MOV", 1>;
 def MOVB : F1<0b1001, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "movb $src, $dst">;
 
 // CMP/CMPB: ставят N Z V C.
-def CMP  : F1<0b0010, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "cmp $src, $dst">;
+def CMP  : F1<0b0010, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "cmp $src, $dst">,
+          PDP11MCRel<"CMP", 1>;
 def CMPB : F1<0b1010, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "cmpb $src, $dst">;
 
 // BIT/BITB: ставляют N Z (C не трогают).
-def BIT  : F1<0b0011, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "bit $src, $dst">;
+def BIT  : F1<0b0011, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "bit $src, $dst">,
+          PDP11MCRel<"BIT", 1>;
 def BITB : F1<0b1011, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "bitb $src, $dst">;
 
 // BIC/BICB: ставляют N Z (C не трогают).
-def BIC  : F1<0b0100, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "bic $src, $dst">;
+def BIC  : F1<0b0100, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "bic $src, $dst">,
+          PDP11MCRel<"BIC", 1>;
 def BICB : F1<0b1100, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "bicb $src, $dst">;
 
 // BIS/BISB: ставляют N Z (C не трогают).
-def BIS  : F1<0b0101, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "bis $src, $dst">;
+def BIS  : F1<0b0101, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "bis $src, $dst">,
+          PDP11MCRel<"BIS", 1>;
 def BISB : F1<0b1101, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "bisb $src, $dst">;
 
 // ADD/SUB: ставят N Z V C.
-def ADD  : F1<0b0110, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "add $src, $dst">;
-def SUB  : F1<0b1110, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "sub $src, $dst">;
+def ADD  : F1<0b0110, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "add $src, $dst">,
+          PDP11MCRel<"ADD", 1>;
+def SUB  : F1<0b1110, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "sub $src, $dst">,
+          PDP11MCRel<"SUB", 1>;
 
 } // Defs = [PSW]
 
@@ -62,21 +69,27 @@ def SUB  : F1<0b1110, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "sub $src,
 
 let Defs = [PSW] in {
 
-def CLR  : F2<0b0000101000, (outs), (ins PDP11OpDst:$dst), "clr $dst">;      // 0o0050
+def CLR  : F2<0b0000101000, (outs), (ins PDP11OpDst:$dst), "clr $dst">,
+          PDP11MCRel<"CLR", 1>;      // 0o0050
 def CLRB : F2<0b1000101000, (outs), (ins PDP11OpDst:$dst), "clrb $dst">;     // 0o1050
-def COM  : F2<0b0000101001, (outs), (ins PDP11OpDst:$dst), "com $dst">;
+def COM  : F2<0b0000101001, (outs), (ins PDP11OpDst:$dst), "com $dst">,
+          PDP11MCRel<"COM", 1>;
 def COMB : F2<0b1000101001, (outs), (ins PDP11OpDst:$dst), "comb $dst">;
-def INC  : F2<0b0000101010, (outs), (ins PDP11OpDst:$dst), "inc $dst">;
+def INC  : F2<0b0000101010, (outs), (ins PDP11OpDst:$dst), "inc $dst">,
+          PDP11MCRel<"INC", 1>;
 def INCB : F2<0b1000101010, (outs), (ins PDP11OpDst:$dst), "incb $dst">;
-def DEC  : F2<0b0000101011, (outs), (ins PDP11OpDst:$dst), "dec $dst">;
+def DEC  : F2<0b0000101011, (outs), (ins PDP11OpDst:$dst), "dec $dst">,
+          PDP11MCRel<"DEC", 1>;
 def DECB : F2<0b1000101011, (outs), (ins PDP11OpDst:$dst), "decb $dst">;
-def NEG  : F2<0b0000101100, (outs), (ins PDP11OpDst:$dst), "neg $dst">;
+def NEG  : F2<0b0000101100, (outs), (ins PDP11OpDst:$dst), "neg $dst">,
+          PDP11MCRel<"NEG", 1>;
 def NEGB : F2<0b1000101100, (outs), (ins PDP11OpDst:$dst), "negb $dst">;
 def ADC  : F2<0b0000101101, (outs), (ins PDP11OpDst:$dst), "adc $dst">;
 def ADCB : F2<0b1000101101, (outs), (ins PDP11OpDst:$dst), "adcb $dst">;
 def SBC  : F2<0b0000101110, (outs), (ins PDP11OpDst:$dst), "sbc $dst">;
 def SBCB : F2<0b1000101110, (outs), (ins PDP11OpDst:$dst), "sbcb $dst">;
-def TST  : F2<0b0000101111, (outs), (ins PDP11OpDst:$dst), "tst $dst">;
+def TST  : F2<0b0000101111, (outs), (ins PDP11OpDst:$dst), "tst $dst">,
+          PDP11MCRel<"TST", 1>;
 def TSTB : F2<0b1000101111, (outs), (ins PDP11OpDst:$dst), "tstb $dst">;
 def ROR  : F2<0b0000110000, (outs), (ins PDP11OpDst:$dst), "ror $dst">;
 def RORB : F2<0b1000110000, (outs), (ins PDP11OpDst:$dst), "rorb $dst">;
@@ -88,7 +101,8 @@ def ASL  : F2<0b0000110011, (outs), (ins PDP11OpDst:$dst), "asl $dst">;
 def ASLB : F2<0b1000110011, (outs), (ins PDP11OpDst:$dst), "aslb $dst">;
 
 // SWAB 0003DD: меняет местами байты, ставит N Z.
-def SWAB : F2<0b0000000011, (outs), (ins PDP11OpDst:$dst), "swab $dst">;
+def SWAB : F2<0b0000000011, (outs), (ins PDP11OpDst:$dst), "swab $dst">,
+          PDP11MCRel<"SWAB", 1>;
 
 // SXT 0067DD: расширяет знак N в слово (N=1 -> -1, иначе 0).
 def SXT  : F2<0b0000110111, (outs), (ins PDP11OpDst:$dst), "sxt $dst">;
@@ -130,21 +144,21 @@ def XOR : F3<0b0111100, (outs), (ins PDP11RegOp:$opnd_reg, PDP11OpDst:$opnd),
 //   BVS 1024 → 133; BCC/BHIS 1030 → 134; BCS/BLO 1034 → 135.
 //===----------------------------------------------------------------------===//
 
-def BR   : FBr<1,   "br $offs">;
-def BNE  : FBr<2,   "bne $offs">;
-def BEQ  : FBr<3,   "beq $offs">;
-def BGE  : FBr<4,   "bge $offs">;
-def BLT  : FBr<5,   "blt $offs">;
-def BGT  : FBr<6,   "bgt $offs">;
-def BLE  : FBr<7,   "ble $offs">;
-def BPL  : FBr<128, "bpl $offs">;
-def BMI  : FBr<129, "bmi $offs">;
-def BHI  : FBr<130, "bhi $offs">;
-def BLOS : FBr<131, "blos $offs">;
-def BVC  : FBr<132, "bvc $offs">;
-def BVS  : FBr<133, "bvs $offs">;
-def BCC  : FBr<134, "bcc $offs">;
-def BCS  : FBr<135, "bcs $offs">;
+def BR   : FBr<1,   "br $offs">,   PDP11MCRel<"BR", 1>;
+def BNE  : FBr<2,   "bne $offs">,  PDP11MCRel<"BNE", 1>;
+def BEQ  : FBr<3,   "beq $offs">,  PDP11MCRel<"BEQ", 1>;
+def BGE  : FBr<4,   "bge $offs">,  PDP11MCRel<"BGE", 1>;
+def BLT  : FBr<5,   "blt $offs">,  PDP11MCRel<"BLT", 1>;
+def BGT  : FBr<6,   "bgt $offs">,  PDP11MCRel<"BGT", 1>;
+def BLE  : FBr<7,   "ble $offs">,  PDP11MCRel<"BLE", 1>;
+def BPL  : FBr<128, "bpl $offs">,  PDP11MCRel<"BPL", 1>;
+def BMI  : FBr<129, "bmi $offs">,  PDP11MCRel<"BMI", 1>;
+def BHI  : FBr<130, "bhi $offs">,  PDP11MCRel<"BHI", 1>;
+def BLOS : FBr<131, "blos $offs">, PDP11MCRel<"BLOS", 1>;
+def BVC  : FBr<132, "bvc $offs">,  PDP11MCRel<"BVC", 1>;
+def BVS  : FBr<133, "bvs $offs">,  PDP11MCRel<"BVS", 1>;
+def BCC  : FBr<134, "bcc $offs">,  PDP11MCRel<"BCC", 1>;
+def BCS  : FBr<135, "bcs $offs">,  PDP11MCRel<"BCS", 1>;
 
 //===----------------------------------------------------------------------===//
 // SOB 077RNN — переход назад, если регистр не стал нулём (§1.3).
@@ -157,7 +171,8 @@ def SOB : FSOB<"sob $sob_reg, $offs">;
 // RTS 00020R — возврат из подпрограммы.
 //===----------------------------------------------------------------------===//
 
-def RTS : FReg<0b0000000010000, (outs), (ins GR16:$reg), "rts $reg", FRTSF>;
+def RTS : FReg<0b0000000010000, (outs), (ins GR16:$reg), "rts $reg", FRTSF>,
+         PDP11MCRel<"RTS", 1>;
 
 //===----------------------------------------------------------------------===//
 // MARK 0064NN — очистка параметров со стека (в CodeGen не используется,

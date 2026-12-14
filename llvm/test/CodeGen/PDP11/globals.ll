@@ -1,16 +1,16 @@
 ; Каркас CodeGen E2.1 (PDP11-STATE.md §4): llc собирает модуль БЕЗ функций
 ; в объектный файл elf32-pdp11: заголовок (EM_PDP11, e_flags по feature'ам),
 ; секция .data с содержимым глобала, символ глобала; альтернативно —
-; ассемблерный текст. Инструкций ещё нет (селекция — с E2.3), поэтому
-; тела функций не проверяются.
+; ассемблерный текст. MachineVerifier включён с E2.3 (в каждом
+; CodeGen-тесте), хотя тел функций здесь нет.
 ;
-; RUN: llc -mtriple=pdp11-unknown-none-elf -filetype=obj -o %t %s
+; RUN: llc -mtriple=pdp11-unknown-none-elf -verify-machineinstrs -filetype=obj -o %t %s
 ; RUN: llvm-readobj -h %t | FileCheck --check-prefix=HDR %s
 ; RUN: llvm-readobj --symbols %t | FileCheck --check-prefix=SYMS %s
 ; RUN: llvm-objdump -s %t | FileCheck --check-prefix=DUMP %s
-; RUN: llc -mtriple=pdp11-unknown-none-elf "-mattr=+eis,+fis,+mxps" -filetype=obj -o %t2 %s
+; RUN: llc -mtriple=pdp11-unknown-none-elf "-mattr=+eis,+fis,+mxps" -verify-machineinstrs -filetype=obj -o %t2 %s
 ; RUN: llvm-readobj -h %t2 | FileCheck --check-prefix=FLAGS %s
-; RUN: llc -mtriple=pdp11-unknown-none-elf -o - %s | FileCheck --check-prefix=ASM %s
+; RUN: llc -mtriple=pdp11-unknown-none-elf -verify-machineinstrs -o - %s | FileCheck --check-prefix=ASM %s
 
 @g = global i16 42
 

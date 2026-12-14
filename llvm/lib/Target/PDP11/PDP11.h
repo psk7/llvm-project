@@ -7,27 +7,47 @@
 //===----------------------------------------------------------------------===//
 //
 // Точки входа глобальных функций бэкенда PDP-11 (структура — по образцу
-// MSP430/MSP430.h). Пока объявлена только регистрация метаданных
-// legacy-прохода принтера; остальное появится по этапам E2.
+// MSP430/MSP430.h): метаданные legacy-проходов, фабрики селектора для
+// обоих пайплайнов (legacy TargetPassConfig и новый CodeGenPassBuilder).
 //
 //===----------------------------------------------------------------------===//
 
 #ifndef LLVM_LIB_TARGET_PDP11_PDP11_H
 #define LLVM_LIB_TARGET_PDP11_PDP11_H
 
+#include "MCTargetDesc/PDP11MCTargetDesc.h"
+#include "llvm/CodeGen/MachineFunctionAnalysisManager.h"
+#include "llvm/CodeGen/SelectionDAGISel.h"
+#include "llvm/IR/Analysis.h"
+#include "llvm/IR/PassManager.h"
+#include "llvm/Target/TargetMachine.h"
+
 namespace llvm {
 
+class FunctionPass;
 class PassRegistry;
+class PDP11TargetMachine;
+
+/// Селектор для нового CodeGen-пайплайна (llc -enable-new-pm,
+/// PDP11CodeGenPassBuilder.cpp; MSP430-канон SelectionDAGISelPass).
+class PDP11ISelDAGToDAGPass : public SelectionDAGISelPass {
+public:
+  PDP11ISelDAGToDAGPass(PDP11TargetMachine &TM, CodeGenOptLevel OptLevel);
+};
+
+/// Фабрика legacy-прохода селектора (PDP11PassConfig::addInstSelector).
+FunctionPass *createPDP11ISelDag(PDP11TargetMachine &TM,
+                                 CodeGenOptLevel OptLevel);
 
 /// Регистрация метаданных legacy-прохода PDP11AsmPrinter: вызывается из
 /// LLVMInitializePDP11Target (PDP11TargetMachine.cpp); определение даёт
 /// макрос INITIALIZE_PASS в PDP11AsmPrinter.cpp.
 void initializePDP11AsmPrinterPass(PassRegistry &);
 
+/// Регистрация метаданных legacy-селектора (LLVMInitializePDP11Target).
+void initializePDP11DAGToDAGISelLegacyPass(PassRegistry &);
+
 // По плану этапа E2 (PDP11-STATE.md §4):
-//   E2.3 — FunctionPass *createPDP11ISelDag(PDP11TargetMachine &TM,
-//                                           CodeGenOptLevel OptLevel)
-//          (SelectionDAGISel, PDP11ISelDAGToDAG.cpp);
 //   E2.5 — релаксация ветвей подключается ШТАТНЫМ проходом BranchRelaxation
 //          (addPreEmitPass, образец RISCVTargetMachine.cpp) — собственной
 //          фабрики не требует.

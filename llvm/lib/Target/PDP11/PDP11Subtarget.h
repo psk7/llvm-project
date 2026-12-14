@@ -21,6 +21,7 @@
 
 #include "PDP11FrameLowering.h"
 #include "PDP11InstrInfo.h"
+#include "PDP11ISelLowering.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/IR/DataLayout.h"
 #include <memory>
@@ -48,11 +49,16 @@ class PDP11Subtarget : public PDP11GenSubtargetInfo {
   bool ATTRIBUTE = DEFAULT;
 #include "PDP11GenSubtargetInfo.inc"
 
-  /// Машинный слой (этап E2.2): инструкции/регистры и кадр (оболочка
-  /// FrameLowering — полный пролог на E2.6; см. PDP11FrameLowering.h).
-  /// По значению, как у MSP430Subtarget.
+// Машинный слой (E2.2): инструкции/регистры и кадр (оболочка
+// FrameLowering — полный пролог на E2.6; см. PDP11FrameLowering.h).
+// По значению, как у MSP430Subtarget.
   PDP11InstrInfo InstrInfo;
   PDP11FrameLowering FrameLowering;
+
+  /// TargetLowering (минимальный, этап E2.3 — раньше плана E2.4:
+  /// ExpandIRInstsPass разыменовывает getTargetLowering() до селекции;
+  /// см. PDP11ISelLowering.h и журнал PDP11.md §20).
+  PDP11TargetLowering TLInfo;
 
   /// Информация SelectionDAG (PDP11SelectionDAGInfo). Хранится через
   /// unique_ptr как у MSP430: объект небольшой и не требует члена
@@ -81,13 +87,18 @@ public:
   bool GETTER() const { return ATTRIBUTE; }
 #include "PDP11GenSubtargetInfo.inc"
 
-  /// Машинный слой (E2.2): инструкции/регистры/кадр.
+  /// Машинный слой (E2.2): инструкции/регистры/кадр; TargetLowering —
+  /// минимальный E2.3 (полный — E2.4).
   const PDP11InstrInfo *getInstrInfo() const override { return &InstrInfo; }
   const PDP11FrameLowering *getFrameLowering() const override {
     return &FrameLowering;
   }
   const PDP11RegisterInfo *getRegisterInfo() const override {
     return &getInstrInfo()->getRegisterInfo();
+  }
+
+  const PDP11TargetLowering *getTargetLowering() const override {
+    return &TLInfo;
   }
 
   const SelectionDAGTargetInfo *getSelectionDAGInfo() const override {

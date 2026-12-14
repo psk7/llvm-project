@@ -31,13 +31,15 @@
 using namespace llvm;
 
 /// Регистрация TargetMachine PDP-11 (вызывается InitializeAllTargets).
-/// Здесь же регистрируются метаданные legacy-проходов (AsmPrinter).
+/// Здесь же регистрируются метаданные legacy-проходов (селектор, принтер).
 extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializePDP11Target() {
   // Фабрика TargetMachine, привязанная к цели из E1 (getThePDP11Target).
   RegisterTargetMachine<PDP11TargetMachine> X(getThePDP11Target());
 
-  // Метаданные PDP11AsmPrinter (INITIALIZE_PASS в PDP11AsmPrinter.cpp).
+  // Метаданные legacy-проходов (INITIALIZE_PASS в их .cpp): селектор
+  // (E2.3) и AsmPrinter (E2.1).
   PassRegistry &PR = *PassRegistry::getPassRegistry();
+  initializePDP11DAGToDAGISelLegacyPass(PR);
   initializePDP11AsmPrinterPass(PR);
 }
 
@@ -95,7 +97,9 @@ public:
 } // end anonymous namespace
 
 bool PDP11PassConfig::addInstSelector() {
-  // Заглушка каркаса E2.1 (см. комментарий к классу).
+  // Селектор PDP-11 (E2.3): PDP11ISelDAGToDAG.cpp, шаблоны —
+  // PDP11InstrCodeGen.td (MSP430-канон SelectionDAGISel).
+  addPass(createPDP11ISelDag(getPDP11TargetMachine(), getOptLevel()));
   return false;
 }
 
@@ -103,3 +107,7 @@ TargetPassConfig *
 PDP11TargetMachine::createPassConfig(PassManagerBase &PM) {
   return new PDP11PassConfig(*this, PM);
 }
+
+// Новый CodeGen-пайплайн: registerPassBuilderCallbacks и
+// buildCodeGenPipeline определены в PDP11CodeGenPassBuilder.cpp, где
+// виден класс PDP11CodeGenPassBuilder (MSP430-канон).

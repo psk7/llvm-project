@@ -63,6 +63,17 @@ public:
   /// Конфигурация CodeGen-проходов (PDP11PassConfig в .cpp).
   TargetPassConfig *createPassConfig(PassManagerBase &PM) override;
 
+  /// Новый CodeGen-пайплайн (llc -enable-new-pm): PDP11CodeGenPassBuilder
+  /// собирается в PDP11TargetMachine.cpp (MSP430-канон). Включён на E2.3
+  /// вместе с проходом ISel.
+  void registerPassBuilderCallbacks(PassBuilder &PB) override;
+
+  Error buildCodeGenPipeline(ModulePassManager &MPM, ModuleAnalysisManager &MAM,
+                            raw_pwrite_stream &Out, raw_pwrite_stream *DwoOut,
+                            CodeGenFileType FileType,
+                            const CGPassBuilderOption &Opt, MCContext &Ctx,
+                            PassInstrumentationCallbacks *PIC) override;
+
   /// TTI цели (минимальный PDP11TTIImpl от BasicTTIImpl, E2.1).
   TargetTransformInfo getTargetTransformInfo(const Function &F) const override;
 };

@@ -6,23 +6,25 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Реализация TargetInstrInfo для PDP-11 (этап E2.2, PDP11.md §6.2/§12).
+// Реализация TargetInstrInfo для PDP-11 (этапы E2.2–E2.3, PDP11.md
+// §6.2/§12).
 //
 // ОСОБЕННОСТЬ МОДЕЛИ MC (§6.1): канонические команды НЕ имеют статических
 // def-слотов — «общий операнд» (GenOp) это тройка imm/reg/imm, и запись
 // регистра приёмника видна только по mode==0. Поэтому:
-//   * copyPhysReg НЕ может эмитить канонический MOV (MachineVerifier
-//     запрещает isDef вне описанных defs: «Explicit operand marked as
-//     def», MachineVerifier.cpp); реальный MOV_rr (CodeGen-only) вводится
-//     на E2.3 — до него честный отказ;
-//   * спилы регаллокатора требуют MOV_mr/MOV_rm (E2.4) — тоже отказ.
-// Ни один из этих путей не достижим до селекции (E2.3): функций в
-// MachineFunction нет, критерий E2.2 — llc на модуле без функций.
+//   * copyPhysReg эмитит MOV_rr — CodeGen-форму (E2.3) с настоящим
+//     def-операндом (канонический MOV MachineVerifier не пропускает:
+//     «Explicit operand marked as def»);
+//   * спилы регаллокатора требуют MOV_mr/MOV_rm (E2.4) — до него
+//     честный отказ.
 //
-// Ветви анализируются по КАНОНИЧЕСКИМ опкодам BR/Bcc/SOB (§12). Флаги
-// isBranch/isTerminator на канонические defs не ставятся — до решения
-// E2.3 «канонические vs CodeGen-only ветви» (план E2.5: зафиксировать в
-// §20); поэтому распознание — по опкодам, а не по флагам.
+// Ветви (§12) анализируются по опкодам. РЕШЕНИЕ E2.3 (зафиксировано в
+// PDP11.md §20): машинные ветви — CodeGen-only опкоды (BR_cg/Bcc_cg с
+// операндом-меткой MBB; селекция безусловных — с E2.3, условных — E2.5);
+// канонические BR/Bcc/SOB также распознаются (MachineInstr-канонических
+// ветвей до селекции SOB на E3 не бывает — путь оставлен для будущего).
+// Флаги isBranch/isTerminator на канонические defs по-прежнему НЕ
+// ставятся: они описывают MC-форму; CodeGen-формы несут флаги сами.
 //
 //===----------------------------------------------------------------------===//
 
@@ -50,10 +52,14 @@ using namespace llvm;
 // Якорь vtable.
 void PDP11InstrInfo::anchor() {}
 
-// ADJCALLSTACKDOWN/UP (псевдо по плану E2.3) передадутся в базовый класс
-// вместе с их вводом; сейчас — значения по умолчанию (~0u).
+// ADJCALLSTACKDOWN/UP (E2.3): переданы в базовый PDP11GenInstrInfo — PEI
+// распознаёт их по getCallFrameSetupOpcode/getCallFrameDestroyOpcode и
+// удаляет при статическом кадре (hasReservedCallFrame), иначе раскрывает
+// в реальную подстройку SP (E2.6).
 PDP11InstrInfo::PDP11InstrInfo(const PDP11Subtarget &STI)
-    : PDP11GenInstrInfo(STI, RI), RI() {}
+    : PDP11GenInstrInfo(STI, RI, PDP11::ADJCALLSTACKDOWN,
+                        PDP11::ADJCALLSTACKUP),
+      RI() {}
 
 //===----------------------------------------------------------------------===//
 // Копирования и спилы — до CodeGen-only форм (E2.3/E2.4)
@@ -64,11 +70,19 @@ void PDP11InstrInfo::copyPhysReg(MachineBasicBlock &MBB,
                                 const DebugLoc &DL, Register DestReg,
                                 Register SrcReg, bool KillSrc,
                                 bool RenamableDest, bool RenamableSrc) const {
-  // MOV_rr (CodeGen-only, план E2.3) появится вместе с селекцией; см.
-  // комментарий к файлу о причинах. Вызов возможен только при наличии
-  // функций в MachineFunction — до E2.3 не достижим.
-  report_fatal_error("PDP11: copyPhysReg будет реализован на этапе E2.3 "
-                     "(MOV_rr, план PDP11-STATE.md §4)");
+  // MOV_rr (CodeGen-only, E2.3) — единственная форма копии i16;
+  // неявный def PSW (N/Z по результату) идёт от описания в TD.
+  if (PDP11::GR16AllocRegClass.contains(DestReg, SrcReg)) {
+    BuildMI(MBB, MI, DL, get(PDP11::MOV_rr), DestReg)
+        .addReg(SrcReg,
+                getKillRegState(KillSrc) | getRenamableRegState(RenamableSrc));
+    return;
+  }
+
+  // Пары GR32Pair (MUL/DIV, E3) и смешанные пары — по появлении
+  // потребителей; честный отказ вместо молчаливой порчи.
+  report_fatal_error("PDP11: copyPhysReg — неподдерживаемая пара регистров "
+                     "(GR32Pair — этап E3, §5.2)");
 }
 
 void PDP11InstrInfo::storeRegToStackSlot(
@@ -117,8 +131,63 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
 
   // PDP-11 (§6.2): размер = 2 + 2 за каждое доп. слово «общего операнда»
   // (режимы 6/7 и PC-формы 2/3). Формат — в TSFlags MCInstrDesc (§6.1).
-  // CodeGen-only формы (E2.3) придут со СВОИМИ правилами размера —
-  // расширить этот метод там.
+  // CodeGen-формы (E2.3) приходят сюда ПЕРЕД формулой: их размер фиксирован
+  // формой операндов и не выводится из TSFlags (§6.1 п.2):
+  //   * rr/однооперандные/PUSH/POP/RET(RTS PC)/ветви — слово;
+  //   * ir — 2 слова (доп. слово #imm у источника);
+  //   * ADJCALLSTACK — псевдо (0; PEI удаляет/раскрывает).
+  switch (MI.getOpcode()) {
+  case PDP11::ADJCALLSTACKDOWN:
+  case PDP11::ADJCALLSTACKUP:
+    return 0;
+
+  case PDP11::RET:
+  case PDP11::BR_cg:
+  case PDP11::BNE_cg:
+  case PDP11::BEQ_cg:
+  case PDP11::BGE_cg:
+  case PDP11::BLT_cg:
+  case PDP11::BGT_cg:
+  case PDP11::BLE_cg:
+  case PDP11::BPL_cg:
+  case PDP11::BMI_cg:
+  case PDP11::BHI_cg:
+  case PDP11::BLOS_cg:
+  case PDP11::BVC_cg:
+  case PDP11::BVS_cg:
+  case PDP11::BCC_cg:
+  case PDP11::BCS_cg:
+  case PDP11::PUSH_r:
+  case PDP11::POP_r:
+  case PDP11::CLR_r:
+  case PDP11::COM_r:
+  case PDP11::INC_r:
+  case PDP11::DEC_r:
+  case PDP11::NEG_r:
+  case PDP11::SWAB_r:
+  case PDP11::TST_r:
+  case PDP11::MOV_rr:
+  case PDP11::ADD_rr:
+  case PDP11::SUB_rr:
+  case PDP11::BIS_rr:
+  case PDP11::BIC_rr:
+  case PDP11::CMP_rr:
+  case PDP11::BIT_rr:
+    return 2;
+
+  case PDP11::MOV_ir:
+  case PDP11::ADD_ir:
+  case PDP11::SUB_ir:
+  case PDP11::BIS_ir:
+  case PDP11::BIC_ir:
+  case PDP11::CMP_ir:
+  case PDP11::BIT_ir:
+    return 4;
+
+  default:
+    break;
+  }
+
   const MCInstrDesc &Desc = MI.getDesc();
   PDP11::GenOpLayout L = PDP11::getGenOpLayout(PDP11::getFormat(Desc));
   auto ExtWordBytes = [&MI](unsigned Idx) -> unsigned {
@@ -167,8 +236,31 @@ bool isBccOpcode(unsigned Opc) {
   }
 }
 
+/// CodeGen-формы условных переходов (Bcc_cg, E2.3): условие — в опкоде.
+bool isBccCgOpcode(unsigned Opc) {
+  switch (Opc) {
+  case PDP11::BNE_cg:
+  case PDP11::BEQ_cg:
+  case PDP11::BGE_cg:
+  case PDP11::BLT_cg:
+  case PDP11::BGT_cg:
+  case PDP11::BLE_cg:
+  case PDP11::BPL_cg:
+  case PDP11::BMI_cg:
+  case PDP11::BHI_cg:
+  case PDP11::BLOS_cg:
+  case PDP11::BVC_cg:
+  case PDP11::BVS_cg:
+  case PDP11::BCC_cg:
+  case PDP11::BCS_cg:
+    return true;
+  default:
+    return false;
+  }
+}
+
 /// Инвертированный Bcc (§12: пары BEQ/BNE, BGE/BLT, BGT/BLE, BHI/BLOS,
-/// BCC/BCS, BPL/BMI, BVC/BVS). 0 — не Bcc.
+/// BCC/BCS, BPL/BMI, BVC/BVS). 0 — не Bcc. Канонические опкоды.
 unsigned getOppositeBccOpcode(unsigned Opc) {
   switch (Opc) {
   case PDP11::BNE:  return PDP11::BEQ;
@@ -189,9 +281,33 @@ unsigned getOppositeBccOpcode(unsigned Opc) {
   }
 }
 
-/// Ветви, участвующие в анализе: BR (безусловная), Bcc и SOB (условные).
+/// Инвертированный Bcc — CodeGen-пространство (те же пары §12).
+unsigned getOppositeBccCgOpcode(unsigned Opc) {
+  switch (Opc) {
+  case PDP11::BNE_cg:  return PDP11::BEQ_cg;
+  case PDP11::BEQ_cg:  return PDP11::BNE_cg;
+  case PDP11::BGE_cg:  return PDP11::BLT_cg;
+  case PDP11::BLT_cg:  return PDP11::BGE_cg;
+  case PDP11::BGT_cg:  return PDP11::BLE_cg;
+  case PDP11::BLE_cg:  return PDP11::BGT_cg;
+  case PDP11::BPL_cg:  return PDP11::BMI_cg;
+  case PDP11::BMI_cg:  return PDP11::BPL_cg;
+  case PDP11::BHI_cg:  return PDP11::BLOS_cg;
+  case PDP11::BLOS_cg: return PDP11::BHI_cg;
+  case PDP11::BVC_cg:  return PDP11::BVS_cg;
+  case PDP11::BVS_cg:  return PDP11::BVC_cg;
+  case PDP11::BCC_cg:  return PDP11::BCS_cg;
+  case PDP11::BCS_cg:  return PDP11::BCC_cg;
+  default:             return 0;
+  }
+}
+
+/// Ветви, участвующие в анализе (§12): CodeGen-формы (селекция E2.3,
+/// BR_cg/Bcc_cg) и канонические (путь оставлен для SOB-селекции E3 и
+/// MC-потребителей; см. решение E2.3 в журнале §20).
 bool isPDP11BranchOpcode(unsigned Opc) {
-  return Opc == PDP11::BR || Opc == PDP11::SOB || isBccOpcode(Opc);
+  return Opc == PDP11::BR_cg || isBccCgOpcode(Opc) || Opc == PDP11::BR ||
+         isBccOpcode(Opc) || Opc == PDP11::SOB;
 }
 
 } // end anonymous namespace
@@ -199,13 +315,18 @@ bool isPDP11BranchOpcode(unsigned Opc) {
 bool PDP11InstrInfo::reverseBranchCondition(
     SmallVectorImpl<MachineOperand> &Cond) const {
   assert(!Cond.empty() && Cond[0].isImm() &&
-         "Условие PDP-11: imm опкод Bcc/SOB [+ reg для SOB]");
+         "Условие PDP-11: imm опкод Bcc/Bcc_cg/SOB [+ reg для SOB]");
 
   unsigned Opc = static_cast<unsigned>(Cond[0].getImm());
   if (Opc == PDP11::SOB)
     return true; // SOB необратим (§12) — BranchRelaxation заменит на DEC+BNE
 
-  unsigned Inverse = getOppositeBccOpcode(Opc);
+  // Инверсия — в ПРОСТРАНСТВЕ опкода условия (§12, решение E2.3):
+  // машинные ветви — CodeGen-формы; канонический путь оставлен для
+  // MC-потребителей/SOB (журнал §20).
+  unsigned Inverse = getOppositeBccCgOpcode(Opc);
+  if (!Inverse)
+    Inverse = getOppositeBccOpcode(Opc);
   if (!Inverse)
     return true;
   Cond[0].setImm(Inverse);
@@ -220,8 +341,9 @@ bool PDP11InstrInfo::analyzeBranch(MachineBasicBlock &MBB,
   TBB = FBB = nullptr;
 
   // Снизу вверх по терминаторам. Канонические ветви PDP-11 не помечены
-  // флагами isTerminator/isBranch (см. комментарий к файлу) —
-  // распознаём по опкодам.
+  // флагами isTerminator/isBranch (они описывают MC-форму, см. комментарий
+  // к файлу) — распознаём по опкодам; CodeGen-формы несут флаги, но путь
+  // единый.
   MachineBasicBlock::iterator I = MBB.end();
   while (I != MBB.begin()) {
     --I;
@@ -235,16 +357,23 @@ bool PDP11InstrInfo::analyzeBranch(MachineBasicBlock &MBB,
     if (Opc == PDP11::JMP)
       return true;
 
-    if (!isPDP11BranchOpcode(Opc))
-      break; // не ветвь — ниже ветвей нет
+    if (!isPDP11BranchOpcode(Opc)) {
+      // Не ветвь: терминатор-не-ветвь (RET, будущие эпилоги) делает блок
+      // не analyzable (MSP430-канон: MachineVerifier не требует тогда
+      // CFG-консистентности fall-through); обычная инструкция — ветвей
+      // ниже нет.
+      if (isUnpredicatedTerminator(*I))
+        return true;
+      break;
+    }
 
     // Цель условной ветви: у Bcc — операнд 0, у SOB — операнд 1
     // (SOB Rn, target; операнд 0 — регистр-счётчик).
     const MachineOperand &TargetMO =
         (Opc == PDP11::SOB) ? I->getOperand(1) : I->getOperand(0);
 
-    // Безусловная BR.
-    if (Opc == PDP11::BR) {
+    // Безусловная BR (каноническая или CodeGen-форма).
+    if (Opc == PDP11::BR || Opc == PDP11::BR_cg) {
       if (!AllowModify) {
         TBB = TargetMO.getMBB();
         continue;
@@ -321,7 +450,9 @@ unsigned PDP11InstrInfo::insertBranch(MachineBasicBlock &MBB,
 
   if (Cond.empty()) {
     assert(!FBB && "Безусловная ветвь с несколькими приёмниками!");
-    BuildMI(MBB, MBB.end(), DL, get(PDP11::BR)).addMBB(TBB);
+    // Машинные ветви — CodeGen-формы (решение E2.3, журнал §20):
+    // BR_cg с операндом-меткой MBB; канонические в MI не эмитятся.
+    BuildMI(MBB, MBB.end(), DL, get(PDP11::BR_cg)).addMBB(TBB);
     return 1;
   }
 
@@ -337,9 +468,11 @@ unsigned PDP11InstrInfo::insertBranch(MachineBasicBlock &MBB,
     return 1;
   }
 
-  // Bcc: условие {опкод}.
+  // Bcc: условие {опкод} — канонический или CodeGen (обратная инверсия
+  // происходит в том же пространстве, см. reverseBranchCondition).
   assert(Cond.size() == 1 &&
-         isBccOpcode(static_cast<unsigned>(Cond[0].getImm())) &&
+         (isBccOpcode(static_cast<unsigned>(Cond[0].getImm())) ||
+          isBccCgOpcode(static_cast<unsigned>(Cond[0].getImm()))) &&
          "Условие Bcc = один опкод");
   BuildMI(MBB, MBB.end(), DL,
           get(static_cast<unsigned>(Cond[0].getImm())))
@@ -348,7 +481,7 @@ unsigned PDP11InstrInfo::insertBranch(MachineBasicBlock &MBB,
 
   // Двусторонняя ветвь: за Bcc следует BR на альтернативную цель.
   if (FBB) {
-    BuildMI(MBB, MBB.end(), DL, get(PDP11::BR)).addMBB(FBB);
+    BuildMI(MBB, MBB.end(), DL, get(PDP11::BR_cg)).addMBB(FBB);
     ++Count;
   }
   return Count;

@@ -6,28 +6,31 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Ассемблерный принтер цели PDP-11 (этап E2.1, минимальный): переводит
-// MachineInstr в MCInst через PDP11MCInstLower и отдаёт результат
-// MC-стримеру. Вся печать (мнемоники, формы операндов §1.2, восьмеричные
-// константы) выполняется готовым PDP11InstPrinter из MC-слоя E1.
+// Ассемблерный принтер цели PDP-11: переводит MachineInstr в MCInst через
+// PDP11MCInstLower (перевод CodeGen-форм в канонические MC — с E2.3) и
+// отдаёт результат MC-стримеру. Вся печать (мнемоники, формы операндов
+// §1.2, восьмеричные константы) выполняется готовым PDP11InstPrinter из
+// MC-слоя E1.
 //
-// Паттернов селекции на E2.1 нет, поэтому тела функций не содержат
-// инструкций; заголовки/секции/глобалы печатает базовый AsmPrinter.
-// Инструкции начнут появляться с этапа E2.3 (ret/арифметика).
-//
-// Новый CodeGen-пайплайн (-enable-new-pm) потребовал бы обёрток
-// AsmPrinterBegin/End (образец MSP430AsmPrinter.h) — подключается
-// на E2.3 вместе с проходом ISel; llc по умолчанию использует
-// legacy-пайплайн (TargetPassConfig), который уже работает.
+// Обёртки нового пайплайна (PDP11AsmPrinter{Begin,End}Pass, заголовок
+// PDP11AsmPrinter.h) включены на E2.3 вместе с проходом ISel; llc по
+// умолчанию использует legacy-пайплайн (TargetPassConfig) — оба пути
+// ведут к одному классу принтера.
 //
 //===----------------------------------------------------------------------===//
 
 #include "MCTargetDesc/PDP11MCTargetDesc.h"
 #include "PDP11.h"
+#include "PDP11AsmPrinter.h"
 #include "PDP11MCInstLower.h"
 #include "TargetInfo/PDP11TargetInfo.h"
 #include "llvm/CodeGen/AsmPrinter.h"
+#include "llvm/CodeGen/AsmPrinterAnalysis.h"
+#include "llvm/CodeGen/MachineFunctionAnalysisManager.h"
 #include "llvm/CodeGen/MachineInstr.h"
+#include "llvm/CodeGen/MachinePassManager.h"
+#include "llvm/IR/Analysis.h"
+#include "llvm/IR/PassManager.h"
 #include "llvm/MC/MCInst.h"
 #include "llvm/MC/MCStreamer.h"
 #include "llvm/MC/TargetRegistry.h"
@@ -90,4 +93,39 @@ INITIALIZE_PASS(PDP11AsmPrinter, "pdp11-asm-printer",
 extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void
 LLVMInitializePDP11AsmPrinter() {
   RegisterAsmPrinter<PDP11AsmPrinter> X(getThePDP11Target());
+}
+
+//===----------------------------------------------------------------------===//
+// Новый CodeGen-пайплайн (llc -enable-new-pm): обёртки AsmPrinter
+// (образец MSP430AsmPrinter.cpp).
+//===----------------------------------------------------------------------===//
+
+PreservedAnalyses PDP11AsmPrinterBeginPass::run(Module &M,
+                                                ModuleAnalysisManager &MAM) {
+  PDP11AsmPrinter &AsmPrinter = static_cast<PDP11AsmPrinter &>(
+      MAM.getResult<AsmPrinterAnalysis>(M).getPrinter());
+  setupModuleAsmPrinter(M, MAM, AsmPrinter);
+  AsmPrinter.doInitialization(M);
+  return PreservedAnalyses::all();
+}
+
+PreservedAnalyses
+PDP11AsmPrinterPass::run(MachineFunction &MF,
+                         MachineFunctionAnalysisManager &MFAM) {
+  PDP11AsmPrinter &AsmPrinter = static_cast<PDP11AsmPrinter &>(
+      MFAM.getResult<ModuleAnalysisManagerMachineFunctionProxy>(MF)
+          .getCachedResult<AsmPrinterAnalysis>(*MF.getFunction().getParent())
+          ->getPrinter());
+  setupMachineFunctionAsmPrinter(MFAM, MF, AsmPrinter);
+  AsmPrinter.runOnMachineFunction(MF);
+  return PreservedAnalyses::all();
+}
+
+PreservedAnalyses PDP11AsmPrinterEndPass::run(Module &M,
+                                              ModuleAnalysisManager &MAM) {
+  PDP11AsmPrinter &AsmPrinter = static_cast<PDP11AsmPrinter &>(
+      MAM.getResult<AsmPrinterAnalysis>(M).getPrinter());
+  setupModuleAsmPrinter(M, MAM, AsmPrinter);
+  AsmPrinter.doFinalization(M);
+  return PreservedAnalyses::all();
 }

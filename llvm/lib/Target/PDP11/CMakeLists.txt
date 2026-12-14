@@ -38,17 +38,21 @@ tablegen(LLVM PDP11GenSubtargetInfo.inc -gen-subtarget)
 
 add_public_tablegen_target(PDP11CommonTableGen)
 
-#--- Кодогенерация (этапы E2.1–E2.2) ------------------------------------------
+#--- Кодогенерация (этапы E2.1–E2.3) ------------------------------------------
 # E2.1 — каркас: TargetMachine/Subtarget/TTI/SelectionDAGInfo/AsmPrinter/
 # MCInstLower. E2.2 — машинный слой: RegisterInfo/InstrInfo + оболочка
-# FrameLowering (полный пролог — E2.6). ISelLowering (E2.4) и
-# ISelDAGToDAG (E2.3) добавляются по этапам плана E2
-# (PDP11-STATE.md §4). Список LINK_COMPONENTS — по образцу MSP430.
+# FrameLowering (полный пролог — E2.6). E2.3 — селекция: ISelLowering
+# (минимальный, полный — E2.4), ISelDAGToDAG, новый пайплайн
+# (CodeGenPassBuilder + PassRegistry.def; обёртки AsmPrinter — в
+# PDP11AsmPrinter.cpp/h). Список LINK_COMPONENTS — по образцу MSP430.
 
 add_llvm_target(PDP11CodeGen
   PDP11AsmPrinter.cpp
+  PDP11CodeGenPassBuilder.cpp
   PDP11FrameLowering.cpp
   PDP11InstrInfo.cpp
+  PDP11ISelDAGToDAG.cpp
+  PDP11ISelLowering.cpp
   PDP11MCInstLower.cpp
   PDP11RegisterInfo.cpp
   PDP11SelectionDAGInfo.cpp
