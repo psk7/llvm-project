@@ -9,7 +9,7 @@
 // Новый CodeGen-пайплайн PDP-11 (llc -enable-new-pm), этап E2.3 — образец
 // MSP430CodeGenPassBuilder.cpp. Состав пока минимальный: селектор
 // (PDP11ISelDAGToDAGPass) и AsmPrinter; addIRPasses — базовые (atomics —
-// по §7.4 этап E4: RMW-паттерны); BranchRelaxation — E2.5.
+// по §7.4 этап E4: RMW-паттерны); BranchRelaxation — включён (E2.5, тот же проход, что и в legacy).
 //
 //===----------------------------------------------------------------------===//
 
@@ -18,6 +18,7 @@
 #include "PDP11TargetMachine.h"
 
 #include "llvm/CodeGen/AsmPrinterAnalysis.h"
+#include "llvm/CodeGen/BranchRelaxation.h" // BranchRelaxationPass (addPreEmitPass)
 #include "llvm/CodeGen/MachineFunctionAnalysisManager.h"
 #include "llvm/CodeGen/MachinePassManager.h"
 #include "llvm/IR/PassInstrumentation.h"
@@ -42,6 +43,7 @@ public:
       : CodeGenPassBuilder(TM, Opts, PIC) {}
 
   Error addInstSelector(PassManagerWrapper &PMW) const;
+  void addPreEmitPass(PassManagerWrapper &PMW) const;
   void addAsmPrinterBegin(PassManagerWrapper &PMW) const;
   void addAsmPrinter(PassManagerWrapper &PMW) const;
   void addAsmPrinterEnd(PassManagerWrapper &PMW) const;
@@ -51,6 +53,14 @@ Error PDP11CodeGenPassBuilder::addInstSelector(
     PassManagerWrapper &PMW) const {
   addMachineFunctionPass(PDP11ISelDAGToDAGPass(TM, getOptLevel()), PMW);
   return Error::success();
+}
+
+void PDP11CodeGenPassBuilder::addPreEmitPass(
+    PassManagerWrapper &PMW) const {
+  // Штатная релаксация ветвей (E2.5, §12) — тот же проход, что и в
+  // legacy-пайплайне (PDP11PassConfig::addPreEmitPass); канон —
+  // AMDGPUCodeGenPassBuilder (BranchRelaxation.h).
+  addMachineFunctionPass(BranchRelaxationPass(), PMW);
 }
 
 void PDP11CodeGenPassBuilder::addAsmPrinterBegin(

@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Реализация TargetInstrInfo для PDP-11 (этапы E2.2–E2.3, PDP11.md
+// Реализация TargetInstrInfo для PDP-11 (этапы E2.2–E2.5, PDP11.md
 // §6.2/§12).
 //
 // ОСОБЕННОСТЬ МОДЕЛИ MC (§6.1): канонические команды НЕ имеют статических
@@ -26,6 +26,13 @@
 // Флаги isBranch/isTerminator на канонические defs по-прежнему НЕ
 // ставятся: они описывают MC-форму; CodeGen-формы несут флаги сами.
 //
+// Штатный BranchRelaxation (E2.5, §12): isBranchOffsetInRange
+// (Bcc/BR — ±256 байт от PC+2), getBranchDestBlock,
+// insertIndirectBranch (JMP_cg). Дальние УСЛОВНЫЕ ветви строит сам
+// проход через reverseBranchCondition + insertBranch
+// («B!cc → соседний блок; BR» — форма §12); дальние безусловные —
+// fixupUnconditionalBranch → insertIndirectBranch (JMP_cg rel 67).
+//
 //===----------------------------------------------------------------------===//
 
 #include "PDP11InstrInfo.h"
@@ -37,6 +44,7 @@
 #include "llvm/CodeGen/MachineMemOperand.h" // MachinePointerInfo
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/MathExtras.h" // isIntN (isBranchOffsetInRange)
 #include "llvm/Target/TargetMachine.h"
 
 using namespace llvm;
@@ -241,6 +249,9 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   // доп. слово у непосредственного источника.
   case PDP11::SUBSP_i:
   case PDP11::ADDSP_i:
+  // Дальний безусловный переход (E2.5, §12): JMP_cg — канонический
+  // JMP с rel-операндом (режим 67, PC) — доп. слово смещения.
+  case PDP11::JMP_cg:
     return 4;
 
   // Память (E2.4): размер по РЕЖИМУ операнда mode — (R) без доп.
@@ -391,12 +402,12 @@ unsigned getOppositeBccCgOpcode(unsigned Opc) {
   }
 }
 
-/// Ветви, участвующие в анализе (§12): CodeGen-формы (селекция E2.3,
-/// BR_cg/Bcc_cg) и канонические (путь оставлен для SOB-селекции E3 и
-/// MC-потребителей; см. решение E2.3 в журнале §20).
+/// Ветви, участвующие в анализе (§12): CodeGen-формы (селекция E2.3/
+/// E2.5, BR_cg/Bcc_cg/JMP_cg) и канонические (путь оставлен для
+/// SOB-селекции E3 и MC-потребителей; см. решение E2.3 в журнале §20).
 bool isPDP11BranchOpcode(unsigned Opc) {
-  return Opc == PDP11::BR_cg || isBccCgOpcode(Opc) || Opc == PDP11::BR ||
-         isBccOpcode(Opc) || Opc == PDP11::SOB;
+  return Opc == PDP11::BR_cg || Opc == PDP11::JMP_cg || isBccCgOpcode(Opc) ||
+         Opc == PDP11::BR || isBccOpcode(Opc) || Opc == PDP11::SOB;
 }
 
 } // end anonymous namespace
@@ -461,8 +472,10 @@ bool PDP11InstrInfo::analyzeBranch(MachineBasicBlock &MBB,
     const MachineOperand &TargetMO =
         (Opc == PDP11::SOB) ? I->getOperand(1) : I->getOperand(0);
 
-    // Безусловная BR (каноническая или CodeGen-форма).
-    if (Opc == PDP11::BR || Opc == PDP11::BR_cg) {
+    // Безусловная BR/JMP (каноническая или CodeGen-форма). JMP_cg —
+    // дальняя замена от BranchRelaxation (insertIndirectBranch), цель
+    // та же — операнд-метка MBB (§12).
+    if (Opc == PDP11::BR || Opc == PDP11::BR_cg || Opc == PDP11::JMP_cg) {
       if (!AllowModify) {
         TBB = TargetMO.getMBB();
         continue;
@@ -510,20 +523,28 @@ bool PDP11InstrInfo::analyzeBranch(MachineBasicBlock &MBB,
 
 unsigned PDP11InstrInfo::removeBranch(MachineBasicBlock &MBB,
                                      int *BytesRemoved) const {
-  assert(!BytesRemoved && "code size not handled");
+  // Удалённые ветви (BranchRelaxation ведёт размеры блоков): Bcc/BR —
+  // слово, JMP_cg — 2 слова (rel 67, доп. слово смещения).
+  auto BranchSize = [](unsigned Opc) -> unsigned {
+    return Opc == PDP11::JMP_cg ? 4 : 2;
+  };
 
   MachineBasicBlock::iterator I = MBB.end();
   unsigned Count = 0;
+  unsigned RemovedSize = 0;
   while (I != MBB.begin()) {
     --I;
     if (I->isDebugInstr())
       continue;
     if (!isPDP11BranchOpcode(I->getOpcode()))
       break;
+    RemovedSize += BranchSize(I->getOpcode());
     I->eraseFromParent();
     I = MBB.end();
     ++Count;
   }
+  if (BytesRemoved)
+    *BytesRemoved += RemovedSize;
   return Count;
 }
 
@@ -534,14 +555,19 @@ unsigned PDP11InstrInfo::insertBranch(MachineBasicBlock &MBB,
                                       const DebugLoc &DL,
                                       int *BytesAdded) const {
   // Безусловная ветвь не «протекает» (fallthrough) — вставлять BR.
+  // BranchRelaxation ведёт размеры блоков: добавленные байты — в
+  // *BytesAdded (Bcc/BR — слово, JMP_cg — 2 слова; SOB — слово).
   assert(TBB && "insertBranch must not be told to insert a fallthrough");
-  assert(!BytesAdded && "code size not handled");
+
+  unsigned AddedSize = 0;
 
   if (Cond.empty()) {
     assert(!FBB && "Безусловная ветвь с несколькими приёмниками!");
     // Машинные ветви — CodeGen-формы (решение E2.3, журнал §20):
     // BR_cg с операндом-меткой MBB; канонические в MI не эмитятся.
     BuildMI(MBB, MBB.end(), DL, get(PDP11::BR_cg)).addMBB(TBB);
+    if (BytesAdded)
+      *BytesAdded += 2;
     return 1;
   }
 
@@ -554,6 +580,8 @@ unsigned PDP11InstrInfo::insertBranch(MachineBasicBlock &MBB,
     BuildMI(MBB, MBB.end(), DL, get(PDP11::SOB))
         .add(Cond[1])
         .addMBB(TBB);
+    if (BytesAdded)
+      *BytesAdded += 2;
     return 1;
   }
 
@@ -567,11 +595,60 @@ unsigned PDP11InstrInfo::insertBranch(MachineBasicBlock &MBB,
           get(static_cast<unsigned>(Cond[0].getImm())))
       .addMBB(TBB);
   unsigned Count = 1;
+  AddedSize = 2;
 
   // Двусторонняя ветвь: за Bcc следует BR на альтернативную цель.
   if (FBB) {
     BuildMI(MBB, MBB.end(), DL, get(PDP11::BR_cg)).addMBB(FBB);
     ++Count;
+    AddedSize += 2;
   }
+  if (BytesAdded)
+    *BytesAdded += AddedSize;
   return Count;
+}
+
+//===----------------------------------------------------------------------===//
+// Интерфейс штатного BranchRelaxation (§12, E2.5)
+//===----------------------------------------------------------------------===//
+
+bool PDP11InstrInfo::isBranchOffsetInRange(unsigned BranchOpc,
+                                           int64_t BrOffset) const {
+  // Дальний безусловный (вставка fixupUnconditionalBranch) и будущие
+  // канонические потребители: rel 67 — слово со знаком, хватает на
+  // любую функцию ≤64К; SOB (E3) — 0..63 слова НАЗАД от PC+2: вне
+  // диапазона пусть проход релаксирует (DEC+BNE, §12).
+  if (BranchOpc == PDP11::JMP_cg || BranchOpc == PDP11::JMP)
+    return true;
+  if (BranchOpc == PDP11::SOB)
+    return false;
+
+  // BR/Bcc: смещение 8 бит со знаком в СЛОВАХ от PC+2 (§1.3): цель =
+  // начало ветви + 2 + 2×offset, offset ∈ [−128, +127] → дистанция
+  // (цель − начало ветви, BrOffset от прохода) ∈ [−254, +256] байт.
+  // Чётность гарантирована (выравнивание функций 2, размеры §6.2
+  // чётные) — деление точное.
+  assert((BranchOpc == PDP11::BR_cg || BranchOpc == PDP11::BR ||
+          isBccCgOpcode(BranchOpc) || isBccOpcode(BranchOpc)) &&
+         "PDP11: isBranchOffsetInRange — неизвестная ветвь");
+  return isIntN(8, (BrOffset - 2) / 2);
+}
+
+MachineBasicBlock *
+PDP11InstrInfo::getBranchDestBlock(const MachineInstr &MI) const {
+  // SOB: операнд 1 (операнд 0 — регистр-счётчик); остальные — 0.
+  if (MI.getOpcode() == PDP11::SOB)
+    return MI.getOperand(1).getMBB();
+  return MI.getOperand(0).getMBB();
+}
+
+void PDP11InstrInfo::insertIndirectBranch(
+    MachineBasicBlock &MBB, MachineBasicBlock &NewDestBB,
+    MachineBasicBlock &RestoreBB, const DebugLoc &DL, int64_t BrOffset,
+    RegScavenger *RS) const {
+  // Вставляется ПРЯМАЯ ветвь, несмотря на имя (BranchRelaxation::
+  // fixupUnconditionalBranch; комментарий-канон AVR): JMP_cg на метку
+  // NewDestBB — rel 67 (§12; в PIC тоже PC-relative). Регистры не
+  // нужны — RestoreBB остаётся пустым и стирается проходом.
+  BuildMI(&MBB, DL, get(PDP11::JMP_cg)).addMBB(&NewDestBB);
 }

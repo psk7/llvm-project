@@ -262,7 +262,14 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
         MCSymbolRefExpr::create(MI->getOperand(0).getMBB()->getSymbol(),
                                Ctx)));
     return;
-  default:
+  // Дальний безусловный (BranchRelaxation, E2.5): JMP_cg ->
+  // канонический JMP с rel-операндом (режим 67, PC; §12 — в PIC тоже
+  // PC-relative): тройка GenOp (mode, reg=PC, ext=символ блока).
+  case PDP11::JMP_cg:
+    AppendGenOp(PDP11::AM_Rel, MCRegister(PDP11::R7),
+                MCOperand::createExpr(MCSymbolRefExpr::create(
+                    MI->getOperand(0).getMBB()->getSymbol(), Ctx)));
+    return;  default:
     if (isPDP11BccCgOpcode(MIOpc)) {
       OutMI.addOperand(MCOperand::createExpr(
           MCSymbolRefExpr::create(MI->getOperand(0).getMBB()->getSymbol(),

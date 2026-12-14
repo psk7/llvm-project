@@ -71,6 +71,28 @@ public:
                         MachineBasicBlock *FBB, ArrayRef<MachineOperand> Cond,
                         const DebugLoc &DL,
                         int *BytesAdded = nullptr) const override;
+
+  //--- Интерфейс штатного BranchRelaxation (§12, этап E2.5).
+  /// Диапазон ветви (§1.3): Bcc/BR — смещение 8 бит СО ЗНАКОМ в словах
+  /// от PC+2: цель = ветвь + 2 + 2×offset, offset ∈ [−128, +127] →
+  /// дистанция BrOffset (от НАЧАЛА ветви до цели) ∈ [−254, +256].
+  /// JMP — любой (rel 67, слово со знаком); SOB (E3) — назад ≤126,
+  /// вне диапазона — релаксация DEC+BNE (§12).
+  bool isBranchOffsetInRange(unsigned BranchOpc,
+                             int64_t BrOffset) const override;
+
+  /// Цель ветви: операнд 0 (BR_cg/Bcc_cg/JMP_cg, канонические BR/Bcc),
+  /// операнд 1 (SOB — регистр-счётчик первый).
+  MachineBasicBlock *getBranchDestBlock(const MachineInstr &MI) const override;
+
+  /// Дальняя безусловная ветвь (fixupUnconditionalBranch): JMP_cg на
+  /// метку NewDestBB (§12: режим 67 rel; RestoreBB не используется —
+  /// регистры не нужны, блок стирается проходом).
+  void insertIndirectBranch(MachineBasicBlock &MBB,
+                            MachineBasicBlock &NewDestBB,
+                            MachineBasicBlock &RestoreBB, const DebugLoc &DL,
+                            int64_t BrOffset,
+                            RegScavenger *RS) const override;
 };
 
 } // end namespace llvm

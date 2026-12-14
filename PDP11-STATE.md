@@ -4,20 +4,23 @@
 > или в новом чате. ТЗ и проектные решения — в `PDP11.md` (единый источник истины,
 > журнал решений §20). Исходная постановка — `PDPTASK.md`.
 >
-> Контрольная точка обновлена: **2026-12-14 — ШАГ E2.4 ЗАВЕРШЁН
-> (ЛЕГАЛИЗАЦИЯ/ПАМЯТЬ: load/store i16 локалов и глобалов дают
-> осмысленный код — `mov 0(SP),R0`, `mov @#g,R0`; ComplexPattern addr
-> → тройка cgmem (mode,base,disp); GlobalAddress/ExternalSymbol/
-> BlockAddress → Wrapper (продюсеры); Custom-диагностики i32/i64
-> ADD/SUB/CMP «до E3» фатально; bool 0/1 §7.6; спилы MOV_mr/rm —
-> ограничение E2.3 «≥2 живых → fatal» СНЯТО; минимальный пролог/эпилог
-> «SUB/ADD #n,SP» (раньше E2.6 — иначе критерий «локальные»
-> недостижим); формы MOV_rm/mr/im + SUBSP_i/ADDSP_i; round-trip сверен
-> по байтам; регрессия 1117 — 0 провалов)** — итог §3.8, решения/
-> отступления — журнал PDP11.md §20 (запись E2.4).
-> **Дальше — ШАГ E2.5 (ветвления: BR_CC → CMP/BIT + Bcc_cg,
-> BranchRelaxation; §4 этого файла; решение о CodeGen-only ветвях уже
-> зафиксировано в §20 записью E2.3).
+> Контрольная точка обновлена: **2026-12-14 — ШАГ E2.5 ЗАВЕРШЁН
+> (ВЕТВЛЕНИЯ: if/while/&&/|| → CMP/BIT/TST + Bcc (i1 не
+> материализуется, §7.6); setcc-значение и select — ромб SELECT_cg
+> (usesCustomInserter); EmitCMP: флаги src−dst, TargetCC = ОПКОД
+> Bcc_cg, своп ненулевой константы в источник
+> getSetCCSwappedOperands; штатный BranchRelaxation в ОБЕИХ
+> пайплайнах: дальняя условная «B!cc; JMP», дальняя безусловная
+> JMP_cg (insertIndirectBranch; канонический JMP → PDP11MCRel;
+> evaluateBranch аннотирует цели objdump'ом); КРИТИЧНАЯ грабля
+> закрыта — phi-предки SELECT-ромба обязаны быть БЕЗФЛАГОВЫМИ
+> блоками (иначе спиллы fastRA встают между CMP и Bcc — MOV ставит
+> N/Z); insert/removeBranch ведут байты; round-trip сверен;
+> регрессия 1119 — 0 провалов)** — итог §3.9, решения/отступления
+> — журнал PDP11.md §20 (запись E2.5).
+> **Дальше — ШАГ E2.6 (вызовы/возвраты/кадр: PDP11CallingConv.td
+> §7.2, JSR, полный пролог §7.3 — PUSH-CSR/TST -(SP)/CFI/FP=R5;
+> минимальный SUB/ADD-пролог уже есть с E2.4; §4 этого файла).
 > Выполнение — по одному шагу за сессию, с фиксацией и остановкой.**
 
 ---
@@ -612,6 +615,75 @@ Bcc_cg — E2.5; PUSH-форма CSR/TST -(SP)/CFI/FP — E2.6; полные CC 
 E2.6; RMW-память как операнд арифметики (ADD_rm…) — E3 (§9);
 фолды INC/DEC/CLR — E4.
 
+### 3.9 ИТОГ ШАГА E2.5 — ВЕТВЛЕНИЯ И СРАВНЕНИЯ (2026-12-14)
+
+**Критерии выполнены:** if/while/&&/|| дают CMP/BIT/TST + Bcc (i1
+внутри ветвлений НЕ материализуется, §7.6); релаксация: дальняя
+условная — «BLE близкий; JMP дальний» (двухуровневая: fixupConditional-
+Branch → B!cc+BR, затем BR вне ±256 → fixupUnconditionalBranch →
+JMP_cg), дальняя безусловная (задняя грань цикла через 420 байт) —
+JMP_cg; round-trip сверен (цели objdump ВОСЬМЕРИЧНО: `jmp 644₈`
+= .LBB0_2; отрицательное доп. слово `52 fe`=−426 ✓; задняя грань
+`jmp 654₈ <farbr+0x2>` ✓; evaluateBranch расширен на JMP —
+аннотации целей objdump'ом). Тесты
+`CodeGen/PDP11/{branches,branch-relax}.ll` PASS (оба пайплайна llc +
+verify + obj round-trip в RUN). Регрессия **1119 — 0 провалов**
+(1063 PASS + 55 Unsupported + 1 XFAIL прежние), 0 предупреждений
+MSVC, -O2 sanity чист.
+
+**Реализовано:** BRCOND Other→Expand (генерик ExpandBRCOND строит
+BR_CC из setcc — легализатор обходит ПОЛЬЗОВАТЕЛЕЙ раньше операндов,
+setcc-условие доходит «сырым», эмпирика MSP430 `cmp/jge` ✓);
+BR_CC/SETCC/SELECT_CC i16 → Custom (LowerBR_CC/LowerSET_CC/
+LowerSELECT_CC → EmitCMP); SELECT i16 → Expand (генерик → SELECT_CC).
+EmitCMP: флаги «src−dst» (семантика CMP §1.3, подтверждена внешними
+источниками), TargetCC = ОПКОД Bcc_cg (конвенция Cond[0]), прямое
+соответствие условий (SETULT→BCS заём …, свопы MSP430 не нужны),
+своп ненулевой константы в ИСТОЧНИК («cmp #imm») с
+getSetCCSwappedOperands (нулевые RHS не свопаются — их забирают
+TST/BIT); CMP_rr/ir + BIT_rr/ir (`cmp(and,0)` — §9.1, тест битов
+без загрузки) + TST_r (`cmp(x,0)`). TD: PDP11ISD::CMP/BR_CC/
+SELECT_CC (glue); паттерны Bcc — ВНУТРИ def по ImmLeaf-значению
+TargetCC (внешний Pat<> отвергается «void nodes»; PatLeaf<(i16)>
+— неверный синтаксис, нужен ImmLeaf); SELECT_cg (usesCustomInserter)
+→ ромб с PHI; JMP_cg (insertIndirectBranch; канонический JMP
+получил PDP11MCRel<"JMP",1>). BranchRelaxation: legacy
+addPass(&BranchRelaxationPassID) (RISCV/AVR-канон) + new-PM
+addMachineFunctionPass(BranchRelaxationPass()) (AMDGPU-канон);
+isBranchOffsetInRange (Bcc/BR: дистанция от начала ветви
+∈[−254,+256] ⇔ слово-смещение int8 от PC+2; JMP — любой; SOB —
+false → будущая релаксация DEC+BNE), getBranchDestBlock (Bcc/BR/
+JMP — операнд 0, SOB — 1), insert/removeBranch — учёт байтов
+(*BytesAdded/Removed; assert'ы E2.2 сняты — проход ВЕДЁТ размеры
+блоков). LOWERING-порядок подтверждён: «cmp R0,R1; bge» после
+укладки — инверсия принадлежит BlockPlacement/ISel-FinishBasicBlock,
+не легализации.
+
+**КРИТИЧНАЯ грабля, поймана и закрыта (урок §5 п.60):** спиллы
+RegAllocFast (MOV_mr — ставит N/Z!) могут встать МЕЖДУ CMP и Bcc.
+Механика: phi-КОПИИ (PHIElim ставит их в конце блока-предка)
+fastRA сворачивает в спиллы; в Select16-ромбе MSP430 «истина» —
+прямой потомок thisMBB (блока с CMP) → спилл между CMP/Bcc →
+`beq` после `mov` читает ЧУЖИЕ флаги (MSP430 спасает нейтральность
+их MOV — у нас MOV ставит флаги!). ПРОВЕРЕНО: обычный if/else
+безопасен (phi-копии уезжают в t/f-блоки IR-CFG; live-out спиллы
+fastRA якорит сразу после DEF — до CMP), т.е. грабля
+SELECT-специфична. РЕШЕНИЕ: ромб SELECT_cg с ДВУМЯ промежуточными
+безфлаговыми блоками-предками PHI (copyF — layout-приёмник,
+copyT — с BR на merge); phi-копии приземляются в них, между CMP и
+Bcc якорей нет. Без-PHI-вариант невозможен: SSA запрещает два def
+результата.
+
+**Известные границы шага (все — честные «Cannot select»/fatal,
+не крэши):** switch (BR_JT) — E3; and/xor вне BIT-контекста — E3
+(§9: cmp(and,0) с MULTI-use and не селектируется —BIT-паттерн
+одноразовый and_su); быстрые случаи setcc §7.6 (SXT/CLR;CMP;ADC)
+— E4 (фолд-эпоха; решение «иначе ветвлением» реализовано ромбом
+SELECT_cg); BPL/BMI/BVC/BVS как TargetCC не порождаются (ISD
+CondCode их не даёт после каноникализации) — формы нужны для
+TST-условий E4+; brind — E3/E4; сравнения i32/i64 — прежний
+фатальный отказ (E3).
+
 ---
 
 ## 4. ПЛАН ЭТАПА E2 — CodeGen минимальный (выполняется по шагам)
@@ -737,24 +809,25 @@ load/store i16 → MOV_rm/mr/im через ComplexPattern addr (тройка
 cgmem mode,base,disp); спилы MOV_mr/rm (ограничение «≥2 живых»
 снято); тесты {load-store,consts,globals-access}.ll — 1117, 0 провалов.
 
-### E2.5 — Ветвления: BR/Bcc + штатный BranchRelaxation
-- Паттерны: `br` → BR_cg (уже с E2.3); brcond с (setcc …) — i1 НЕ
-  материализуется (§7.6): CMP/BIT + Bcc_cg напрямую (BR_CC-селекция);
-  setcc вне ветвления — минимально (быстрые случаи §7.6:
-  `x<0 → SXT`, `u< по C → CLR;ADC` — сделать, если просто; иначе
-  ветвлением; решение зафиксировать в §20).
-- BranchRelaxation (§12): включение в addPreEmitPass (образец RISCV),
-  isBranchOffsetInRange (Bcc/BR −256..+254 байт от PC+2, иначе false),
-  relaxInstruction: Bcc_cg → «B!cc +6; JMP»-эквивалент машинного
-  уровня, BR_cg → JMP (MC-слой BRCC_FAR уже умеет остальное —
-  переиспользовать схему). РЕШЕНИЕ «машинные ветви = CodeGen-only
-  опкоды (BR_cg/Bcc_cg)» УЖЕ зафиксировано в §20 (запись E2.3).
-  Размеры ветвей и окружения — getInstSizeInBytes (память-формы
-  E2.4 уже учтены, включая 6-байтовый MOV_im).
-- КРИТЕРИЙ: if/while/&&/||; релаксация: функция с длинной цепочкой
-  блоков (большой switch/много if в IR) — дальний Bcc расширен,
-  код собрался, objdump корректен.
-- Тесты: `CodeGen/PDP11/{branches,branch-relax}.ll`.
+### E2.5 — Ветвления: BR/Bcc + штатный BranchRelaxation —
+✅ ВЫПОЛНЕН 2026-12-14 (итог §3.9; решения/отступления — §20:
+EmitCMP-своп константы с getSetCCSwappedOperands; ромб SELECT_cg с
+безфлаговыми phi-предками — Select16-канон MSP430 НЕПРИГОДЕН
+напрямую из-за спиллов fastRA между CMP и Bcc; быстрые случаи
+setcc §7.6 отложены на E4; BranchRelaxation БЕЗ relaxInstruction —
+условные строит сам проход через reverseBranchCondition +
+insertBranch, понадобился учёт байтов в insert/removeBranch).
+Состав по плану: BRCOND Expand + BR_CC/SETCC/SELECT_CC Custom →
+EmitCMP (TargetCC = опкод Bcc_cg); CMP_rr/ir + BIT_rr/ir
+(«cmp(and,0)») + TST_r («cmp(x,0)») паттерны; 14 Bcc-паттернов
+ВНУТРИ def (void-узел + ImmLeaf по значению TargetCC); SELECT_cg
+(usesCustomInserter); JMP_cg (insertIndirectBranch; канонический
+JMP → PDP11MCRel<"JMP",1>; evaluateBranch расширен на JMP —
+objdump аннотирует цели); BranchRelaxation в addPreEmitPass ОБЕИХ
+пайплайнов (legacy BranchRelaxationPassID — RISCV-канон; new-PM
+BranchRelaxationPass() — AMDGPU-канон); isBranchOffsetInRange/
+getBranchDestBlock/insertIndirectBranch. Тесты
+{branches,branch-relax}.ll — 1119, 0 провалов.
 
 ### E2.6 — Вызовы, возвраты, кадр: CallingConv + FrameLowering
 - `PDP11CallingConv.td` (§7.2 БУКВАЛЬНО): CC_PDP11
@@ -892,6 +965,39 @@ cgmem mode,base,disp); спилы MOV_mr/rm (ограничение «≥2 жи�
   определяющего паттерна. Отдельно: размер MOV_im — 4/6 байт (доп.
   слово #imm у ИСТОЧНИКА + память приёмника) — не забыть в
   getInstSizeInBytes (грабля §5 п.58).
+- **ПОДТВЕРЖДЕНО E2.5 (КРИТИЧНО, §5 п.60):** спиллы RegAllocFast
+  (MOV_mr — ставит N/Z!) МОГУТ встать МЕЖДУ CMP и Bcc: phi-копии
+  (PHIElim → конец блока-предка) fastRA сворачивает в спиллы;
+  если phi-предок — блок с CMP (Select16-ромб MSP430: «истина» —
+  прямой потомок thisMBB), спилл попадает между CMP/Bcc → ветвь
+  читает ЧУЖИЕ флаги (MSP430 спасает флаго-нейтральный MOV — у нас
+  MOV ставит флаги!). Обычный if/else безопасен (phi-копии — в
+  t/f-блоки IR-CFG; live-out спиллы fastRA якорит после DEF, до
+  CMP). РЕШЕНИЕ: оба phi-предка SELECT-ромба — СВЕЖИЕ БЕЗФЛАГОВЫЕ
+  блоки. Без-PHI-ромб невозможен: SSA запрещает два def.
+- **ПОДТВЕРЖДЕНО E2.5:** штатный BranchRelaxation НЕ вызывает
+  relaxInstruction (формулировка плана была эскизом): дальние
+  условные строит fixupConditionalBranch через analyzeBranch +
+  reverseBranchCondition + insertBranch (наша форма §12 получается
+  автоматически), дальние безусловные — fixupUnconditionalBranch →
+  insertIndirectBranch (JMP_cg). ЗАТО insertBranch/removeBranch
+  ОБЯЗАНЫ вести учёт байтов (*BytesAdded/*BytesRemoved) — assert'ы
+  E2.2 «code size not handled» сняты.
+- **ПОДТВЕРЖДЕНО E2.5:** своп операндов сравнения при переносе
+  константы в ИСТОЧНИК («cmp #imm») — getSetCCSwappedOperands,
+  НЕ getSetCCInverse (первая ФЛИПАЕТ аргументы условия, вторая
+  НЕГИРУЕТ); нулевые RHS не свопаются — cmp(x,0) забирают
+  TST/BIT-паттерны (своп разрушил бы их поддерево). Константа
+  каноникализируется DAGCombiner'ом (ult(a,5)→ule(a,4) и т.п.) —
+  imm в тестах восьмеричные.
+- **ПОДТВЕРЖДЕНО E2.5 (TD-синтаксис, §5 п.59):** паттерн
+  void-результата (SDTypeProfile<0,…> + SDNPHasChain) в ВНЕШНЕМ
+  Pat<> отвергается «Cannot have void nodes inside of patterns!» —
+  только ВНУТРИ def инструкции (как BR_cg с E2.3); фильтр-предикат
+  константы — `ImmLeaf<i16, [{ return Imm == PDP11::…; }]>` (не
+  «PatLeaf<(i16), …>» — это «type cast», и не imm:$x в pat-параметре
+  класса: тип параметра — SDPatternOperator, TableGen строг к
+  подклассам).
 ---
 
 ## 5. Уроки TableGen/API LLVM 23 (чтобы не наступить повторно)
@@ -1212,7 +1318,40 @@ cgmem mode,base,disp); спилы MOV_mr/rm (ограничение «≥2 жи�
      верификатору допустимо: liveness проверяется только для
      не-резерва (MachineVerifier.cpp:3077 «Reg.isPhysical() &&
      !isReserved(Reg)»), а класс операнда обязан содержать R7 —
-     базовый слот cgmem типируется каноническим GR16 (R0..R7).
+     базовый слот cgmem типируется каноническим GR16 (R0..R7).
+ 59. **Порядок легализации: ПОЛЬЗОВАТЕЛИ раньше операндов + fallthrough
+     Custom→Expand.** SelectionDAGLegalize::Run (LegalizeDAG.cpp:6346)
+     идёт по allnodes С КОНЦА списка (новейшие первыми) — brcond
+     расширяется ExpandBRCOND ДО Custom-лайнинга его SETCC-операнда:
+     условие доходит «сырым» (иначе SETCC→SELECT_CC съел бы его) —
+     эмпирика MSP430 `cmp/jge` и наша форма совпадают. Custom-узел
+     с ПУСТЫМ LowerOperation падает в Expand (стр. 1361-1395) —
+     не «отказ», а способ сослаться на генерик-расщепление. TD для
+     E2.5: (а) паттерн void-узла (SDT<0,…> + SDNPHasChain) — ТОЛЬКО
+     ВНУТРИ def (внешний Pat<> → «Cannot have void nodes inside of
+     patterns!»); (б) предикат константы — `ImmLeaf<i16, [{ … Imm ==
+     PDP11::…; }]>`; «PatLeaf<(i16),…>» — «Type cast only takes one
+     operand!», а (i16 imm) в PatLeaf-профилях — это «тип + матчер»;
+     (в) класс-параметр для узла/листа — SDPatternOperator (строгая
+     типизация шаблонов TD: ImmLeaf НЕ PatLeaf-параметр);
+     (г) i16imm (Operand) во ВХОДНОЙ стороне паттерна — «Unknown
+     leaf kind» (только генерик imm); (д) унаследованный от цели
+     BaseInfo в паттерне-предикате допустим (enum виден в матчете —
+     GET_INSTRINFO_ENUM подключён в PDP11ISelDAGToDAG.cpp с E2.3).
+ 60. **Спиллы RegAllocFast ЯКОРЯТСЯ на инструкции с vreg-операндами;
+     phi-предок с CMP — ЗАПРЕЩЁН (PDP-11: MOV ставит N/Z).**
+     fastRA: (а) live-out vreg — спилл СРАЗУ ПОСЛЕ DEF (в т.ч. до
+     CMP — безопасно); (б) phi-копия (PHIElim, конец блока-предка)
+     сворачивается в спилл ПЕРЕД терминатором предка — если предок
+     содержит CMP+Bcc, спилл встаёт МЕЖДУ ними и ветвь читает флаги
+     от `mov` (у MSP430 их MOV флагов НЕ ставит — их Select16-ромб
+     живёт с прямым потомком thisMBB; наш MOV_mr имеет Defs=[PSW]).
+     РЕШЕНИЕ (EmitInstrWithCustomInserter): оба phi-предка ромба
+     SELECT_cg — СВЕЖИЕ БЕЗФЛАГОВЫЕ блоки (copyF — layout-приёмник
+     fallthrough, copyT — с BR_cg на merge). Проверено на if/else:
+     phi-копии обычных слияний живут в t/f-блоках IR-CFG — там
+     флагов нет, CMP/Bcc остаются адъяцентными при любой нагрузке
+     (тест e25-press: 6 live-volatile — спиллы до cmp).
 ---
 
 ## 6. Управление сессии
@@ -1277,9 +1416,31 @@ cgmem mode,base,disp); спилы MOV_mr/rm (ограничение «≥2 жи�
   e24-globals-access.ll/.s/.o (черновики-источники тестов + байты),
   e24-load-g16.{s,o,mir} (MIR-тройка MOV_rm 3,$r7,@g16),
   pdp11-e24-regression.log (1117, 0 провалов).
+- **Репро E2.5**: `F:\etc\temp\opencode\` — e25-brcond.ll (MSP430
+  `cmp/jge` — эмпирика порядка легализации: пользователи раньше
+  операндов), e25-brcond-pdp.ll/.s (первая условная ветвь PDP-11),
+  e25-smoke.ll/.s/.s2 (setcc-ромб/select/BIT/TST/while — эволюция),
+  e25-andor.ll/.s (&&/||, TST-случай), e25-eqz.ll/.s (`tst R0;
+  bne/beq` — паттерн TST работает), e25-const.ll/.s/.mir (грабля
+  свопа: ult(a,5)→ule(a,4), сначала getSetCCInverse — НЕВЕРНО,
+  правильно getSetCCSwappedOperands), e25-relax.ll/.s/.mir/.o
+  (дальняя условная «ble+jmp» + задняя грань JMP_cg; MIR после
+  branch-relaxation: JMP_cg %bb.2 / JMP_cg %bb.1), e25-jmpmin.s/.o
+  (минимальный jmp: цель печать ВОСЬМЕРИЧНО — «jmp 30₈»=0x18, ловушка
+  диагностики), e25-press.ll/.s (6 live-volatile через ветвь —
+  спиллы ДО cmp: обычный if/else безопасен), e25-phisel.ll/.s
+  (phi-слияние: копии в t/f-блоках, не в CMP-блоке), e25-lifethru.ll
+  (спилл live-out сразу после DEF), e25-mspsel.ll (SPILL у самого
+  MSP430 между cmp/jeq — доказательство, что их спасает только
+  флаго-нейтральный MOV), e25-postfastra.mir (спилл с
+  implicit-def $psw МЕЖДУ CMP_ir и BEQ_cg — улика грабли §5 п.60),
+  e25-branches2.s (сравнение до/после перестройки ромба),
+  e25-relax2.o (round-trip с аннотациями после расширения
+  evaluateBranch), pdp11-e25-regression.log (1119, 0 провалов),
+  pdp11-e25-build{,2}.log (0 предупреждений MSVC).
 - **Git**: этапы E0–E1.7 закоммичены пользователем поэтапно
   (8ecca1f9b8bd, 7ff18d995ca6, ab4937f9a2f1, 558038307c35, c2e910206868);
-  **E2.1+E2.2+E2.3+E2.4 ожидают коммита пользователем (по одному
+  **E2.1+E2.2+E2.3+E2.4+E2.5 ожидают коммита пользователем (по одному
   коммиту на шаг или вместе — на усмотрение):** E2.1 — 13 новых файлов
   (TargetMachine/Subtarget/SelectionDAGInfo/TTI/AsmPrinter/MCInstLower/
   PDP11.h/PDP11InstrCodeGen.td + тест CodeGen/PDP11/globals.ll),
@@ -1304,6 +1465,20 @@ cgmem mode,base,disp); спилы MOV_mr/rm (ограничение «≥2 жи�
   PDP11InstrInfo.cpp (спилы/размеры), PDP11MCInstLower.cpp (GenOp
   памяти/SP-формы), PDP11FrameLowering.cpp (минимальный пролог),
   + тесты CodeGen/PDP11/{load-store,globals-access,consts}.ll;
+  плюс фиксации — PDP11-STATE.md, PDP11.md §20, README таргета;
+  E2.5 — правки в существующих (новых ИСХОДНЫХ файлов нет):
+  PDP11InstrCodeGen.td (узлы CMP/BR_CC/SELECT_CC + and_su,
+  паттерны CMP/BIT/TST, 14 Bcc-паттернов, SELECT_cg, JMP_cg),
+  PDP11InstrInfo.td (канонический JMP → PDP11MCRel<"JMP",1>),
+  PDP11ISelLowering{.h,.cpp} (действия BRCOND/BR_CC/SETCC/SELECT/
+  SELECT_CC, EmitCMP, Lower{BR_CC,SETCC,SELECT_CC},
+  EmitInstrWithCustomInserter-ромб), PDP11InstrInfo{.h,.cpp}
+  (isBranchOffsetInRange/getBranchDestBlock/insertIndirectBranch,
+  JMP_cg в analyzeBranch/размерах, учёт байтов insert/removeBranch),
+  PDP11MCInstLower.cpp (JMP_cg → rel 67), PDP11MCTargetDesc.cpp
+  (evaluateBranch: + JMP), PDP11TargetMachine.cpp (addPreEmitPass),
+  PDP11CodeGenPassBuilder.cpp (addPreEmitPass new-PM),
+  + тесты CodeGen/PDP11/{branches,branch-relax}.ll;
   плюс фиксации — PDP11-STATE.md, PDP11.md §20, README таргета.
   Пользовательская сборка (CLion) с E2.1
   содержит LLVMPDP11CodeGen (перегенерация CMake автоматически), llc там

@@ -22,6 +22,7 @@
 #include "PDP11.h"
 #include "PDP11TargetTransformInfo.h"
 #include "TargetInfo/PDP11TargetInfo.h"
+#include "llvm/CodeGen/Passes.h" // BranchRelaxationPassID (addPreEmitPass)
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
 #include "llvm/MC/TargetRegistry.h"
@@ -91,7 +92,9 @@ public:
   /// функций, критерий E2.1 в PDP11-STATE.md §4).
   bool addInstSelector() override;
 
-  // addPreEmitPass (штатный BranchRelaxation) — этап E2.5.
+  /// Штатный BranchRelaxation (E2.5, §12): после RA, перед эмитом —
+  /// релаксация дальних Bcc/BR (канон RISCV/AVR).
+  void addPreEmitPass() override;
 };
 
 } // end anonymous namespace
@@ -101,6 +104,14 @@ bool PDP11PassConfig::addInstSelector() {
   // PDP11InstrCodeGen.td (MSP430-канон SelectionDAGISel).
   addPass(createPDP11ISelDag(getPDP11TargetMachine(), getOptLevel()));
   return false;
+}
+
+void PDP11PassConfig::addPreEmitPass() {
+  // Штатная релаксация ветвей (E2.5, §12): Bcc/BR ±256 байт от PC+2;
+  // дальние условные проход строит через reverseBranchCondition +
+  // insertBranch, дальний безусловный — insertIndirectBranch (JMP_cg).
+  // Канон RISCV/AVR/LoongArch (BranchRelaxationPassID, Passes.h).
+  addPass(&BranchRelaxationPassID);
 }
 
 TargetPassConfig *

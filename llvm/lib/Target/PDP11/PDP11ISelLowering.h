@@ -8,7 +8,7 @@
 //
 // TargetLowering цели PDP-11 (PDP11.md §7). Каркас создан на E2.3
 // (раньше плана: ExpandIRInstsPass разыменовывает getTargetLowering()
-// ещё ДО селекции на любой функции), наполнен на E2.4:
+// ещё ДО селекции на любой функции), наполнен на E2.4/E2.5:
 //   * регистровый класс i16 — GR16Alloc (§7.4);
 //   * i1/i8 → Promote к i16 (действие по умолчанию), i32/i64 →
 //     Custom-диагностики «до E3» (§7.4: цепочки ADC/пословные CMP);
@@ -16,12 +16,16 @@
 //   * адреса — PDP11ISD::Wrapper (§7.4, паттерны MOV_ir «#sym» +
 //     SelectAddr в режимы 37/6);
 //   * load/store i16 — паттерны MOV_rm/mr/im + спилы MOV_mr/rm.
+//   * ветвления (E2.5, §12/§7.6): BRCOND → Expand (генерик строит
+//     BR_CC из setcc), BR_CC i16 → Custom → EmitCMP (флаги CMP +
+//     TargetCC=опкод Bcc_cg) + PDP11ISD::BR_CC; SETCC вне ветвления
+//     и SELECT_CC → Custom → PDP11ISD::SELECT_CC → псевдо SELECT_cg
+//     (ромб — EmitInstrWithCustomInserter); SELECT i16 → Expand.
 //   * формальные аргументы/возврат — только минимальные пути §7.2
 //     (единственный аргумент i16 в R0; возврат void / одиночного i16
 //     в R0), остальное — честный fatal с указанием этапа-владельца;
 //   * LowerCall — fatal (вызовы — E2.6).
-// Полные CC-таблицы/вызовы — E2.6; ветвления BR_CC — E2.5 (план
-// PDP11-STATE.md §4).
+// Полные CC-таблицы/вызовы — E2.6 (план PDP11-STATE.md §4).
 //
 //===----------------------------------------------------------------------===//
 
@@ -40,10 +44,12 @@ public:
   explicit PDP11TargetLowering(const TargetMachine &TM,
                                const PDP11Subtarget &STI);
 
-  /// Custom-легализация (§7.4, этап E2.4):
+  /// Custom-легализация (§7.4, этапы E2.4/E2.5):
   ///   * GlobalAddress/ExternalSymbol/BlockAddress — продюсеры
   ///     PDP11ISD::Wrapper (материал «#sym» — MOV_ir; сворачивание в
   ///     режимы адресации — SelectAddr);
+  ///   * BR_CC/SETCC/SELECT_CC i16 — сравнения (E2.5): EmitCMP →
+  ///     PDP11ISD::CMP + TargetCC, ветви/селект — целевые узлы;
   ///   * ADD/SUB/SETCC/BR_CC i32/i64 — фатальная диагностика «до E3»:
   ///     генерик-расщепление даёт нецелевые цепочки (SETCC/zext вместо
   ///     ADC/SBC §7.4; select_cc-деревья вместо пословных CMP).
@@ -56,6 +62,20 @@ public:
   SDValue LowerGlobalAddress(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerExternalSymbol(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerBlockAddress(SDValue Op, SelectionDAG &DAG) const;
+
+  /// Ветвления/сравнения (E2.5, §12/§7.6): EmitCMP ставит флаги
+  /// (PDP11ISD::CMP, src−dst) и возвращает TargetCC — опкод Bcc_cg
+  /// (конвенция Cond[0]); BR_CC — ветвь, SELECT_CC — материализация
+  /// setcc (1/0) и select.
+  SDValue LowerBR_CC(SDValue Op, SelectionDAG &DAG) const;
+  SDValue LowerSETCC(SDValue Op, SelectionDAG &DAG) const;
+  SDValue LowerSELECT_CC(SDValue Op, SelectionDAG &DAG) const;
+
+  /// SELECT_cg → ромб CFG (MSP430-канон Select16): B<cc> → блок
+  /// «истина», fallthrough — «ложь», слияние PHI. Вызывается
+  /// FinalizeISel сразу после ISel (до RA — vreg/PHI допустимы).
+  MachineBasicBlock *EmitInstrWithCustomInserter(MachineInstr &MI,
+                                                 MachineBasicBlock *BB) const override;
 
   /// Вход в функцию: минимальный путь §7.2 (одиночный i16 в R0);
   /// остальное — fatal (CC-таблицы §7.2 — этап E2.6).

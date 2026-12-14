@@ -291,17 +291,40 @@ public:
   /// Цель Bcc/BR: PC+2 + 2*смещение (со знаком, биты 7-0).
   /// Работает с дизассемблированными инструкциями (DecodeBrTarget
   /// превращает смещение в MCConstantExpr(адрес цели)).
+  /// Дополнительно (E2.5): JMP с rel/@#-операндом (Fmt2, GenOp
+  /// mode=6|reg=7 / mode=3|reg=7) — дизассемблер уже сворачивает
+  /// цель в MCConstantExpr(абсолютный адрес); цель дальних ветвей
+  /// BranchRelaxation (JMP_cg → «jmp .LBB») аннотируется objdump'ом.
   bool evaluateBranch(const MCInst &Inst, uint64_t Addr, uint64_t Size,
                       uint64_t &Target) const override {
     const MCInstrDesc &Desc = Info->get(Inst.getOpcode());
-    if (static_cast<PDP11::Format>(Desc.TSFlags & 0xf) != PDP11::FmtBr)
+    PDP11::Format F = static_cast<PDP11::Format>(Desc.TSFlags & 0xf);
+    if (F == PDP11::FmtBr) {
+      const MCOperand &Op = Inst.getOperand(0);
+      if (!Op.isExpr())
+        return false;
+      if (const auto *CE = dyn_cast<MCConstantExpr>(Op.getExpr())) {
+        Target = CE->getValue();
+        return true;
+      }
       return false;
-    const MCOperand &Op = Inst.getOperand(0);
-    if (!Op.isExpr())
-      return false;
-    if (const auto *CE = dyn_cast<MCConstantExpr>(Op.getExpr())) {
-      Target = CE->getValue();
-      return true;
+    }
+    if (F == PDP11::Fmt2 && Inst.getOpcode() == PDP11::JMP &&
+        Inst.getNumOperands() == 3 && Inst.getOperand(0).isImm() &&
+        Inst.getOperand(1).isReg()) {
+      // GenOp (mode, reg, ext): цель — только формы через PC:
+      // rel (6,R7) и абсолютная @# (3,R7); ext — константа-цель.
+      unsigned Mode = Inst.getOperand(0).getImm();
+      if (Inst.getOperand(1).getReg() != PDP11::R7 ||
+          (Mode != PDP11::AM_IX && Mode != PDP11::AM_Abs))
+        return false;
+      const MCOperand &Ext = Inst.getOperand(2);
+      if (!Ext.isExpr())
+        return false;
+      if (const auto *CE = dyn_cast<MCConstantExpr>(Ext.getExpr())) {
+        Target = CE->getValue();
+        return true;
+      }
     }
     return false;
   }

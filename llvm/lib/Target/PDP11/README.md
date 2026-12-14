@@ -8,32 +8,50 @@
 - **Целевой triple**: `pdp11-unknown-none-elf`.
 - **Включение в сборку**:
   `-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=PDP11`
-- **Текущее состояние**: этап E2 (CodeGen минимальный) — **E2.4 ЗАВЕРШЁН
-  (2026-12-14) — легализация и память**: ComplexPattern `addr` →
-  операнд-тройка `cgmem` (mode, base, disp; base — регистр/PC/FI);
-  формы `MOV_rm/MOV_mr/MOV_im` + `SUBSP_i/ADDSP_i`; продюсеры
-  `PDP11ISD::Wrapper` (LowerGlobalAddress/ExternalSymbol/
-  BlockAddress); SelectAddr (порт MSP430MatchAddress): FI±const →
-  X(SP), глобал → `@#A` (режим 3, non-PIC §7.4), регистр → (R)/X(R),
-  голая константа → `@#A`; Custom-диагностики i32/i64 ADD/SUB/CMP
-  «до E3» (ReplaceNodeResults/LowerOperation — фатально до
-  генерик-расщепления); `setBooleanContents` §7.6; **спиллы
-  MOV_mr/rm** (дефолтный CSR-механизм PEI) — ограничение E2.3
-  «≥2 живых → fatal» снято; **минимальный пролог/эпилог
-  `SUB/ADD #n,SP`** (раньше E2.6 — иначе X(SP) указывал бы в кадр
-  вызывающего). Локалы: `sub #2,SP; mov R0,0(SP); mov 0(SP),R0;
-  add #3,R0; add #2,SP; rts PC`; глобалы: `mov @#g,R0` /
-  `mov #52,@#g`; CSR-спил в прологе `mov R1,0(SP)`; round-trip
-  сверен по байтам; MachineVerifier — в каждом CodeGen-тесте; тесты
-  `CodeGen/PDP11/{load-store,globals-access,consts}.ll`. Известные
-  границы шага: ветвления (BR_CC/SETCC i8/i16) — E2.5; and/xor,
-  байтовая память (MOVB §7.5), сдвиги — E3; вызовы/полные CC — E2.6.
-  Предыдущие шаги: E2.3 (2026-12-14) — первый машинный код функций:
-  селекция через шаблоны `PDP11InstrCodeGen.td` (MOV/ADD/SUB/BIS/BIC
-  rr+ir, CMP/BIT, однооперандные, PUSH/POP, RET, ADJCALLSTACKDOWN/UP,
-  BR_cg/Bcc_cg), перевод CodeGen→MC по `InstrMapping
-  «CodeGenToMC»` (`PDP11MCRel`), реальный copyPhysReg, ОБА пайплайна
-  llc; `define void @f() { ret void }` → `rts PC`; арифметика i16 →
+- **Текущее состояние**: этап E2 (CodeGen минимальный) — **E2.5 ЗАВЕРШЁН
+  (2026-12-14) — ветвления и сравнения**: `BRCOND → Expand` (генерик
+  строит BR_CC из setcc — легализатор обходит пользователей раньше
+  операндов), `BR_CC/SETCC/SELECT_CC i16 → Custom` → `EmitCMP`
+  (флаги «src−dst», TargetCC = **опкод Bcc_cg** — конвенция Cond[0];
+  своп ненулевой константы в источник «cmp #imm» c
+  getSetCCSwappedOperands, нулевые RHS — без свопа, их забирают
+  TST/BIT); паттерны `CMP_rr/ir`, `BIT_rr/ir` («cmp(and,0)» — тест
+  битов без загрузки, §9.1), `TST_r` («cmp(x,0)»), 14 Bcc-паттернов
+  ВНУТРИ def (ImmLeaf по значению TargetCC); **setcc-значение и
+  select — ромб SELECT_cg** (usesCustomInserter, PHI; оба
+  phi-предка — СВЕЖИЕ безфлаговые блоки: спиллы fastRA между CMP и
+  Bcc иначе стирают N/Z — MOV ставит флаги, в отличие от MSP430);
+  **штатный BranchRelaxation в обоих пайплайнах** (legacy
+  `BranchRelaxationPassID` + new-PM `BranchRelaxationPass()`):
+  дальняя условная → «B!cc близко; JMP далеко» (reverseBranchCondition
+  + insertBranch), дальняя безусловная → `JMP_cg`
+  (insertIndirectBranch, rel 67; канонический JMP получил
+  `PDP11MCRel<"JMP",1>`; `evaluateBranch` расширен на JMP — objdump
+  аннотирует цели); `insertBranch/removeBranch` ведут учёт байтов.
+  Примеры: if — `cmp R0,R1; bge …; br …`; ноль — `tst R0; bne`;
+  биты — `bit #377,R0; beq`; setcc — `cmp #5,R0; bcs …` (ромб);
+  релаксация — `cmp #5,R0; ble .LBB0_1; jmp .LBB0_2`; round-trip
+  сверены (цели objdump восьмеричные); MachineVerifier — в каждом
+  CodeGen-тесте; тесты `CodeGen/PDP11/{branches,branch-relax}.ll`.
+  Известные границы шага: switch (BR_JT), and/xor вне BIT, сдвиги —
+  E3; быстрые случаи setcc §7.6 (SXT/CLR;CMP;ADC) — E4; brind —
+  E3/E4; вызовы/полные CC — E2.6.
+  Предыдущие шаги: E2.4 (2026-12-14) — легализация и память:
+  ComplexPattern `addr` → тройка `cgmem` (mode, base, disp);
+  `MOV_rm/MOV_mr/MOV_im` + `SUBSP_i/ADDSP_i`; продюсеры
+  `PDP11ISD::Wrapper`; SelectAddr (порт MSP430MatchAddress):
+  FI±const → X(SP), глобал → `@#A`, регистр → (R)/X(R); спиллы
+  MOV_mr/rm; минимальный пролог/эпилог `SUB/ADD #n,SP` (раньше
+  E2.6 — иначе X(SP) указывал бы в кадр вызывающего); локалы:
+  `sub #2,SP; mov R0,0(SP); mov 0(SP),R0; add #3,R0; add #2,SP;
+  rts PC`; глобалы: `mov @#g,R0` / `mov #52,@#g`; тесты
+  {load-store,globals-access,consts}.ll; E2.3 (2026-12-14) — первый
+  машинный код функций: селекция через шаблоны
+  `PDP11InstrCodeGen.td` (MOV/ADD/SUB/BIS/BIC rr+ir, CMP/BIT,
+  однооперандные, PUSH/POP, RET, ADJCALLSTACKDOWN/UP, BR_cg/Bcc_cg),
+  перевод CodeGen→MC по `InstrMapping «CodeGenToMC»`
+  (`PDP11MCRel`), реальный copyPhysReg, ОБА пайплайна llc;
+  `define void @f() { ret void }` → `rts PC`; арифметика i16 →
   `add #7, R0`; E2.2 (2026-12-14) — машинный слой
   `PDP11RegisterInfo/InstrInfo` + оболочка `PDP11FrameLowering`,
   CSR-наборы §7.2, пары через RegisterTuples; E2.1 (2026-12-14) —

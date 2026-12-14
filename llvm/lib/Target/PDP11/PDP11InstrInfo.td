@@ -107,8 +107,10 @@ def SWAB : F2<0b0000000011, (outs), (ins PDP11OpDst:$dst), "swab $dst">,
 // SXT 0067DD: расширяет знак N в слово (N=1 -> -1, иначе 0).
 def SXT  : F2<0b0000110111, (outs), (ins PDP11OpDst:$dst), "sxt $dst">;
 
-// JMP 0001DD: безусловный переход; флагов не ставит.
-def JMP  : F2<0b0000000001, (outs), (ins PDP11OpDst:$dst), "jmp $dst">;
+// JMP 0001DD: безусловный переход; флагов не ставит. Каноническая
+// строка отношения CodeGenToMC для JMP_cg (E2.5, BranchRelaxation).
+def JMP  : F2<0b0000000001, (outs), (ins PDP11OpDst:$dst), "jmp $dst">,
+          PDP11MCRel<"JMP", 1>;
 
 // MFPS/MTPS (feature mxps, §1.3): пересылка байта PSW.
 let Predicates = [HasMXPS] in {
