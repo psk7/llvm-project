@@ -144,8 +144,19 @@ public:
     Inst.addOperand(MCOperand::createReg(GenOp.Reg));
     // Доп. слово: константное выражение -> imm (для октальной печати),
     // иначе — выражение (фиксация вычислит значение).
+    // ИСКЛЮЧЕНИЕ — относительные режимы 67/77 (режимы 6/7 с базой PC):
+    // значение доп. слова = A-(PC после слова) и зависит от адреса
+    // инструкции, поэтому даже чистая константа обязана идти
+    // ВЫРАЖЕНИЕМ-фиксацией fixup_pdp11_pc16; сворачивание в imm писало
+    // бы в код сырую константу (баг, найден при наборе E1.7:
+    // «mov 170000,r5» собирался с ext=170000 вместо 167774).
     if (GenOp.Ext == nullptr) {
       Inst.addOperand(MCOperand::createImm(0));
+    } else if (GenOp.Reg == PDP11::R7 &&
+               (GenOp.Mode == PDP11::encodeMode(PDP11::AM_Rel) ||
+                GenOp.Mode == PDP11::encodeMode(PDP11::AM_RelD)) &&
+               isa<MCConstantExpr>(GenOp.Ext)) {
+      Inst.addOperand(MCOperand::createExpr(GenOp.Ext));
     } else if (const auto *CE = dyn_cast<MCConstantExpr>(GenOp.Ext)) {
       Inst.addOperand(MCOperand::createImm(CE->getValue()));
     } else {
@@ -706,8 +717,12 @@ bool PDP11AsmParser::parseGenOp(OperandVector &Operands) {
       return false;
     }
 
-    // «@-(Rn)» — косвенный автодекремент (режим 5).
-    if (Tok.is(AsmToken::Minus)) {
+    // «@-(Rn)» — косвенный автодекремент (режим 5). Минус, за которым
+    // НЕ «(», — не автодекремент, а унарный минус выражения
+    // («@-2(R0)», «@-100.»): разбор уйдёт в общий путь «@X(Rn)»/«@A»
+    // ниже, parseExpression знает унарные знаки.
+    if (Tok.is(AsmToken::Minus) &&
+        getLexer().peekTok().is(AsmToken::LParen)) {
       getLexer().Lex(); // '-'
       if (getLexer().isNot(AsmToken::LParen))
         return TokError("после «@-» ожидается «(Rn)»");
@@ -789,7 +804,11 @@ bool PDP11AsmParser::parseGenOp(OperandVector &Operands) {
   }
 
   // --- «-(Rn)» : автодекремент (режим 4) ----------------------------------
-  if (Tok.is(AsmToken::Minus)) {
+  // Минус, за которым НЕ «(», — унарный минус выражения («-2(SP)» —
+  // классический доступ к аргументам вызывающего, «jmp -8.»): путь
+  // ниже (X(Rn)/относительный) разбирает его через parseExpression.
+  if (Tok.is(AsmToken::Minus) &&
+      getLexer().peekTok().is(AsmToken::LParen)) {
     getLexer().Lex(); // '-'
     if (getLexer().isNot(AsmToken::LParen))
       return TokError("после «-» ожидается «(Rn)»");

@@ -72,6 +72,16 @@ public:
                               ArrayRef<uint8_t> Bytes, uint64_t Address,
                               raw_ostream &CStream) const override;
 
+  /// PDP-11 — строго слово-выровненный ISA: при неудачном декодировании
+  /// потребителю разумно пропускать ЦЕЛОЕ слово (по образцу
+  /// ARMDisassembler::suggestBytesToSkip для Arm-состояния); иначе
+  /// побайтовый сдвиг разваливает весь последующий поток. Хвост в 1
+  /// байт (нечётная длина секции) — пропускаем байт.
+  uint64_t suggestBytesToSkip(ArrayRef<uint8_t> Bytes,
+                             uint64_t Address) const override {
+    return Bytes.size() < 2 ? 1 : 2;
+  }
+
   //--- Кэш буфера (используется методами декодирования GenOp) ---
   // mutable: декодирование выполняется из константных методов.
   mutable ArrayRef<uint8_t> CurBytes;
@@ -208,9 +218,14 @@ DecodeStatus PDP11Disassembler::getInstruction(MCInst &Instr, uint64_t &Size,
                                                 ArrayRef<uint8_t> Bytes,
                                                 uint64_t Address,
                                                 raw_ostream &CStream) const {
-  // Нужно минимум слово; собираем LE.
-  if (Bytes.size() < 2)
+  // Нужно минимум слово; собираем LE. На неудаче Size ОБЯЗАН быть 0
+  // (канон MSP430): потребитель (llvm-objdump) не инициализирует Size
+  // и при протухшем значении срезает байты за концом буфера (assert)
+  // либо рассинхронизируется на нераспознанных словах в середине.
+  if (Bytes.size() < 2) {
+    Size = 0;
     return MCDisassembler::Fail;
+  }
 
   uint16_t Insn = support::endian::read16le(Bytes.data());
 
@@ -219,8 +234,15 @@ DecodeStatus PDP11Disassembler::getInstruction(MCInst &Instr, uint64_t &Size,
   // Декодирование первого слова по фиксированным битам опкода.
   DecodeStatus Result =
       decodeInstruction(DecoderTable16, Instr, Insn, Address, this, STI);
-  if (Result == MCDisassembler::Fail)
+  if (Result == MCDisassembler::Fail) {
+    // Неизвестное/зарезервированное слово: пропускаем ЦЕЛОЕ слово.
+    // Ненулевой Size на неудаче — контракт обоих потребителей
+    // (llvm-objdump: «if (Size == 0) Size = suggestBytesToSkip(...)»,
+    // llvm-mc: «if (Size == 0) Size = 1»), иначе побайтовый сдвиг
+    // разваливает выравнивание всего последующего потока.
+    Size = 2;
     return Result;
+  }
 
   // Истинный размер: 2 * (число потреблённых слов) — счётчик доп. слов
   // вели кастомные методы декодирования (§6.2).

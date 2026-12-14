@@ -1,0 +1,42 @@
+# Инструкции расширений (EIS/FIS/VM1/MXPS): только 2-байтовые формы
+# (регистр-регистр/без доп. слов). Каждое слово — в квадратных скобках
+# («atomic block» llvm-mc): в прогоне БЕЗ feature (BARE) неудача
+# декодирования делает код возврата ненулевым, «not» в RUN честно
+# инвертирует; bare-байты с warning'ами дают rc=0, и «not» ломал бы
+# конвейер. FEAT-прогон декодирует всё успешно.
+# Расширенные формы с доп. словом покрываются базовыми командами
+# в pdp11.txt (механика доп. слов там же).
+
+# RUN: llvm-mc -disassemble -triple=pdp11-unknown-none-elf -mattr=+eis,+fis,+mxps,+vm1 %s | FileCheck --check-prefix=FEAT %s
+# RUN: not llvm-mc -disassemble -triple=pdp11-unknown-none-elf %s 2>&1 | FileCheck --check-prefix=BARE %s
+
+# FEAT-NOT: warning:
+[0x01 0x70]	# FEAT: mul R0, R1
+[0x01 0x72]	# FEAT: div R0, R1
+[0xc4 0x74]	# FEAT: ash R3, R4
+[0x84 0x76]	# FEAT: ashc R2, R4
+[0x00 0x7a]	# FEAT: fadd R0
+[0x09 0x7a]	# FEAT: fsub R1
+[0x12 0x7a]	# FEAT: fmul R2
+[0x1b 0x7a]	# FEAT: fdiv R3
+[0x06 0x7a]	# FEAT: fadd SP
+[0x0a 0x00]	# FEAT: start
+[0x0e 0x00]	# FEAT: step
+[0xc0 0x8d]	# FEAT: mfps R0
+[0x00 0x8d]	# FEAT: mtps R0
+# FEAT-NOT: warning:
+
+# Без feature каждое слово нераспознаваемо — 13 предупреждений.
+# BARE: warning: invalid instruction encoding
+# BARE: warning: invalid instruction encoding
+# BARE: warning: invalid instruction encoding
+# BARE: warning: invalid instruction encoding
+# BARE: warning: invalid instruction encoding
+# BARE: warning: invalid instruction encoding
+# BARE: warning: invalid instruction encoding
+# BARE: warning: invalid instruction encoding
+# BARE: warning: invalid instruction encoding
+# BARE: warning: invalid instruction encoding
+# BARE: warning: invalid instruction encoding
+# BARE: warning: invalid instruction encoding
+# BARE: warning: invalid instruction encoding

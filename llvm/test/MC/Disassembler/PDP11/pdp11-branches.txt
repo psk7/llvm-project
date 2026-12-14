@@ -1,0 +1,23 @@
+# Ветви: положительные/отрицательные смещения, wraparound адресного
+# пространства 16 бит (PDP11.md §0 п.3, §6.4), релаксированная форма
+# BRCC_FAR «B!cc .+6; JMP» (дальняя цель с константой) и SOB.
+# Цели в ассемблере-источнике заданы константами (в т.ч. отрицательными):
+# PCRel-фиксации с чистой константой резолвятся на месте (E1.7, см.
+# rel-const.s в MC/PDP11). Байты сняты с objdump фактической сборки.
+
+# RUN: llvm-mc -disassemble -triple=pdp11-unknown-none-elf %s | FileCheck %s
+
+0x77 0x00 0xf4 0xff	# CHECK: jmp 177770
+0xbd 0x01	# CHECK: br 177600
+0x06 0x02	# CHECK: bne 24
+0xfd 0x01	# CHECK: br 4
+0x45 0x7f	# CHECK: sob R5, 2
+0x01 0x03	# CHECK: beq 20
+0x04 0x07	# CHECK: ble 30
+0x02 0x07	# CHECK: ble 26
+0x77 0x00 0xea 0xfb	# CHECK: jmp 176000
+0x01 0x87	# CHECK: bcs 32
+
+# Пояснение к 8-9 строкам: это релаксированный «bgt -1024.» —
+# BRCC_FAR: инвертированное условие (ble) пропускает 4-байтовый JMP
+# (цель 0x16 = «ble 26»), JMP уходит на -1024 → 176000₈ (wraparound).

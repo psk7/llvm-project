@@ -38,6 +38,7 @@
 #include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/MCSymbol.h"
 #include "llvm/MC/MCTargetOptions.h"
+#include "llvm/MC/MCValue.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -75,6 +76,13 @@ public:
   void applyFixup(const MCFragment &F, const MCFixup &Fixup,
                   const MCValue &Target, uint8_t *Data, uint64_t Value,
                   bool IsResolved) override;
+
+  /// Резолв PC-относительных фиксаций с чистой константой на месте
+  /// (аналог хука ARM): штатный вычислитель PCRel резолвит только
+  /// фиксации с Add-символом, константа уходила в релокацию на
+  /// секцию с некорректным аддендом.
+  std::optional<bool> evaluateFixup(const MCFragment &F, MCFixup &Fixup,
+                                    MCValue &Target, uint64_t &Value) override;
 
   /// Релаксация нужна только переходам (FmtBr): дальние цели
   /// разворачиваются в B!cc+JMP / JMP.
@@ -120,6 +128,39 @@ MCFixupKindInfo PDP11AsmBackend::getFixupKindInfo(MCFixupKind Kind) const {
   if (Kind < FirstTargetFixupKind)
     return MCAsmBackend::getFixupKindInfo(Kind);
   return Infos[Kind - FirstTargetFixupKind];
+}
+
+//===----------------------------------------------------------------------===//
+// Резолв константных PCRel-фиксаций на месте
+//===----------------------------------------------------------------------===//
+
+std::optional<bool> PDP11AsmBackend::evaluateFixup(const MCFragment &F,
+                                                  MCFixup &Fixup,
+                                                  MCValue &Target,
+                                                  uint64_t &Value) {
+  // PC-относительные фиксации с ЧИСТОЙ константой в значении
+  // («br 1000» / «sob r1,0» / «mov 170000,r5»): штатный вычислитель
+  // MCAssembler::evaluateFixup резолвит PCRel только при наличии
+  // Add-символа (для константы IsResolved остаётся false), и фиксация
+  // уходила в релокацию на секцию с бессмысленным аддендом. Считаем
+  // смещение сами и резолвим на месте — по образцу хука ARM
+  // (ARMAsmBackend::evaluateFixup).
+  //
+  // Value — в семантике штатного пути для PCRel: C - (адрес фиксации
+  // внутри секции); поправка «PC после слова» (-2, деление на 2 у
+  // ветвей) остаётся в adjustFixupValue, как для символьных фиксаций.
+  if (!Target.isAbsolute())
+    return {};
+  switch ((unsigned)Fixup.getKind()) {
+  case PDP11::fixup_pdp11_pc16:
+  case PDP11::fixup_pdp11_br8:
+  case PDP11::fixup_pdp11_sob6:
+    Value =
+        Target.getConstant() - (Asm->getFragmentOffset(F) + Fixup.getOffset());
+    return true;
+  default:
+    return {};
+  }
 }
 
 //===----------------------------------------------------------------------===//
