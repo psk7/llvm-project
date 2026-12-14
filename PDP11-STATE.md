@@ -4,13 +4,13 @@
 > или в новом чате. ТЗ и проектные решения — в `PDP11.md` (единый источник истины,
 > журнал решений §20). Исходная постановка — `PDPTASK.md`.
 >
-> Контрольная точка обновлена: **2026-12-14 — ЭТАП E1 ФИНАЛИЗИРОВАН
-> И ЗАКОММИЧЕН** (c2e910206868; MC-слой полностью готов, 32 lit-теста
-> зелёные, регрессия чистая; история подшагов E1.4–E1.7 — журнал
-> PDP11.md §20, здесь — только итог и уроки).
-> **Дальше — ЭТАП E2 (CodeGen минимальный): детальный план шагов
-> E2.1–E2.7 — §4 этого файла. Выполнение — по одному шагу за сессию,
-> с фиксацией и остановкой, как в E1.**
+> Контрольная точка обновлена: **2026-12-14 — ШАГ E2.1 ЗАВЕРШЁН
+> (каркас CodeGen: LLVMPDP11CodeGen, llc собирается и работает на модулях
+> без функций; E0-времянки удалены; 16 llc-падений E1 сняты; регрессия
+> 1112 тестов без провалов; тест CodeGen/PDP11/globals.ll зелёный)**
+> — итог §3.5, решения/отступления — журнал PDP11.md §20 (запись E2.1).
+> **Дальше — ШАГ E2.2 (машинный слой: RegisterInfo/InstrInfo, §4 этого
+> файла). Выполнение — по одному шагу за сессию, с фиксацией и остановкой.**
 
 ---
 
@@ -24,12 +24,16 @@
 - цели: `AVR;Sparc;XCore;X86;Mips;SystemZ` + экспериментальная `PDP11`
 - проекты: `llvm;clang;lld`
 - python: `E:\etc\miniconda3\envs\llvm-pdp11\python.exe`
+- с E2.1 в дереве есть `LLVMPDP11CodeGen` (CMake сам перегенерирует при
+  следующей сборке; зонтичная LLVMPDP11 удалена — целевые списки
+  пользовательской сборки не затронуты, llc там появился, но НЕ проверялся
+  — проверка пользовательской сборки по плану E2.7)
 
 Сборка целей (обязательно с PATH, иначе DLL-ошибки `0xC0000135`):
 ```powershell
 $env:PATH = "E:\etc\msys2\clang64\bin;D:\dev\llvm\llvm-aipdp11-debug\bin;$env:PATH"
 & "C:\Users\psk\AppData\Local\Programs\CLion\plugins\cmake\bin\cmake\win\x64\bin\cmake.exe" `
-  --build D:\dev\llvm\llvm-aipdp11-debug --target LLVMPDP11Desc LLVMPDP11AsmParser LLVMPDP11Disassembler llvm-mc llvm-objdump -j 26
+  --build D:\dev\llvm\llvm-aipdp11-debug --target LLVMPDP11CodeGen LLVMPDP11Desc LLVMPDP11AsmParser LLVMPDP11Disassembler llvm-mc llvm-objdump llc -j 26
 ```
 **Запуск инструментов — ТОЛЬКО полными путями** из `D:\dev\llvm\llvm-aipdp11-debug\bin`
 (в PATH msys2 есть СВОИ llvm-mc/llvm-readobj — задавят наши!).
@@ -37,7 +41,9 @@ $env:PATH = "E:\etc\msys2\clang64\bin;D:\dev\llvm\llvm-aipdp11-debug\bin;$env:PA
 **Контрольная сборка для lit/юнит-тестов:** `F:\etc\temp\opencode\pdp11-cmake-check`
 - MSVC+Ninja, тесты ВКЛ, python = miniconda env `llvm-pdp11` (CLion-lldb-питон НЕ годится для lit)
 - скрипты: `F:\etc\temp\opencode\fbuild.cmd [цели...]` (vcvars64 + cmake), `cfg-check.cmd`
-- прогон тестов: `F:\etc\temp\opencode\pdp11-cmake-check\bin\llvm-lit.cmd -sv <пути к .test>`
+- прогон тестов: `F:\etc\temp\opencode\pdp11-cmake-check\bin\llvm-lit.cmd -sv <пути к .test/.ll>`
+- с E2.1 в bin также: `llc`, `opt`, `llvm-dis` (добавлены для CodeGen-тестов
+  и полного зелёного прогона MC/X86)
 
 **ГРАБЛИ:**
 1. После правки `PDP11BaseInfo.h` ninja НЕ пересобирает зависимые TU (кривые depfiles
@@ -47,6 +53,8 @@ $env:PATH = "E:\etc\msys2\clang64\bin;D:\dev\llvm\llvm-aipdp11-debug\bin;$env:PA
    использовать только edit-tool или двойные кавычки.
 3. Русские комментарии в исходниках при просмотре через некоторые утилиты отображаются
    кракозябрами (кодировка UTF-8 без BOM) — это норма, файлы валидны.
+4. В PowerShell аргументы llc с `+` (напр. `-mattr=+eis`) брать в кавычки,
+   иначе парсер командной строки PS рвёт строку.
 
 ---
 
@@ -55,13 +63,17 @@ $env:PATH = "E:\etc\msys2\clang64\bin;D:\dev\llvm\llvm-aipdp11-debug\bin;$env:PA
 - `llc -version` → `pdp11 - PDP-11 [experimental]`; юнит-тесты Triple 29/29;
   10 lit-тестов инструментов (readobj×2, objdump, nm, size, objcopy+strip, ar,
   dwarfdump, symbolizer, obj2yaml) — все PASS в контрольной сборке.
-- Временные механизмы E0: зонтичная библиотека `LLVMPDP11` (якорь `PDP11.cpp`) и
-  `include_directories(BEFORE…)` в корне цели — удалить на E2 (описано в README.md
-  таргета и журнале §20).
-- **ВАЖНО (переходное состояние E1):** заглушка `LLVMInitializePDP11Target` (TargetMachine)
-  УДАЛЕНА из `TargetInfo/PDP11TargetInfo.cpp` при переходе на E1; реальная появится только
-  в E2 (`PDP11TargetMachine.cpp`). **Пересборка `llc` СЕЙЧАС УПАДЁТ на отсутствующем
-  символе** — это ожидаемо; `llvm-mc`/`llvm-objdump` собираются и работают.
+- Временные механизмы E0 (зонтичная библиотека `LLVMPDP11`, якорь
+  `PDP11.cpp`, `include_directories(BEFORE…)`) — **УДАЛЕНЫ на E2.1**
+  (см. §3.5); вместо зонта — полноценная `LLVMPDP11CodeGen`.
+- **Переходное состояние (до E2.4):** llc собирается и работает на модулях
+  БЕЗ функций (критерий E2.1). llc на модуле С функциями — access
+  violation в ExpandIRInstsPass: LLVM 23 разыменовывает
+  `STI->getTargetLowering()` ещё ДО ISel (ExpandIRInsts.cpp:1454), а
+  минимальный субтаргет E2.1 возвращает nullptr (машинный слой — E2.2,
+  TargetLowering — E2.4; пустой TargetLowering раньше срока НЕ ставили:
+  функции без селекции дали бы молча пустые тела). Первый
+  функциональный критерий — E2.3 (ret), полный — E2.4.
 
 ---
 
@@ -192,7 +204,7 @@ AsmParser (CodeGenTypes, MC, MCParser, …), Disassembler (**обязателе�
   Требование «не распознаются ни ассемблером, ни дизассемблером»
   выполнено; печать «.word» из ТЗ — описательное намерение.
 
-### 3.4 Тестовое покрытие этапа (32 файла, все PASS)
+### 3.4 Тестовое покрытие этапа (33 файла, все PASS)
 
 `llvm/test/MC/PDP11/` (28): octal, radix, octal-invalid, octal-disabled;
 local-labels{,-invalid,-octal-off,-relax}; model-dependent-warn,
@@ -205,10 +217,79 @@ elf-relocs.
 формы), pdp11-branches (смещения/wraparound/релаксированный BRCC_FAR),
 pdp11-features (FEAT/BARE-прогоны), pdp11-unknown (зарезервированные коды;
 слова в «[]» — atomic block, урок §5 п.44).
-Регрессия на финализацию: 1083 теста (MC/X86, MC/AsmParser, MC/MSP430,
-Disassembler/MSP430, llvm-ml, readobj-ELF), 16 падений = известный
-llc-список (6 MC/AsmParser + 10 MC/X86, «llc not found» — уйдут в E2.1
-после пересборки llc).
+`llvm/test/CodeGen/PDP11/` (1, E2.1): globals.ll — llc на модуле без
+функций → elf32-pdp11 (заголовок, e_flags 0/0xF по -mattr, .data `2a 00`,
+символ g) + asm-форма.
+Регрессия E1 упразднена списком llc-падений: см. §3.5.
+
+### 3.5 ИТОГ ШАГА E2.1 — КАРКАС CODEGEN (2026-12-14)
+
+**Создано (всё в `llvm/lib/Target/PDP11/`):**
+- `PDP11TargetMachine.{h,cpp}`: наследник CodeGenTargetMachineImpl;
+  DataLayout — фиксированная строка ТЗ §7.1
+  (`e-m:e-p:16:16-i1:8-i8:8-i16:16-i32:16-i64:16-f32:16-f64:16-a:8-n16-S16`);
+  Reloc::Static (PIC — E7), CodeModel::Small;
+  TLOF = базовый TargetLoweringObjectFileELF; один субтаргет на TM;
+  `LLVMInitializePDP11Target` — RegisterTargetMachine +
+  initializePDP11AsmPrinterPass (канон MSP430: в TargetMachine.cpp,
+  НЕ в TargetInfo — отступление от буквы плана в §4, зафиксировано §20);
+  `PDP11PassConfig` (legacy-пайплайн llc): addInstSelector — заглушка
+  false (селектор — E2.3), addPreEmitPass (BranchRelaxation) — E2.5;
+  новый пайплайн (`-enable-new-pm`) — отложен до E2.3 (нужен класс
+  ISel-прохода; сейчас внятная ошибка «buildCodeGenPipeline is not
+  overridden»).
+- `PDP11Subtarget.{h,cpp}`: флаги/features из TableGen
+  (GET_SUBTARGETINFO_MACRO), CPU по умолчанию `generic`,
+  ParseSubtargetFeatures; `getRegisterInfo()` → nullptr (машинный слой —
+  E2.2; для модулей без функций достаточно); SelectionDAGInfo в
+  unique_ptr, как у MSP430.
+- `PDP11SelectionDAGInfo.{h,cpp}`: SelectionDAGGenTargetInfo на
+  сгенерированной таблице (в таблице 1 узел — см. PDP11InstrCodeGen.td).
+- `PDP11TargetTransformInfo.{h,cpp}`: PDP11TTIImpl — наследование
+  готового BasicTTIImpl (целевые хуки — после E2.4, когда появятся
+  Subtarget/TargetLowering-данные для CRTP-базы).
+- `PDP11AsmPrinter.cpp` (+ AsmPrinter-регистрация
+  LLVMInitializePDP11AsmPrinter), `PDP11MCInstLower.{h,cpp}`:
+  минимальный перевод операндов по образцу MSP430 (перевод
+  CodeGenToMC — E2.3); печать — готовый InstPrinter E1.
+- `PDP11.h` (initializePDP11AsmPrinterPass), `PDP11InstrCodeGen.td`
+  (подключён в PDP11.td; сейчас — первый ISD-узел `PDP11ISD::Wrapper`
+  §7.4: пустую таблицу SDNodeDescs MSVC не компилирует, см. §5 п.47).
+- CMake: `add_llvm_target(PDP11CodeGen …)` (LINK_COMPONENTS — по образцу
+  MSP430); E0-времянки удалены (`PDP11.cpp`, зонтичная LLVMPDP11,
+  include_directories — их работу делает add_llvm_target); tablegen
+  +DAGISel/CallingConv/SDNodeInfo (AsmMatcher — по-прежнему НЕТ);
+  `PDP11MCTargetDesc.h` += GET_INSTRINFO_MC_HELPER_DECLS (декларация
+  PDP11_MC::verifyInstructionPredicates для AsmPrinter).
+- E1-фикс попутно: `PDP11MCAsmInfo` — ExceptionsType None→**DwarfCFI**
+  (assert initAsmInfo требует согласия с Triple::pdp11; формат .cfi_
+  для E2.6, НЕ заявка на C++-исключения; DwarfEHPrepare без invoke —
+  no-op; канон MSP430; см. §5 п.46).
+
+**Проверено (контрольная сборка, полные пути):**
+- `LLVMPDP11CodeGen` + `llc` собираются; `llc -version` → `pdp11 - PDP-11
+  [experimental]`.
+- `@g = global i16 42` (модуль без функций): `-filetype=obj` →
+  readobj -h: elf32-pdp11, EM_PDP11 (0x41), e_flags 0 (generic);
+  `-mattr=+eis,+fis,+mxps` → 0xF (EIS|FIS|MUL|MXPS именованными);
+  objdump -s: `.data` = `2a 00`; symbols: g, Global, Object, Section
+  .data, Size 2; `-o -` (asm): `.globl g / g: / .short 42`.
+- Тест `CodeGen/PDP11/globals.ll` PASS (hdr/syms/dump/flags/asm).
+- Регрессия 1112 тестов (CodeGen/PDP11 1 + MC/PDP11 28 +
+  Disassembler/PDP11 4 + MC/AsmParser + MC/X86 + MC/MSP430 +
+  Disassembler/MSP430 + llvm-ml + readobj/ELF): **0 провалов**
+  (55 Unsupported и 1 XFAIL — таргет-независимые, прежние);
+  **16 известных llc-падений E1 сняты** (для полного зелёного в bin
+  добавлены opt/llvm-dis — единственный прочий провал был «opt not
+  found», X86-тест без PDP11).
+- Юнит-тесты Triple не гонялись повторно (TargetParser не менялся).
+
+**Осознанно отложено (владельцы по плану §4):** машинный слой — E2.2;
+ISel-проход и CodeGen-инструкции/InstrMapping — E2.3; TargetLowering и
+снятие крэша llc-на-функциях — E2.4; BranchRelaxation — E2.5;
+вызов/кадр/CC — E2.6; формат чисел asm-вывода (round-trip «.short 42»
+наш лексер читает восьмерично → 0x22≠0x2a; известная грабля плана) —
+E2.6; новый CodeGen-пайплайн — E2.3.
 
 ---
 
@@ -250,7 +331,7 @@ llc-список (6 MC/AsmParser + 10 MC/X86, «llc not found» — уйдут �
   в TD (PDP11CallingConv.td, §7.2); «никакой магии чисел» — режимы
   через enum (PDP11BaseInfo.h).
 
-### E2.1 — Каркас: llc собирается, DataLayout, объект без функций
+### E2.1 — Каркас: llc собирается, DataLayout, объект без функций — ✅ ВЫПОЛНЕН 2026-12-14 (итог §3.5, решения §20)
 - Убрать E0-времянки (описано в README таргета): зонтичная библиотека
   `LLVMPDP11` (якорь `PDP11.cpp`) и `include_directories(BEFORE…)` в
   корне CMakeLists — разнести по стандартным библиотекам; новая
@@ -395,7 +476,10 @@ llc-список (6 MC/AsmParser + 10 MC/X86, «llc not found» — уйдут �
 
 - llc требует полноценный RETURN-паттерн даже для пустой функции —
   поэтому первый функциональный критерий только в E2.3 (E2.1/E2.2
-  проверяются модулем без функций).
+  проверяются модулем без функций). **ПОДТВЕРЖДЕНО E2.1 в более жёсткой
+  форме:** llc на модуле с функциями падает access violation'ом ещё ДО
+  ISel — LLVM 23 разыменовывает `STI->getTargetLowering()` в
+  ExpandIRInstsPass (§5 п.50); исчезнет с PDP11ISelLowering (E2.4).
 - CodeGen обязан слать imm только в −32768..65535 (assert эмиттера
   E1.6 + диагностика парсера): у X(SP) большие смещения кадра дадут
   переполнение — eliminateFrameIndex обязан диагностировать
@@ -406,8 +490,11 @@ llc-список (6 MC/AsmParser + 10 MC/X86, «llc not found» — уйдут �
 - SelectionDAG: расщепление i32 генериком без переноса — не дать
   пройти молча (Custom-заглушки E2.4).
 - llc `-filetype=asm` обязан собираться нашим же ассемблером (диалект
-  MACRO-11: метки/директивы/числа) — прогон E2.6 обязателен;
-  несоответствия — либо в AsmPrinter, либо это баг MC-слоя.
+  MACRO-11: метки/директивы/числа) — **первое несоответствие поймано на
+  E2.1: `.short 42` наш лексер читает восьмерично (0x22≠0x2a)**;
+  решение формата чисел вывода (восьмеричные данные с диалекта MACRO-11
+  или «N.») — E2.6, прогон обязателен; несоответствия — либо в
+  AsmPrinter, либо это баг MC-слоя.
 - CSR-наборы зависят от типа результата: PEI/RegAlloc взаимодействие
   проверить тестами void/i16/i32/i64-результатов уже в E2.6 (i32/i64 —
   RETURN-путь без селекции тела — только return).
@@ -589,6 +676,40 @@ llc-список (6 MC/AsmParser + 10 MC/X86, «llc not found» — уйдут �
     восьмеричное («.rept 127» = 87₁₀) — счётчики в тестах писать
     «127.»; унарный минус в операндах различать peekTok'ом («-(» =
     автодекремент, иначе выражение).
+46. **LLVM 23: `CodeGenTargetMachineImpl::initAsmInfo` ассертит
+    согласие `MCAsmInfo::ExceptionsType` ↔ `Triple::
+    getDefaultExceptionHandling()`**. Для pdp11 Triple (регистрация E0)
+    возвращает **DwarfCFI** — заголовок таргета ОБЯЗАН ставить
+    `ExceptionsType = ExceptionHandling::DwarfCFI` (E1-шный None —
+    assert-падение llc на любом запуске). Это заявка ФОРМАТА .cfi_-
+    директив (DWARF/CFI, §7.3), а НЕ поддержка C++-исключений:
+    личностей EH нет, DwarfEHPrepare на функциях без invoke — no-op
+    (канон MSP430: ExceptionsType = DwarfCFI).
+47. **`-gen-sd-node-info` при НУЛЕ SDNode-определений генерирует
+    ПУСТОЙ массив `SDNodeDescs[]` — MSVC отклоняет его (C2466: массив
+    нулевого размера)**; цель обязана иметь ≥1 целевого ISD-узла уже к
+    первому включению GET_SDNODE_DESC. Поэтому PDP11InstrCodeGen.td на
+    E2.1 содержит первый узел PDP11ISD::Wrapper (§7.4, нужен с E2.3).
+48. **MSVC требует ПРЕДВАРИТЕЛЬНОГО объявления для qualified-определения**,
+    которое разворачивает `INITIALIZE_PASS` (`void llvm::
+    initializePDP11AsmPrinterPass(...)`): без include `PDP11.h`
+    (место объявления) — C2039 «не является членом llvm». MSP430 получает
+    его через `#include "MSP430.h"` в AsmPrinter.cpp — наш код повторяет
+    этот паттерн.
+49. **Секции .inc НЕ идемпотентны при повторном `#define`**: перенос
+    `GET_INSTRINFO_ENUM`/`GET_SUBTARGETINFO_ENUM` в общий заголовок
+    (PDP11MCTargetDesc.h) даёт ДУБЛИ enum в каждом TU, который подключал
+    их напрямую (C2365: переопределение перечислителя). В общий заголовок
+    переносить только НОВЫЕ секции (например, GET_INSTRINFO_MC_HELPER_
+    DECLS), прямые включения E1-файлов не трогать.
+50. **LLVM 23: `ExpandIRInstsPass::run` (добавляется пайплайном ДО ISel
+    безусловно) разыменовывает `STI->getTargetLowering()`** —
+    ExpandIRInsts.cpp:1454. Субтаргет без TargetLowering (E2.1/E2.2)
+    даёт access violation на ЛЮБОЙ функции модуля. Вывод: минимальный
+    каркас обязан явно документировать «функции не поддерживаются до
+    TargetLowering», а не создавать пустой TargetLowering ради
+    избежания крэша (пустой TL дал бы молча пустые тела функций — хуже
+    честного падения). Полноценный PDP11ISelLowering — E2.4.
 
 ---
 
@@ -608,10 +729,26 @@ llc-список (6 MC/AsmParser + 10 MC/X86, «llc not found» — уйдут �
   не баг). Канонические проверки E1.4–E1.7 — в lit-тестах.
 - Контрольная сборка переконфигурирована (cfg-check.cmd): цели
   X86;MSP430 + PDP11 (для обязательной регрессии ТЗ). В bin добавлены
-  llvm-ml64 (symlink-цель) и пересобранные llvm-mc + LLVMMCParser.
-- `PDP11.md` §20 — записи об E1.4–E1.7; README таргета — «E1 завершён».
+  llvm-ml64 (symlink-цель), пересобранные llvm-mc + LLVMMCParser, а на
+  E2.1 — llc, opt, llvm-dis (последние два — для llc-зависимых
+  CodeGen-тестов X86 и будущих тестов E2).
+- `PDP11.md` §20 — записи об E1.4–E1.7 и E2.1; README таргета — «E2.1
+  завершён» (раздел «Временные механизмы E0» удалён вместе с самими
+  механизмами).
+- **Репро E2.1**: `F:\etc\temp\opencode\pdp11-e21-globals.{ll,o,s}`,
+  pdp11-e21-globals-feat.o (e_flags 0xF), pdp11-e21-rt.o (round-trip
+  через llvm-mc — ловит восьмеричное чтение «.short 42», см. §4
+  грабли), pdp11-e21-func.ll (llc на функции — крэш ExpandIRInsts,
+  см. §5 п.50), pdp11-e21-{hdr,syms}.txt,
+  pdp11-e21-regression{,2}.log (1112 тестов), префлайт-генерации
+  pdp11-e21-preflight-*.inc.
 - **Git**: этапы E0–E1.7 закоммичены пользователем поэтапно
   (8ecca1f9b8bd, 7ff18d995ca6, ab4937f9a2f1, 558038307c35, c2e910206868);
-  рабочее дерево после финализации E1: только PDP11-STATE.md
-  (компактификация §3 + план E2 в §4) и PDP11.md §20 (итоговая запись
-  финализации) — коммитит пользователь.
+  **E2.1 ожидает коммита пользователем**: в дереве — 13 новых файлов
+  (TargetMachine/Subtarget/SelectionDAGInfo/TTI/AsmPrinter/MCInstLower/
+  PDP11.h/PDP11InstrCodeGen.td + тест CodeGen/PDP11/globals.ll),
+  правки CMakeLists/PDP11.td/MCTargetDesc.h/PDP11MCAsmInfo{.h,.cpp}/
+  PDP11TargetInfo.cpp, удалён PDP11.cpp; плюс фиксации — PDP11-STATE.md,
+  PDP11.md §20, README таргета. Пользовательская сборка (CLion) с E2.1
+  содержит LLVMPDP11CodeGen (перегенерация CMake автоматически), llc там
+  не проверялся — по плану E2.7.

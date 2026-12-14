@@ -85,6 +85,7 @@ include "PDP11InstrInfo.td"
 include "PDP11InstrEIS.td"
 include "PDP11InstrFIS.td"
 include "PDP11InstrVM1.td"
+include "PDP11InstrCodeGen.td"
 
 defm : RemapAllTargetPseudoPointerOperands<GR16>;
 

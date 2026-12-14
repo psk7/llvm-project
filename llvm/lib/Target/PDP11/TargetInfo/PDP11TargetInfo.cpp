@@ -46,10 +46,10 @@ LLVMInitializePDP11TargetInfo() {
 }
 
 // ---------------------------------------------------------------------------
-// ПРИМЕЧАНИЕ по этапам: функции LLVMInitializePDP11TargetMC (регистрация
-// MC-компонентов) и LLVMInitializePDP11Target (TargetMachine) определяются
-// в других файлах: первая — в MCTargetDesc/PDP11MCTargetDesc.cpp (этап E1),
-// вторая появится в PDP11TargetMachine.cpp (этап E2). Здесь остаётся только
-// регистрация описания цели (TargetInfo).
+// ПРИМЕЧАНИЕ по этапам: функция LLVMInitializePDP11TargetMC (регистрация
+// MC-компонентов) определена в MCTargetDesc/PDP11MCTargetDesc.cpp (этап E1),
+// LLVMInitializePDP11Target (регистрация TargetMachine) — с этапа E2.1 в
+// PDP11TargetMachine.cpp (канон MSP430: RegisterTargetMachine рядом с
+// самим классом). Здесь остаётся только регистрация описания цели (TargetInfo).
 // ---------------------------------------------------------------------------
 

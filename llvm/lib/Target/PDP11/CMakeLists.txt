@@ -1,64 +1,79 @@
-# Цель PDP-11 (экспериментальная, PDP11.md §2; этапы E0–E1).
+# Цель PDP-11 (экспериментальная, PDP11.md §2; этапы E0–E2).
 #
 # Сборка включается опцией
 #   -DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=PDP11
 #
-# Кодогенерация (TargetMachine/ISel) появится на этапе E2 — тогда здесь
-# будет add_llvm_target(PDP11CodeGen ...), а временные механизмы E0
-# (зонтичная библиотека-якорь LLVMPDP11 и include_directories ниже)
-# будут удалены (см. README.md, журнал решений PDP11.md §20).
+# Структура повторяет llvm/lib/Target/MSP430 (см. PDP11.md §4):
+# корневая библиотека LLVMPDP11CodeGen — кодогенерация (создана на этапе
+# E2.1); библиотеки MC-слоя — в подкаталогах MCTargetDesc/TargetInfo/
+# AsmParser/Disassembler (этапы E0–E1).
 #
-# Структура повторяет llvm/lib/Target/MSP430 (см. PDP11.md §4).
+# Времянки E0 удалены на E2.1 (см. README.md, журнал PDP11.md §20):
+#   - зонтичная библиотека-якорь LLVMPDP11 (PDP11.cpp): с появлением
+#     LLVMPDP11CodeGen проверка llvm_expand_pseudo_components проходит
+#     по ветке CodeGen и якорь больше не нужен;
+#   - include_directories(BEFORE …): то же самое делает макрос
+#     add_llvm_target (область действия «каталог» — включает попадают
+#     во все подкаталоги, как у MSP430).
 
 add_llvm_component_group(PDP11)
 
-# Включение корня цели в include-пути (до add_subdirectory!).
-#
-# Полноценные цели получают это автоматически: макрос add_llvm_target
-# (llvm/cmake/modules/AddLLVM.cmake) вызывает
-#   include_directories(BEFORE ${CMAKE_CURRENT_BINARY_DIR}
-#                              ${CMAKE_CURRENT_SOURCE_DIR})
-# — директива имеет область действия «каталог», поэтому попадает во все
-# подкаталоги (TargetInfo, MCTargetDesc, AsmParser, Disassembler), и include
-# вида #include "TargetInfo/PDP11TargetInfo.h" работает у всех, как у MSP430.
-# На этапе E1 add_llvm_target ещё не вызывается (нет CodeGen), поэтому
-# повторяем его include-настройку здесь. На этапе E2 строки ниже станут
-# лишними и их можно будет удалить.
-include_directories(BEFORE
-  ${CMAKE_CURRENT_BINARY_DIR}
-  ${CMAKE_CURRENT_SOURCE_DIR})
-
-# Зонтичный компонент PDP11 (якорная библиотека, PDP11.cpp).
-#
-# Требуется, потому что потребители вроде lld/* кладут в LINK_COMPONENTS весь
-# ${LLVM_TARGETS_TO_BUILD}, а llvm_expand_pseudo_components для каждой цели
-# требует LLVM<target>CodeGen ИЛИ LLVM<target>. На этапе E2 появится
-# LLVMPDP11CodeGen — проверка начнёт проходить по первой ветке, и этот
-# якорь можно будет удалить. Подробное обоснование — в PDP11.cpp.
-add_llvm_component_library(LLVMPDP11
-  PDP11.cpp
-
-  LINK_COMPONENTS
-  Support
-
-  ADD_TO_COMPONENT
-  PDP11
-  )
-
-#--- TableGen: генерация MC-таблиц (PDP11.md §6) ---------------------------
-# DagISel/CallingConv появятся на этапе E2, AsmMatcher не используется
-# (парсер ручной).
+#--- TableGen: генерация таблиц (PDP11.md §6) -------------------------------
+# AsmMatcher НЕ генерируется: парсер полностью ручной (§6.3).
+# GenDAGISel/CallingConv/SDNodeInfo добавлены на E2.1 (план PDP11-STATE.md
+# §4): DagISel подключит PDP11ISelDAGToDAG (E2.3), CallingConv —
+# PDP11CallingConv.td (E2.6); пока таблицы пустые (паттернов/CC нет).
 
 set(LLVM_TARGET_DEFINITIONS PDP11.td)
 
 tablegen(LLVM PDP11GenAsmWriter.inc -gen-asm-writer)
+tablegen(LLVM PDP11GenCallingConv.inc -gen-callingconv)
+tablegen(LLVM PDP11GenDAGISel.inc -gen-dag-isel)
 tablegen(LLVM PDP11GenDisassemblerTables.inc -gen-disassembler)
 tablegen(LLVM PDP11GenInstrInfo.inc -gen-instr-info)
 tablegen(LLVM PDP11GenMCCodeEmitter.inc -gen-emitter)
 tablegen(LLVM PDP11GenRegisterInfo.inc -gen-register-info)
+tablegen(LLVM PDP11GenSDNodeInfo.inc -gen-sd-node-info)
 tablegen(LLVM PDP11GenSubtargetInfo.inc -gen-subtarget)
 
 add_public_tablegen_target(PDP11CommonTableGen)
+
+#--- Кодогенерация (этап E2.1) ----------------------------------------------
+# Каркас: TargetMachine/Subtarget/TTI/SelectionDAGInfo/AsmPrinter/
+# MCInstLower. Машинный слой (RegisterInfo/InstrInfo/FrameLowering,
+# E2.2), ISelLowering (E2.4) и ISelDAGToDAG (E2.3) добавляются по этапам
+# плана E2 (PDP11-STATE.md §4). Список LINK_COMPONENTS — по образцу
+# MSP430/CMakeLists.txt.
+
+add_llvm_target(PDP11CodeGen
+  PDP11AsmPrinter.cpp
+  PDP11MCInstLower.cpp
+  PDP11SelectionDAGInfo.cpp
+  PDP11Subtarget.cpp
+  PDP11TargetMachine.cpp
+  PDP11TargetTransformInfo.cpp
+
+  LINK_COMPONENTS
+  Analysis
+  AsmPrinter
+  CodeGen
+  CodeGenTypes
+  Core
+  IRPrinter
+  MC
+  ObjCARC
+  PDP11Desc
+  PDP11Info
+  Scalar
+  SelectionDAG
+  Support
+  Target
+  TargetParser
+  TransformUtils
+
+  ADD_TO_COMPONENT
+  PDP11
+  )
 
 add_subdirectory(MCTargetDesc)
 add_subdirectory(TargetInfo)

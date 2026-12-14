@@ -55,7 +55,16 @@ MCTargetStreamer *createPDP11ObjectTargetStreamer(MCStreamer &S,
 
 // Определения кодов регистров PDP-11 из TableGen (генерированный файл
 // сам открывает namespace llvm::PDP11 — включать на глобальной области).
+// Коды инструкций и feature-битов потребители подключают прямым
+// включением (GET_INSTRINFO_ENUM / GET_SUBTARGETINFO_ENUM) по месту
+// использования — как на этапе E1; дублировать enum здесь нельзя.
 #define GET_REGINFO_ENUM
 #include "PDP11GenRegisterInfo.inc"
+
+// Декларация отладочного верификатора предикатов PDP11_MC::
+// verifyInstructionPredicates (определение — в PDP11MCTargetDesc.cpp).
+// Нужна CodeGen-слою: PDP11AsmPrinter.cpp (образец — MSP430MCTargetDesc.h).
+#define GET_INSTRINFO_MC_HELPER_DECLS
+#include "PDP11GenInstrInfo.inc"
 
 #endif // LLVM_LIB_TARGET_PDP11_MCTARGETDESC_PDP11MCTARGETDESC_H

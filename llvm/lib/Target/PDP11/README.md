@@ -8,7 +8,15 @@
 - **Целевой triple**: `pdp11-unknown-none-elf`.
 - **Включение в сборку**:
   `-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=PDP11`
-- **Текущее состояние**: этап E1 (MC-слой) — **ЗАВЕРШЁН ПОЛНОСТЬЮ
+- **Текущее состояние**: этап E2 (CodeGen минимальный) — **E2.1 ЗАВЕРШЁН
+  (2026-12-14)** — каркас: `PDP11TargetMachine/Subtarget/TTI/
+  SelectionDAGInfo/AsmPrinter/MCInstLower`, библиотека `LLVMPDP11CodeGen`,
+  E0-времянки удалены; `llc` собирается, `-version` показывает `pdp11`,
+  модули БЕЗ функций → корректный `elf32-pdp11` (readobj/objdump; тест
+  `CodeGen/PDP11/globals.ll`). Функции в llc поддерживаются с E2.3
+  (селекция), машинный слой — E2.2; llc на модуле С функциями до E2.4
+  падает (LLVM 23 разыменовывает getTargetLowering() до ISel — известное
+  промежуточное состояние). Этап E1 (MC-слой) — **ЗАВЕРШЁН ПОЛНОСТЬЮ
   (E1.1–E1.7, 2026-12-14)**
   (TD базового набора + EIS/FIS/VM1, ручной ассемблер, эмиттер, дизассемблер,
   fixup'ы/релаксация/релокации; восьмеричный лексинг MACRO-11: «голые» числа —
@@ -26,11 +34,11 @@
   резолвятся на месте (хук evaluateFixup, wraparound 16 бит);
   дизассемблер: неизвестное слово скипается целиком (выравнивание
   сохраняется). Покрытие — 28 lit-тестов `MC/PDP11` + 4
-  `MC/Disassembler/PDP11` (кодировки всех команд × режимы, матрица
-  features generic/vm1a/vm1g, границы релаксации ±127/128, BRCC_FAR,
-  ELF-релокации + e_flags, octal, wraparound); регрессия
-  X86/Masm/MSP430 зелёная).
-  Следующий этап — E2 (CodeGen минимальный, llc).
+  `MC/Disassembler/PDP11` + 1 `CodeGen/PDP11` (кодировки всех команд ×
+  режимы, матрица features generic/vm1a/vm1g, границы релаксации
+  ±127/128, BRCC_FAR, ELF-релокации + e_flags, octal, wraparound);
+  регрессия X86/Masm/MSP430/AsmParser/readobj зелёная, 16 llc-падений
+  E1 сняты пересборкой llc).
   **Операционный статус, уроки API и следующие шаги —
   `PDP11-STATE.md` в корне дерева (обязателен к прочтению перед продолжением).**
   Этап E0 (регистрация архитектуры) — **завершён**:
@@ -42,14 +50,3 @@
 
 Структура каталога — по образцу `llvm/lib/Target/MSP430`
 (см. раздел 4 документа `PDP11.md`).
-
-## Временные механизмы E0 (удалить на E2)
-
-- `PDP11.cpp` + библиотека-якорь `LLVMPDP11` — зонт для потребителей
-  `${LLVM_TARGETS_TO_BUILD}` (lld и др.), которым нужен `LLVM<target>CodeGen`
-  или `LLVM<target>`; удаляется при появлении `LLVMPDP11CodeGen`.
-- `include_directories(BEFORE …)` в корневом `CMakeLists.txt` — повтор
-  действия макроса `add_llvm_target`, которого на E0 ещё нет.
-- Заглушки `LLVMInitializePDP11Target`/`LLVMInitializePDP11TargetMC` в
-  `TargetInfo/PDP11TargetInfo.cpp` — переезжают в `MCTargetDesc` (E1) и
-  `PDP11TargetMachine.cpp` (E2).

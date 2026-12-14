@@ -1,0 +1,105 @@
+//===-- PDP11TargetMachine.cpp - TargetMachine для PDP-11 ------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// Реализация TargetMachine PDP-11 (этап E2.1): регистрация цели
+// (LLVMInitializePDP11Target), DataLayout из PDP11.md §7.1, объектный
+// файл — базовый ELF, конфигурация CodeGen-проходов (legacy-пайплайн llc).
+//
+// Инструкционный селектор появится на этапе E2.3
+// (PDP11ISelDAGToDAG.cpp, createPDP11ISelDag); релаксация ветвей —
+// штатный BranchRelaxation в addPreEmitPass (этап E2.5, образец
+// RISCVTargetMachine.cpp). Новый CodeGen-пайплайн (-enable-new-pm)
+// подключается вместе с проходом ISel на E2.3.
+//
+//===----------------------------------------------------------------------===//
+
+#include "PDP11TargetMachine.h"
+#include "PDP11.h"
+#include "PDP11TargetTransformInfo.h"
+#include "TargetInfo/PDP11TargetInfo.h"
+#include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
+#include "llvm/CodeGen/TargetPassConfig.h"
+#include "llvm/MC/TargetRegistry.h"
+#include "llvm/Support/Compiler.h"
+#include <optional>
+
+using namespace llvm;
+
+/// Регистрация TargetMachine PDP-11 (вызывается InitializeAllTargets).
+/// Здесь же регистрируются метаданные legacy-проходов (AsmPrinter).
+extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializePDP11Target() {
+  // Фабрика TargetMachine, привязанная к цели из E1 (getThePDP11Target).
+  RegisterTargetMachine<PDP11TargetMachine> X(getThePDP11Target());
+
+  // Метаданные PDP11AsmPrinter (INITIALIZE_PASS в PDP11AsmPrinter.cpp).
+  PassRegistry &PR = *PassRegistry::getPassRegistry();
+  initializePDP11AsmPrinterPass(PR);
+}
+
+/// Модель релокаций: только статическая; PIC — этап E7 (PDP11.md §14.3).
+static Reloc::Model getEffectiveRelocModel(std::optional<Reloc::Model> RM) {
+  return RM.value_or(Reloc::Static);
+}
+
+PDP11TargetMachine::PDP11TargetMachine(
+    const Target &T, const Triple &TT, StringRef CPU, StringRef FS,
+    const TargetOptions &Options, std::optional<Reloc::Model> RM,
+    std::optional<CodeModel::Model> CM, CodeGenOptLevel OL, bool JIT)
+    // DataLayout — фиксированная строка ТЗ §7.1: маленький endian, все
+    // указатели/выравнивания 16-бит; i32/i64 хранятся выровненными по слову.
+    : CodeGenTargetMachineImpl(
+          T,
+          "e-m:e-p:16:16-i1:8-i8:8-i16:16-i32:16-i64:16-f32:16-f64:16-a:8-n16-S16",
+          TT, CPU, FS, Options, getEffectiveRelocModel(RM),
+          getEffectiveCodeModel(CM, CodeModel::Small), OL),
+      TLOF(std::make_unique<TargetLoweringObjectFileELF>()),
+      Subtarget(TT, std::string(CPU), std::string(FS), *this) {
+  // Создать MCAsmInfo/MCSubtargetInfo/… по фабрикам E1.
+  initAsmInfo();
+}
+
+PDP11TargetMachine::~PDP11TargetMachine() = default;
+
+TargetTransformInfo
+PDP11TargetMachine::getTargetTransformInfo(const Function &F) const {
+  return TargetTransformInfo(std::make_unique<PDP11TTIImpl>(this, F));
+}
+
+namespace {
+
+/// Конфигурация CodeGen-проходов PDP-11 (legacy-пайплайн llc).
+class PDP11PassConfig : public TargetPassConfig {
+public:
+  PDP11PassConfig(PDP11TargetMachine &TM, PassManagerBase &PM)
+      : TargetPassConfig(TM, PM) {}
+
+  PDP11TargetMachine &getPDP11TargetMachine() const {
+    return getTM<PDP11TargetMachine>();
+  }
+
+  /// Установка инструкционного селектора. Селектор появится на E2.3
+  /// (createPDP11ISelDag по образцу MSP430PassConfig::addInstSelector);
+  /// на E2.1 возвращаем false без добавления проходов — пайплайн полон,
+  /// но селекции не происходит (llc обрабатывает только модули без
+  /// функций, критерий E2.1 в PDP11-STATE.md §4).
+  bool addInstSelector() override;
+
+  // addPreEmitPass (штатный BranchRelaxation) — этап E2.5.
+};
+
+} // end anonymous namespace
+
+bool PDP11PassConfig::addInstSelector() {
+  // Заглушка каркаса E2.1 (см. комментарий к классу).
+  return false;
+}
+
+TargetPassConfig *
+PDP11TargetMachine::createPassConfig(PassManagerBase &PM) {
+  return new PDP11PassConfig(*this, PM);
+}
