@@ -212,40 +212,46 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
     AppendGenOp(Mode, MCRegister(PDP11::R6), MCOperand::createImm(0));
   };
 
-  // Источник-значение: #imm (режим 27, PC) либо #sym (§7.4, non-PIC).
-  auto AppendGenOpImmOrSym = [this, MI, &AppendGenOp](const MachineOperand &MO) {
+  // Доп. слово «общего операнда» (§6.1): imm либо символ (Sym+offs;
+  // для записей JT/CPI offs не имеет смысла — LowerSymbolOperand).
+  auto LowerExt = [this, MI](const MachineOperand &MO) -> MCOperand {
     if (MO.isImm()) {
       // i16 уже гарантирует диапазон; эмиттер возьмёт младшие 16 бит.
-      AppendGenOp(PDP11::AM_Imm, MCRegister(PDP11::R7),
-                  MCOperand::createImm(MO.getImm()));
-      return;
+      return MCOperand::createImm(MO.getImm());
     }
     switch (MO.getType()) {
     case MachineOperand::MO_GlobalAddress:
-      AppendGenOp(PDP11::AM_Imm, MCRegister(PDP11::R7),
-                  LowerSymbolOperand(MO, GetGlobalAddressSymbol(MO)));
-      return;
+      return LowerSymbolOperand(MO, GetGlobalAddressSymbol(MO));
     case MachineOperand::MO_ExternalSymbol:
-      AppendGenOp(PDP11::AM_Imm, MCRegister(PDP11::R7),
-                  LowerSymbolOperand(MO, GetExternalSymbolSymbol(MO)));
-      return;
+      return LowerSymbolOperand(MO, GetExternalSymbolSymbol(MO));
     case MachineOperand::MO_JumpTableIndex:
-      AppendGenOp(PDP11::AM_Imm, MCRegister(PDP11::R7),
-                  LowerSymbolOperand(MO, GetJumpTableSymbol(MO)));
-      return;
+      return LowerSymbolOperand(MO, GetJumpTableSymbol(MO));
     case MachineOperand::MO_ConstantPoolIndex:
-      AppendGenOp(PDP11::AM_Imm, MCRegister(PDP11::R7),
-                  LowerSymbolOperand(MO, GetConstantPoolIndexSymbol(MO)));
-      return;
+      return LowerSymbolOperand(MO, GetConstantPoolIndexSymbol(MO));
     case MachineOperand::MO_BlockAddress:
-      AppendGenOp(PDP11::AM_Imm, MCRegister(PDP11::R7),
-                  LowerSymbolOperand(MO, GetBlockAddressSymbol(MO)));
-      return;
+      return LowerSymbolOperand(MO, GetBlockAddressSymbol(MO));
     default:
       MI->print(errs());
-      report_fatal_error("PDP11: неподдерживаемый тип операнда-источника "
-                         "(адресация m/pi/pd — этап E2.4, §6.1)");
+      report_fatal_error("PDP11: неподдерживаемый тип операнда "
+                         "(адресация m/pi/pd — этапы E2.4+/E4, §6.1)");
     }
+  };
+
+  // Источник-значение: #imm (режим 27, PC) либо #sym (§7.4, non-PIC).
+  auto AppendGenOpImmOrSym = [&AppendGenOp, &LowerExt](const MachineOperand &MO) {
+    AppendGenOp(PDP11::AM_Imm, MCRegister(PDP11::R7), LowerExt(MO));
+  };
+
+  // Память CodeGen (E2.4): тройка (mode, base, disp) → GenOp.
+  // base — физический регистр ПОСЛЕ eliminateFrameIndex (SP/Rn либо
+  // PC — носитель синтетических форм @#A/rel); disp — imm или символ.
+  auto AppendGenOpMem = [&AppendGenOp, &LowerExt](const MachineOperand &ModeMO,
+                                                  const MachineOperand &BaseMO,
+                                                  const MachineOperand &DispMO) {
+    assert(ModeMO.isImm() && BaseMO.isReg() &&
+           "ожидалась тройка cgmem (imm, reg, imm|sym)");
+    AppendGenOp(static_cast<PDP11::AM>(ModeMO.getImm()),
+                BaseMO.getReg().asMCReg(), LowerExt(DispMO));
   };
 
   switch (MIOpc) {
@@ -282,6 +288,14 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
   if (MIOpc == PDP11::POP_r) {
     AppendGenOpSP(PDP11::AM_AI);       // src: (SP)+
     AppendGenOpReg(MI->getOperand(0)); // dst: Rn
+    return;
+  }
+
+  // Подстройка SP пролога/эпилога (E2.4, §7.3): «SUB/ADD #amt,SP» —
+  // источник #amt (режим 27), приёмник SP (режим 0).
+  if (MIOpc == PDP11::SUBSP_i || MIOpc == PDP11::ADDSP_i) {
+    AppendGenOpImmOrSym(MI->getOperand(0));
+    AppendGenOp(PDP11::AM_Rn, MCRegister(PDP11::R6), MCOperand::createImm(0));
     return;
   }
 
@@ -338,6 +352,26 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
   case PDP11::BIC_ir:
     AppendGenOpImmOrSym(MI->getOperand(MI->getNumExplicitOperands() - 1));
     AppendGenOpReg(MI->getOperand(0));
+    return;
+  default:
+    break;
+  }
+
+  // Память (E2.4): тройки cgmem — src у MOV_rm ([dst, mode, base,
+  // disp]), dst у MOV_mr/MOV_im ([mode, base, disp, src]); порядок
+  // аппаратный: источник, затем приёмник.
+  switch (MIOpc) {
+  case PDP11::MOV_rm:
+    AppendGenOpMem(MI->getOperand(1), MI->getOperand(2), MI->getOperand(3));
+    AppendGenOpReg(MI->getOperand(0));
+    return;
+  case PDP11::MOV_mr:
+    AppendGenOpReg(MI->getOperand(3));
+    AppendGenOpMem(MI->getOperand(0), MI->getOperand(1), MI->getOperand(2));
+    return;
+  case PDP11::MOV_im:
+    AppendGenOpImmOrSym(MI->getOperand(3));
+    AppendGenOpMem(MI->getOperand(0), MI->getOperand(1), MI->getOperand(2));
     return;
   default:
     break;

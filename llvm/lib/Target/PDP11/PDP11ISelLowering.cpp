@@ -6,19 +6,20 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Минимальный TargetLowering PDP-11 (этап E2.3, PDP11.md §7; см. комментарий
-// к PDP11ISelLowering.h о причинах создания раньше плана E2.4). Наборы
-// действий легализации (Custom-диагностики i32/i64, load/store, константы,
-// GlobalAddress → PDP11ISD::Wrapper) — E2.4; ветвления (BR_CC) — E2.5;
-// вызовы и полные CC — E2.6.
+// TargetLowering PDP-11 (PDP11.md §7): каркас E2.3 (см. комментарий в
+// PDP11ISelLowering.h о создании раньше плана), наполнение E2.4 —
+// действия легализации (bool §7.6, адреса-Wrapper §7.4, честные
+// фатальные диагностики i32/i64 «до E3») и продюсеры Wrapper.
+// Ветвления BR_CC — E2.5; вызовы и полные CC — E2.6.
 //
 //===----------------------------------------------------------------------===//
 
 #include "PDP11ISelLowering.h"
-#include "PDP11SelectionDAGInfo.h" // GET_SDNODE_ENUM: PDP11ISD::RET_GLUE
+#include "PDP11SelectionDAGInfo.h" // GET_SDNODE_ENUM: PDP11ISD::RET_GLUE/Wrapper
 #include "PDP11Subtarget.h"
 #include "llvm/CodeGen/CallingConvLower.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
+#include "llvm/CodeGen/SelectionDAG.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/Support/ErrorHandling.h"
 
@@ -48,13 +49,41 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
   // Выравнивание функций: инструкции полуслововыровнены (слова 16 бит).
   setMinFunctionAlignment(Align(2));
 
-  // Действия легализации на E2.3 — ПО УМОЛЧАНИЮ и покрывают рамки §7.4:
-  //   i1/i8 вне классов → Promote к i16; i32/i64 → Expand (разбиение на
-  //   i16); load/store i16 → Legal. Целевые отклонения:
-  //     * ADD/SUB/CMP i32/i64 — Custom с диагностикой «до E3» (E2.4, §7.4);
-  //     * and/or/xor — селекция через BIC/BIS/COM (E2.4);
-  //     * сдвиги (§8) — E3; BR_CC/SETCC (§12/§7.6) — E2.5;
-  //     * атомики (§7.4) — E4.
+  // §7.6: bool в регистре — 0/1 (ZeroOrOneBooleanContent): совпадает с
+  // семантикой C и zext i1; материализация 0/1 и 0/-1 стоит одинаково.
+  setBooleanContents(ZeroOrOneBooleanContent);
+
+  // Материализация адресов (§7.4): GlobalAddress/ExternalSymbol/
+  // BlockAddress — Custom; LowerOperation заворачивает адрес в
+  // PDP11ISD::Wrapper (канон MSP430). Обёртку снимают паттерны MOV_ir
+  // («#sym», non-PIC) и SelectAddr (свёртка в @#A/X(R), §9.1).
+  // PIC-варианты (rel 67) — §14.3/E7; ConstantPool/JumpTable — E3+
+  // (на i16 пул не возникает; продюсеров нет).
+  setOperationAction(ISD::GlobalAddress,  MVT::i16, Custom);
+  setOperationAction(ISD::ExternalSymbol, MVT::i16, Custom);
+  setOperationAction(ISD::BlockAddress,   MVT::i16, Custom);
+
+  // Рамки §7.4 «до E3» — фатально, НЕ молча: генерик-расщепление i32
+  // даёт SETCC/select_cc-цепочки вместо целевых ADC/SBC-цепочек (§7.4)
+  // и пословных CMP; молчаливое расщепление противоречит ТЗ.
+  //   * ADD/SUB (результат i32/i64 нелегален) перехватываются на
+  //     ТИПОВОЙ легализации: ExpandIntegerResult → CustomLowerNode →
+  //     ReplaceNodeResults;
+  //   * SETCC/BR_CC (сравниваемые i32/i64, результат i16 легален) —
+  //     на РАСШИРЕНИИ ОПЕРАНДОВ: ExpandIntegerOperand →
+  //     LowerOperationWrapper → LowerOperation.
+  for (MVT VT : {MVT::i32, MVT::i64}) {
+    setOperationAction(ISD::ADD,   VT, Custom);
+    setOperationAction(ISD::SUB,   VT, Custom);
+    setOperationAction(ISD::SETCC, VT, Custom);
+    setOperationAction(ISD::BR_CC, VT, Custom);
+  }
+
+  // Прочие целевые отклонения (владельцы):
+  //   * BR_CC/SETCC i8/i16 (§12/§7.6) — E2.5;
+  //   * and/xor (§9: BIC-BIC, XOR-EIS) — E3: многоинструкционная
+  //     селекция через целевые узлы/псевдо, не single-Pat;
+  //   * сдвиги (§8) — E3; атомики (§7.4) — E4.
 }
 
 SDValue PDP11TargetLowering::LowerFormalArguments(
@@ -89,10 +118,103 @@ SDValue PDP11TargetLowering::LowerFormalArguments(
 }
 
 SDValue PDP11TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
-                                        SmallVectorImpl<SDValue> &InVals) const {
+                                       SmallVectorImpl<SDValue> &InVals) const {
   // Вызовы: JSR/эпилоги/CC — этап E2.6 (PDP11.md §7.2/§7.3).
   report_fatal_error("PDP11: вызовы будут реализованы на этапе E2.6 "
                      "(JSR + PDP11CallingConv.td, план PDP11-STATE.md §4)");
+}
+
+//===----------------------------------------------------------------------===//
+// Custom-легализация (§7.4): продюсеры Wrapper + диагностики «до E3»
+//===----------------------------------------------------------------------===//
+
+// Материализация адреса (§7.4): TargetGlobalAddress(+offs) → Wrapper.
+// Обёртку снимают: паттерн MOV_ir («#sym» — non-PIC, §7.4) и SelectAddr
+// (свёртка в @#A / X(R), §9.1). PIC-вариант (rel 67) — §14.3/E7.
+SDValue PDP11TargetLowering::LowerGlobalAddress(SDValue Op,
+                                                 SelectionDAG &DAG) const {
+  const auto *GA = cast<GlobalAddressSDNode>(Op);
+  EVT PtrVT = Op.getValueType();
+
+  // TargetGlobalAddress со свёрнутым константным смещением (канон
+  // MSP430).
+  SDValue Result = DAG.getTargetGlobalAddress(GA->getGlobal(), SDLoc(Op),
+                                              PtrVT, GA->getOffset());
+  return DAG.getNode(PDP11ISD::Wrapper, SDLoc(Op), PtrVT, Result);
+}
+
+// Внешний символ (§7.4): TargetExternalSymbol → Wrapper.
+SDValue PDP11TargetLowering::LowerExternalSymbol(SDValue Op,
+                                                  SelectionDAG &DAG) const {
+  const auto *S = cast<ExternalSymbolSDNode>(Op);
+  EVT PtrVT = Op.getValueType();
+  SDValue Result = DAG.getTargetExternalSymbol(S->getSymbol(), PtrVT);
+  return DAG.getNode(PDP11ISD::Wrapper, SDLoc(Op), PtrVT, Result);
+}
+
+// Адрес блока (§7.4): TargetBlockAddress → Wrapper.
+SDValue PDP11TargetLowering::LowerBlockAddress(SDValue Op,
+                                                SelectionDAG &DAG) const {
+  const auto *BA = cast<BlockAddressSDNode>(Op);
+  EVT PtrVT = Op.getValueType();
+  SDValue Result = DAG.getTargetBlockAddress(BA->getBlockAddress(), PtrVT);
+  return DAG.getNode(PDP11ISD::Wrapper, SDLoc(Op), PtrVT, Result);
+}
+
+// Точка входа Custom-легализации для узлов с ЛЕГАЛЬНЫМИ типами
+// (GlobalAddress/ExternalSymbol/BlockAddress — SelectionDAGLegalize) и
+// узлов с нелегальными ОПЕРАНДАМИ (SETCC/BR_CC i32/i64 — типовой
+// легализатор через LowerOperationWrapper). Пустой результат — «не хочу
+// кастомизировать» → генерик (канон MSP430).
+SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
+                                            SelectionDAG &DAG) const {
+  switch (Op.getOpcode()) {
+  default:
+    return SDValue();
+  case ISD::GlobalAddress:
+    return LowerGlobalAddress(Op, DAG);
+  case ISD::ExternalSymbol:
+    return LowerExternalSymbol(Op, DAG);
+  case ISD::BlockAddress:
+    return LowerBlockAddress(Op, DAG);
+  case ISD::ADD:
+  case ISD::SUB:
+    report_fatal_error(
+        "PDP11: ADD/SUB i32/i64 будут реализованы на этапе E3 (цепочки "
+        "ADD/ADC и SUB/SBC, §7.4): генерик-расщепление даёт SETCC/zext-"
+        "цепочки вместо ADC и потому запрещено; см. PDP11-STATE.md §4");
+  case ISD::SETCC:
+  case ISD::BR_CC:
+    report_fatal_error(
+        "PDP11: сравнения i32/i64 будут реализованы на этапе E3 "
+        "(пословные CMP со знаковыми/беззнаковыми переходами, §7.4): "
+        "генерик select_cc-дерево нецелево; см. PDP11-STATE.md §4");
+  }
+}
+
+// Точка входа Custom-легализации для узлов с НЕЛЕГАЛЬНЫМ РЕЗУЛЬТАТОМ
+// (ADD/SUB i32/i64 — типовой легализатор ExpandIntegerResult →
+// CustomLowerNode(LegalizeResult=true)). Базовая реализация —
+// llvm_unreachable, поэтому переопределяем с честными диагностиками.
+void PDP11TargetLowering::ReplaceNodeResults(
+    SDNode *N, SmallVectorImpl<SDValue> &Results, SelectionDAG &DAG) const {
+  switch (N->getOpcode()) {
+  case ISD::ADD:
+  case ISD::SUB:
+    report_fatal_error(
+        "PDP11: ADD/SUB i32/i64 — этап E3 (цепочки ADD/ADC и SUB/SBC "
+        "§7.4; генерик-расщепление даёт SETCC-цепочки вместо ADC); "
+        "см. PDP11-STATE.md §4");
+  case ISD::SETCC:
+  case ISD::BR_CC:
+    report_fatal_error("PDP11: сравнения i32/i64 — этап E3 (пословные "
+                       "CMP, §7.4); см. PDP11-STATE.md §4");
+  default:
+    break;
+  }
+  // Незарегистрированный Custom-узел с нелегальным результатом — не
+  // маскировать (как и в базовом классе).
+  llvm_unreachable("PDP11: Custom-легализация незарегистрированного узла");
 }
 
 SDValue PDP11TargetLowering::LowerReturn(

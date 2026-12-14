@@ -6,20 +6,22 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// TargetLowering цели PDP-11 (PDP11.md §7). Этап E2.3 — МИНИМАЛЬНЫЙ
-// вариант (создан раньше плана E2.4: ExpandIRInstsPass разыменовывает
-// getTargetLowering() ещё ДО селекции на любой функции — без него
-// критерий E2.3 «ret → rts PC» недостижим; см. журнал PDP11.md §20):
+// TargetLowering цели PDP-11 (PDP11.md §7). Каркас создан на E2.3
+// (раньше плана: ExpandIRInstsPass разыменовывает getTargetLowering()
+// ещё ДО селекции на любой функции), наполнен на E2.4:
 //   * регистровый класс i16 — GR16Alloc (§7.4);
-//   * i1/i8 → Promote к i16 (действие по умолчанию для внеклассовых
-//     типов), i32/i64 → Expand (по умолчанию; Custom с диагностикой —
-//     E2.4, §7.4);
+//   * i1/i8 → Promote к i16 (действие по умолчанию), i32/i64 →
+//     Custom-диагностики «до E3» (§7.4: цепочки ADC/пословные CMP);
+//   * bool — 0/1 (§7.6, ZeroOrOneBooleanContent);
+//   * адреса — PDP11ISD::Wrapper (§7.4, паттерны MOV_ir «#sym» +
+//     SelectAddr в режимы 37/6);
+//   * load/store i16 — паттерны MOV_rm/mr/im + спилы MOV_mr/rm.
 //   * формальные аргументы/возврат — только минимальные пути §7.2
 //     (единственный аргумент i16 в R0; возврат void / одиночного i16
 //     в R0), остальное — честный fatal с указанием этапа-владельца;
 //   * LowerCall — fatal (вызовы — E2.6).
-// Полная легализация (константы, load/store, GlobalAddress→Wrapper) —
-// этап E2.4 (PDP11-STATE.md §4).
+// Полные CC-таблицы/вызовы — E2.6; ветвления BR_CC — E2.5 (план
+// PDP11-STATE.md §4).
 //
 //===----------------------------------------------------------------------===//
 
@@ -37,6 +39,23 @@ class PDP11TargetLowering : public TargetLowering {
 public:
   explicit PDP11TargetLowering(const TargetMachine &TM,
                                const PDP11Subtarget &STI);
+
+  /// Custom-легализация (§7.4, этап E2.4):
+  ///   * GlobalAddress/ExternalSymbol/BlockAddress — продюсеры
+  ///     PDP11ISD::Wrapper (материал «#sym» — MOV_ir; сворачивание в
+  ///     режимы адресации — SelectAddr);
+  ///   * ADD/SUB/SETCC/BR_CC i32/i64 — фатальная диагностика «до E3»:
+  ///     генерик-расщепление даёт нецелевые цепочки (SETCC/zext вместо
+  ///     ADC/SBC §7.4; select_cc-деревья вместо пословных CMP).
+  /// Незарегистрированные узлы → пустой результат (генерик, канон
+  /// MSP430).
+  SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
+  void ReplaceNodeResults(SDNode *N, SmallVectorImpl<SDValue> &Results,
+                          SelectionDAG &DAG) const override;
+
+  SDValue LowerGlobalAddress(SDValue Op, SelectionDAG &DAG) const;
+  SDValue LowerExternalSymbol(SDValue Op, SelectionDAG &DAG) const;
+  SDValue LowerBlockAddress(SDValue Op, SelectionDAG &DAG) const;
 
   /// Вход в функцию: минимальный путь §7.2 (одиночный i16 в R0);
   /// остальное — fatal (CC-таблицы §7.2 — этап E2.6).

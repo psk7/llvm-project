@@ -8,27 +8,33 @@
 - **Целевой triple**: `pdp11-unknown-none-elf`.
 - **Включение в сборку**:
   `-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=PDP11`
-- **Текущее состояние**: этап E2 (CodeGen минимальный) — **E2.3 ЗАВЕРШЁН
-  (2026-12-14) — первый машинный код функций**: селекция через
-  шаблоны `PDP11InstrCodeGen.td` (CodeGen-формы isCodeGenOnly:
-  MOV/ADD/SUB/BIS/BIC rr+ir, CMP/BIT, однооперандные, PUSH/POP, RET,
-  ADJCALLSTACKDOWN/UP, BR_cg/Bcc_cg), минимальный
-  `PDP11ISelLowering.{h,cpp}` (GR16Alloc, дефолтная легализация §7.4,
-  аргумент/возврат — R0-пути §7.2), селектор
-  `PDP11ISelDAGToDAG.cpp`, перевод CodeGen→канонические MC по
-  декларативной таблице `InstrMapping «CodeGenToMC»` (маркер-класс
-  `PDP11MCRel` в TD) в `PDP11MCInstLower.cpp`, реальный copyPhysReg
-  (MOV_rr), опкоды ADJCALLSTACK в базовом классе; ОБА пайплайна llc
-  (legacy + `-enable-new-pm`: `PDP11CodeGenPassBuilder.cpp` +
-  `PDP11PassRegistry.def` + new-PM-обёртки AsmPrinter).
-  `define void @f() { ret void }` → `rts PC`; арифметика i16 →
-  `add #7, R0` и т.п.; round-trip llc→objdump верифицирован;
-  MachineVerifier (`-verify-machineinstrs`) — в каждом CodeGen-тесте;
-  тесты `CodeGen/PDP11/{ret,arith-i16}.ll`. Известные границы шага:
-  ветвления/GlobalAddress/load-store — «Cannot select» (E2.4/E2.5);
-  ≥2 одновременно живых значений — требует callee-saved-пролога
-  (спилы — E2.4, прологи — E2.6).
-  Предыдущие шаги: E2.2 (2026-12-14) — машинный слой
+- **Текущее состояние**: этап E2 (CodeGen минимальный) — **E2.4 ЗАВЕРШЁН
+  (2026-12-14) — легализация и память**: ComplexPattern `addr` →
+  операнд-тройка `cgmem` (mode, base, disp; base — регистр/PC/FI);
+  формы `MOV_rm/MOV_mr/MOV_im` + `SUBSP_i/ADDSP_i`; продюсеры
+  `PDP11ISD::Wrapper` (LowerGlobalAddress/ExternalSymbol/
+  BlockAddress); SelectAddr (порт MSP430MatchAddress): FI±const →
+  X(SP), глобал → `@#A` (режим 3, non-PIC §7.4), регистр → (R)/X(R),
+  голая константа → `@#A`; Custom-диагностики i32/i64 ADD/SUB/CMP
+  «до E3» (ReplaceNodeResults/LowerOperation — фатально до
+  генерик-расщепления); `setBooleanContents` §7.6; **спиллы
+  MOV_mr/rm** (дефолтный CSR-механизм PEI) — ограничение E2.3
+  «≥2 живых → fatal» снято; **минимальный пролог/эпилог
+  `SUB/ADD #n,SP`** (раньше E2.6 — иначе X(SP) указывал бы в кадр
+  вызывающего). Локалы: `sub #2,SP; mov R0,0(SP); mov 0(SP),R0;
+  add #3,R0; add #2,SP; rts PC`; глобалы: `mov @#g,R0` /
+  `mov #52,@#g`; CSR-спил в прологе `mov R1,0(SP)`; round-trip
+  сверен по байтам; MachineVerifier — в каждом CodeGen-тесте; тесты
+  `CodeGen/PDP11/{load-store,globals-access,consts}.ll`. Известные
+  границы шага: ветвления (BR_CC/SETCC i8/i16) — E2.5; and/xor,
+  байтовая память (MOVB §7.5), сдвиги — E3; вызовы/полные CC — E2.6.
+  Предыдущие шаги: E2.3 (2026-12-14) — первый машинный код функций:
+  селекция через шаблоны `PDP11InstrCodeGen.td` (MOV/ADD/SUB/BIS/BIC
+  rr+ir, CMP/BIT, однооперандные, PUSH/POP, RET, ADJCALLSTACKDOWN/UP,
+  BR_cg/Bcc_cg), перевод CodeGen→MC по `InstrMapping
+  «CodeGenToMC»` (`PDP11MCRel`), реальный copyPhysReg, ОБА пайплайна
+  llc; `define void @f() { ret void }` → `rts PC`; арифметика i16 →
+  `add #7, R0`; E2.2 (2026-12-14) — машинный слой
   `PDP11RegisterInfo/InstrInfo` + оболочка `PDP11FrameLowering`,
   CSR-наборы §7.2, пары через RegisterTuples; E2.1 (2026-12-14) —
   каркас `PDP11TargetMachine/Subtarget/TTI/SelectionDAGInfo/

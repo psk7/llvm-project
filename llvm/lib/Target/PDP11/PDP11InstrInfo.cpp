@@ -31,8 +31,10 @@
 #include "PDP11InstrInfo.h"
 #include "MCTargetDesc/PDP11BaseInfo.h"
 #include "PDP11Subtarget.h"
+#include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
+#include "llvm/CodeGen/MachineMemOperand.h" // MachinePointerInfo
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Target/TargetMachine.h"
@@ -40,6 +42,11 @@
 using namespace llvm;
 
 #define DEBUG_TYPE "pdp11-instr-info"
+
+// Регистры PDP11 (PDP11::R6/R7 в расчёте размеров памяти-форм):
+// enum-секция (MSVC-урок §5 п.48 STATE).
+#define GET_REGINFO_ENUM
+#include "PDP11GenRegisterInfo.inc"
 
 // Коды инструкций (PDP11::BR/BNE/…/SOB/JMP) — сгенерированный enum.
 #define GET_INSTRINFO_ENUM
@@ -89,20 +96,68 @@ void PDP11InstrInfo::storeRegToStackSlot(
     MachineBasicBlock &MBB, MachineBasicBlock::iterator MI, Register SrcReg,
     bool isKill, int FrameIndex, const TargetRegisterClass *RC, Register VReg,
     MachineInstr::MIFlag Flags) const {
-  // Спилы регаллокатора пойдут через MOV_mr (план E2.4, паттерны
-  // load/store i16); CSR-сохранение в прологах использует «MOV Rn,-(SP)»
-  // (spillCalleeSavedRegisters, E2.6). До E2.4 спилов не бывает.
-  report_fatal_error("PDP11: storeRegToStackSlot будет реализован на этапе "
-                     "E2.4 (MOV_mr, план PDP11-STATE.md §4)");
+  // Спилы RA/CSR (E2.4): X(SP) — режим 6, база FrameIndex (устранит
+  // eliminateFrameIndex §7.3, смещение — соседний disp-слот), стиль
+  // MSP430 (MOV16mr + addFrameIndex/addImm). CSR-сохранение «MOV
+  // Rn,-(SP)»/spillCalleeSavedRegisters — E2.6 (§7.3).
+  // Проверка — по РЕГИСТРУ, а не по RC: дефолтный CSR-путь PEI
+  // передаёт getMinimalPhysRegClass = GR16 (канонический, все 8), RA —
+  // GR16Alloc; обе категории обязаны ложиться в операндный класс
+  // MOV_mr.
+  if (!PDP11::GR16AllocRegClass.contains(SrcReg))
+    report_fatal_error("PDP11: storeRegToStackSlot — только GR16Alloc "
+                       "(спилы GR32Pair — этап E3, §5.2)");
+
+  DebugLoc DL;
+  if (MI != MBB.end())
+    DL = MI->getDebugLoc();
+  MachineFunction &MF = *MBB.getParent();
+  MachineFrameInfo &MFI = MF.getFrameInfo();
+
+  MachineMemOperand *MMO = MF.getMachineMemOperand(
+      MachinePointerInfo::getFixedStack(MF, FrameIndex),
+      MachineMemOperand::MOStore, MFI.getObjectSize(FrameIndex),
+      MFI.getObjectAlign(FrameIndex));
+
+  BuildMI(MBB, MI, DL, get(PDP11::MOV_mr))
+      .addImm(PDP11::AM_IX) // режим 6: X(SP)
+      .addFrameIndex(FrameIndex)
+      .addImm(0)
+      .addReg(SrcReg, getKillRegState(isKill))
+      .addMemOperand(MMO)
+      .setMIFlag(Flags);
 }
 
 void PDP11InstrInfo::loadRegFromStackSlot(
     MachineBasicBlock &MBB, MachineBasicBlock::iterator MI, Register DestReg,
     int FrameIdx, const TargetRegisterClass *RC, Register VReg, unsigned SubReg,
     MachineInstr::MIFlag Flags) const {
-  // См. storeRegToStackSlot: MOV_rm — этап E2.4.
-  report_fatal_error("PDP11: loadRegFromStackSlot будет реализован на этапе "
-                     "E2.4 (MOV_rm, план PDP11-STATE.md §4)");
+  // См. storeRegToStackSlot: MOV_rm, X(SP) через FI-базу; проверка
+  // регистра — по операндному классу MOV_rm (RC от CSR-пути — GR16).
+  if (!PDP11::GR16AllocRegClass.contains(DestReg))
+    report_fatal_error("PDP11: loadRegFromStackSlot — только GR16Alloc "
+                       "(спилы GR32Pair — этап E3, §5.2)");
+  if (SubReg)
+    report_fatal_error("PDP11: loadRegFromStackSlot с SubReg — только "
+                       "целые регистры на этапе E2 (§5.2)");
+
+  DebugLoc DL;
+  if (MI != MBB.end())
+    DL = MI->getDebugLoc();
+  MachineFunction &MF = *MBB.getParent();
+  MachineFrameInfo &MFI = MF.getFrameInfo();
+
+  MachineMemOperand *MMO = MF.getMachineMemOperand(
+      MachinePointerInfo::getFixedStack(MF, FrameIdx),
+      MachineMemOperand::MOLoad, MFI.getObjectSize(FrameIdx),
+      MFI.getObjectAlign(FrameIdx));
+
+  BuildMI(MBB, MI, DL, get(PDP11::MOV_rm), DestReg)
+      .addImm(PDP11::AM_IX) // режим 6: X(SP)
+      .addFrameIndex(FrameIdx)
+      .addImm(0)
+      .addMemOperand(MMO)
+      .setMIFlag(Flags);
 }
 
 //===----------------------------------------------------------------------===//
@@ -182,7 +237,41 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case PDP11::BIC_ir:
   case PDP11::CMP_ir:
   case PDP11::BIT_ir:
+  // Подстройка SP пролога/эпилога (E2.4, §7.3): «SUB/ADD #n,SP» —
+  // доп. слово у непосредственного источника.
+  case PDP11::SUBSP_i:
+  case PDP11::ADDSP_i:
     return 4;
+
+  // Память (E2.4): размер по РЕЖИМУ операнда mode — (R) без доп.
+  // слова, @#A/X(R) с доп. словом (§6.2, hasExtWord). База-FI —
+  // будущий X(SP): режим 6, доп. слово есть всегда, независимо от
+  // текущего disp-слота. MOV_im дополнительно несёт доп. слово
+  // непосредственного источника (#imm, режим 27): 4/6 байт.
+  case PDP11::MOV_rm:
+  case PDP11::MOV_mr: {
+    unsigned ModeIdx = MI.getOpcode() == PDP11::MOV_rm ? 1 : 0;
+    const MachineOperand &ModeMO = MI.getOperand(ModeIdx);
+    const MachineOperand &BaseMO = MI.getOperand(ModeIdx + 1);
+    assert(ModeMO.isImm() && "ожидание: операнд mode — imm (тройка cgmem)");
+    // База PC — только синтетические формы (#/@#/rel): у нас @#A
+    // (режим 3); прочее (в т.ч. FI → SP) — обычные режимы.
+    unsigned RegIdx = (BaseMO.isReg() && BaseMO.getReg() == PDP11::R7)
+                          ? PDP11::PCRegIdx
+                          : PDP11::SPRegIdx;
+    return 2 + (PDP11::hasExtWord(ModeMO.getImm(), RegIdx) ? 2 : 0);
+  }
+  case PDP11::MOV_im: {
+    // Операнды [mode, base, disp, imm]: источник #imm — всегда доп.
+    // слово; приёмник-память — по режиму.
+    const MachineOperand &ModeMO = MI.getOperand(0);
+    const MachineOperand &BaseMO = MI.getOperand(1);
+    assert(ModeMO.isImm() && "ожидание: операнд mode — imm (тройка cgmem)");
+    unsigned RegIdx = (BaseMO.isReg() && BaseMO.getReg() == PDP11::R7)
+                          ? PDP11::PCRegIdx
+                          : PDP11::SPRegIdx;
+    return 4 + (PDP11::hasExtWord(ModeMO.getImm(), RegIdx) ? 2 : 0);
+  }
 
   default:
     break;

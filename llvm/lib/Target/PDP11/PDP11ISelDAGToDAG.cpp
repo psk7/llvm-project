@@ -7,13 +7,21 @@
 //===----------------------------------------------------------------------===//
 //
 // Преобразование легализованного SelectionDAG в машинные инструкции
-// PDP-11. Все шаблоны — в PDP11InstrCodeGen.td (PDP11GenDAGISel.inc);
-// Select() на E2.3 — чистый SelectCode: ручной разбор адресов
-// (ComplexPattern addr, §9) появится вместе с формами памяти (E2.4).
+// PDP-11. Шаблоны — в PDP11InstrCodeGen.td (PDP11GenDAGISel.inc);
+// SelectAddr (ComplexPattern addr, §9.1) сворачивает адрес в тройку
+// (mode, base, disp) — этап E2.4:
+//   * FrameIndex±const  → режим 6, база FI (X(SP) подставит PEI, §7.3);
+//   * символ без базы    → @#A (режим 3 через PC, non-PIC §7.4;
+//                          PIC-«A» режимом 67 — E7);
+//   * символ с базой     → X(R) со симв. смещением (режим 6);
+//   * регистр            → (R) при Disp==0 (режим 1), иначе X(R);
+//   * голая константа    → @#A (режим 3, §9.1).
+// Косвенность (SelectAddrDeferred, п.34 ТЗ) и автоинкремент (§10) — E4.
 //
 //===----------------------------------------------------------------------===//
 
 #include "PDP11.h"
+#include "MCTargetDesc/PDP11BaseInfo.h"
 #include "PDP11SelectionDAGInfo.h"
 #include "PDP11TargetMachine.h"
 #include "llvm/CodeGen/SelectionDAG.h"
@@ -38,6 +46,56 @@ using namespace llvm;
 
 namespace {
 
+/// Накапливаемая форма адреса PDP-11 (порт MSP430ISelAddressMode):
+/// база — регистр ИЛИ FrameIndex; смещение — константа и/или символ.
+struct PDP11ISelAddressMode {
+  enum {
+    RegBase,
+    FrameIndexBase
+  } BaseType = RegBase;
+
+  struct {            // This is really a union, discriminated by BaseType!
+    SDValue Reg;
+    int FrameIndex = 0;
+  } Base;
+
+  int16_t Disp = 0;
+  const GlobalValue *GV = nullptr;
+  const char *ES = nullptr;
+  const BlockAddress *BlockAddr = nullptr;
+
+  PDP11ISelAddressMode() = default;
+
+  bool hasSymbolicDisplacement() const {
+    return GV != nullptr || ES != nullptr || BlockAddr != nullptr;
+  }
+
+#if !defined(NDEBUG) || defined(LLVM_ENABLE_DUMP)
+  LLVM_DUMP_METHOD void dump() {
+    errs() << "PDP11ISelAddressMode " << this << '\n';
+    if (BaseType == RegBase && Base.Reg.getNode() != nullptr) {
+      errs() << "Base.Reg ";
+      Base.Reg.getNode()->dump();
+    } else if (BaseType == FrameIndexBase) {
+      errs() << " Base.FrameIndex " << Base.FrameIndex << '\n';
+    }
+    errs() << " Disp " << Disp << '\n';
+    if (GV) {
+      errs() << "GV ";
+      GV->dump();
+      errs() << '\n';
+    } else if (ES) {
+      errs() << "ES ";
+      errs() << ES << '\n';
+    } else if (BlockAddr) {
+      errs() << "BlockAddr ";
+      BlockAddr->dump();
+      errs() << '\n';
+    }
+  }
+#endif
+};
+
 class PDP11DAGToDAGISel : public SelectionDAGISel {
 public:
   PDP11DAGToDAGISel() = delete;
@@ -45,10 +103,19 @@ public:
   PDP11DAGToDAGISel(PDP11TargetMachine &TM, CodeGenOptLevel OptLevel)
       : SelectionDAGISel(TM, OptLevel) {}
 
+private:
+  bool MatchAddress(SDValue N, PDP11ISelAddressMode &AM);
+  bool MatchWrapper(SDValue N, PDP11ISelAddressMode &AM);
+  bool MatchAddressBase(SDValue N, PDP11ISelAddressMode &AM);
+
   // Шаблоны из PDP11InstrCodeGen.td.
   #include "PDP11GenDAGISel.inc"
 
+  // Основной вход: целевые хуки, не покрываемые шаблонами.
   void Select(SDNode *N) override;
+
+  /// ComplexPattern addr (§9.1): адрес → (mode, base, disp).
+  bool SelectAddr(SDValue N, SDValue &Mode, SDValue &Base, SDValue &Disp);
 };
 
 class PDP11DAGToDAGISelLegacy : public SelectionDAGISelLegacy {
@@ -67,7 +134,7 @@ INITIALIZE_PASS(PDP11DAGToDAGISelLegacy, DEBUG_TYPE, PASS_NAME, false, false)
 
 /// Фабрика legacy-прохода (TargetPassConfig::addInstSelector).
 FunctionPass *llvm::createPDP11ISelDag(PDP11TargetMachine &TM,
-                                      CodeGenOptLevel OptLevel) {
+                                       CodeGenOptLevel OptLevel) {
   return new PDP11DAGToDAGISelLegacy(TM, OptLevel);
 }
 
@@ -78,8 +145,167 @@ PDP11ISelDAGToDAGPass::PDP11ISelDAGToDAGPass(PDP11TargetMachine &TM,
     : SelectionDAGISelPass(
           std::make_unique<PDP11DAGToDAGISel>(TM, OptLevel)) {}
 
+/// MatchWrapper — свернуть PDP11ISD::Wrapper (GlobalAddress /
+/// ExternalSymbol / BlockAddress; продюсер — PDP11ISelLowering, §7.4)
+/// в символьное смещение адреса. Канон MSP430MatchWrapper.
+bool PDP11DAGToDAGISel::MatchWrapper(SDValue N,
+                                     PDP11ISelAddressMode &AM) {
+  // Если смещение уже символическое — второй символ не вместить
+  // (одно доп. слово, §6.1).
+  if (AM.hasSymbolicDisplacement())
+    return true;
+
+  SDValue N0 = N.getOperand(0);
+
+  if (const auto *G = dyn_cast<GlobalAddressSDNode>(N0)) {
+    AM.GV = G->getGlobal();
+    AM.Disp += G->getOffset();
+  } else if (const auto *S = dyn_cast<ExternalSymbolSDNode>(N0)) {
+    AM.ES = S->getSymbol();
+  } else {
+    AM.BlockAddr = cast<BlockAddressSDNode>(N0)->getBlockAddress();
+  }
+  return false;
+}
+
+/// MatchAddressBase — добавить узел как регистровую базу без рекурсии.
+bool PDP11DAGToDAGISel::MatchAddressBase(SDValue N,
+                                         PDP11ISelAddressMode &AM) {
+  // База уже занята?
+  if (AM.BaseType != PDP11ISelAddressMode::RegBase ||
+      AM.Base.Reg.getNode())
+    return true;
+
+  // По умолчанию — регистровая база.
+  AM.BaseType = PDP11ISelAddressMode::RegBase;
+  AM.Base.Reg = N;
+  return false;
+}
+
+/// MatchAddress — рекурсивный сбор адреса (канон MSP430MatchAddress):
+/// Constant → Disp; Wrapper → символ; FrameIndex → база-FI; ADD —
+/// оба операнда; «X|C» как «X+C», если у X гарантированно пусты биты C.
+bool PDP11DAGToDAGISel::MatchAddress(SDValue N, PDP11ISelAddressMode &AM) {
+  LLVM_DEBUG(errs() << "MatchAddress: "; AM.dump());
+
+  switch (N.getOpcode()) {
+  default:
+    break;
+  case ISD::Constant: {
+    int64_t Val = cast<ConstantSDNode>(N)->getSExtValue();
+    AM.Disp += Val;
+    return false;
+  }
+
+  case PDP11ISD::Wrapper:
+    if (!MatchWrapper(N, AM))
+      return false;
+    break;
+
+  case ISD::FrameIndex:
+    if (AM.BaseType == PDP11ISelAddressMode::RegBase &&
+        AM.Base.Reg.getNode() == nullptr) {
+      AM.BaseType = PDP11ISelAddressMode::FrameIndexBase;
+      AM.Base.FrameIndex = cast<FrameIndexSDNode>(N)->getIndex();
+      return false;
+    }
+    break;
+
+  case ISD::ADD: {
+    PDP11ISelAddressMode Backup = AM;
+    if (!MatchAddress(N.getNode()->getOperand(0), AM) &&
+        !MatchAddress(N.getNode()->getOperand(1), AM))
+      return false;
+    AM = Backup;
+    if (!MatchAddress(N.getNode()->getOperand(1), AM) &&
+        !MatchAddress(N.getNode()->getOperand(0), AM))
+      return false;
+    AM = Backup;
+
+    break;
+  }
+
+  case ISD::OR:
+    // «X | C» как «X + C», если у X биты C гарантированно нулевые.
+    if (const auto *CN = dyn_cast<ConstantSDNode>(N.getOperand(1))) {
+      PDP11ISelAddressMode Backup = AM;
+      int64_t Offset = CN->getSExtValue();
+      if (!MatchAddress(N.getOperand(0), AM) &&
+          // Смещение не должно было забрать GV-адрес.
+          AM.GV == nullptr &&
+          // Проверка: (X & C) == 0.
+          CurDAG->MaskedValueIsZero(N.getOperand(0), CN->getAPIntValue())) {
+        AM.Disp += Offset;
+        return false;
+      }
+      AM = Backup;
+    }
+    break;
+  }
+
+  return MatchAddressBase(N, AM);
+}
+
+/// SelectAddr — ComplexPattern addr (§9.1): возвращает тройку операндов
+/// (mode, base, disp) для cgmem-слота инструкции.
+bool PDP11DAGToDAGISel::SelectAddr(SDValue N, SDValue &Mode, SDValue &Base,
+                                    SDValue &Disp) {
+  PDP11ISelAddressMode AM;
+
+  if (MatchAddress(N, AM))
+    return false;
+
+  SDLoc DL(N);
+
+  // Символ: без базы — абсолютный @#A (режим 3 через PC; non-PIC §7.4,
+  // PIC-относительный «A» режимом 67 — E7), с базой — X(R) со симв.
+  // смещением (режим 6).
+  if (AM.hasSymbolicDisplacement()) {
+    if (AM.BaseType == PDP11ISelAddressMode::RegBase &&
+        AM.Base.Reg.getNode()) {
+      Mode = CurDAG->getTargetConstant(PDP11::AM_IX, DL, MVT::i16);
+      Base = AM.Base.Reg;
+    } else {
+      Mode = CurDAG->getTargetConstant(PDP11::AM_AID, DL, MVT::i16);
+      Base = CurDAG->getRegister(PDP11::R7, MVT::i16); // PC
+    }
+
+    Disp =
+        AM.GV ? CurDAG->getTargetGlobalAddress(AM.GV, DL, MVT::i16, AM.Disp)
+      : AM.ES ? CurDAG->getTargetExternalSymbol(AM.ES, MVT::i16)
+              : CurDAG->getTargetBlockAddress(AM.BlockAddr, MVT::i16);
+    return true;
+  }
+
+  // FrameIndex: X(SP) — режим 6, базу подставит eliminateFrameIndex
+  // (§7.3), смещение — соседний disp-слот.
+  if (AM.BaseType == PDP11ISelAddressMode::FrameIndexBase) {
+    Mode = CurDAG->getTargetConstant(PDP11::AM_IX, DL, MVT::i16);
+    Base = CurDAG->getTargetFrameIndex(AM.Base.FrameIndex, MVT::i16);
+    Disp = CurDAG->getSignedTargetConstant(AM.Disp, DL, MVT::i16);
+    return true;
+  }
+
+  // Голая константа-адрес: @#const (§9.1: «@#A — константа или
+  // глобальный адрес в non-PIC»).
+  if (!AM.Base.Reg.getNode()) {
+    Mode = CurDAG->getTargetConstant(PDP11::AM_AID, DL, MVT::i16);
+    Base = CurDAG->getRegister(PDP11::R7, MVT::i16); // PC
+    Disp = CurDAG->getSignedTargetConstant(AM.Disp, DL, MVT::i16);
+    return true;
+  }
+
+  // Регистровая база: (R) при Disp==0 (режим 1, короче на слово),
+  // иначе X(R) (режим 6).
+  Mode = CurDAG->getTargetConstant(
+      AM.Disp == 0 ? PDP11::AM_IR : PDP11::AM_IX, DL, MVT::i16);
+  Base = AM.Base.Reg;
+  Disp = CurDAG->getSignedTargetConstant(AM.Disp, DL, MVT::i16);
+  return true;
+}
+
 void PDP11DAGToDAGISel::Select(SDNode *N) {
-  // Целевые хуки выбора (Wrapper в режимы адресации §7.4, сложные
-  // адреса §9) — с формами памяти на E2.4; пока всё решают шаблоны.
+  // Адресация собирается ComplexPattern'ом addr (SelectAddr выше);
+  // индексные загрузки/автоинкремент (§10) — E4. Остальное — шаблоны.
   SelectCode(N);
 }

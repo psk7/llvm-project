@@ -4,19 +4,20 @@
 > или в новом чате. ТЗ и проектные решения — в `PDP11.md` (единый источник истины,
 > журнал решений §20). Исходная постановка — `PDPTASK.md`.
 >
-> Контрольная точка обновлена: **2026-12-14 — ШАГ E2.3 ЗАВЕРШЁН
-> (СЕЛЕКЦИЯ: «ret» → `rts PC`, арифметика i16 → ADD/BIS;
-> CodeGen-формы PDP11InstrCodeGen.td + InstrMapping «CodeGenToMC»;
-> минимальный PDP11ISelLowering (раньше плана E2.4 — требование
-> ExpandIRInstsPass); селектор; реальный copyPhysReg; оба пайплайна
-> llc (-enable-new-pm подключён); MachineVerifier в каждом
-> CodeGen-тесте; round-trip llc→objdump сверен; регрессия 1114 —
-> 0 провалов)** — итог §3.7, решения/отступления — журнал PDP11.md §20
-> (запись E2.3, включая решение по машинным ветвям и ГРАБЛЮ
-> «всесъедающий паттерн-копия»).
-> **Дальше — ШАГ E2.4 (ISelLowering полноценно: легализация с
-> Custom-диагностиками, константы, GlobalAddress→Wrapper, load/store
-> i16 → формы _rm/_mr + спилы MOV_mr/rm; §4 этого файла).
+> Контрольная точка обновлена: **2026-12-14 — ШАГ E2.4 ЗАВЕРШЁН
+> (ЛЕГАЛИЗАЦИЯ/ПАМЯТЬ: load/store i16 локалов и глобалов дают
+> осмысленный код — `mov 0(SP),R0`, `mov @#g,R0`; ComplexPattern addr
+> → тройка cgmem (mode,base,disp); GlobalAddress/ExternalSymbol/
+> BlockAddress → Wrapper (продюсеры); Custom-диагностики i32/i64
+> ADD/SUB/CMP «до E3» фатально; bool 0/1 §7.6; спилы MOV_mr/rm —
+> ограничение E2.3 «≥2 живых → fatal» СНЯТО; минимальный пролог/эпилог
+> «SUB/ADD #n,SP» (раньше E2.6 — иначе критерий «локальные»
+> недостижим); формы MOV_rm/mr/im + SUBSP_i/ADDSP_i; round-trip сверен
+> по байтам; регрессия 1117 — 0 провалов)** — итог §3.8, решения/
+> отступления — журнал PDP11.md §20 (запись E2.4).
+> **Дальше — ШАГ E2.5 (ветвления: BR_CC → CMP/BIT + Bcc_cg,
+> BranchRelaxation; §4 этого файла; решение о CodeGen-only ветвях уже
+> зафиксировано в §20 записью E2.3).
 > Выполнение — по одному шагу за сессию, с фиксацией и остановкой.**
 
 ---
@@ -501,6 +502,116 @@ E2.6); аргументы/результаты сверх одиночного i
 паттерны (BR_CC) — E2.5; MOV_mr/rm (спилы+load/store) — E2.4;
 полные CC — E2.6; CFI-прологи — E2.6; фолды INC/DEC/CLR — E4.
 
+### 3.8 ИТОГ ШАГА E2.4 — ЛЕГАЛИЗАЦИЯ И ПАМЯТЬ (2026-12-14)
+
+**TD (`PDP11InstrCodeGen.td`):**
+- **ComplexPattern `addr`** (§9.1) — 3 выхода SelectAddr;
+  операнд-класс **`cgmem`** = тройка MI-операндов
+  `(i16imm mode, GR16 base, i16imm disp)` (MIOperandInfo — DAG-форма,
+  строкочная в LLVM 23 отклонена): mode 1=(R)/3=@#A/6=X(R); base —
+  регистр GR16 (включая PC для абсолютных) ЛИБО FrameIndex (X(SP)
+  подставит eliminateFrameIndex — disp-слот СЛЕДУЮЩИЙ за base, что и
+  требует готовый с E2.2 eliminateFrameIndex); disp — imm или
+  символ (TargetGA/ES/BA).
+- Формы: **MOV_rm** (load i16), **MOV_mr** (store i16), **MOV_im**
+  («MOV #imm,mem» — запись константы: регистровый слот $src НЕ
+  МОЖЕТ захватить голый Constant — без формы селектор даёт
+  «Cannot select store»; канон MSP430 MOV16mc), **SUBSP_i/ADDSP_i**
+  (пролог «SUB/ADD #n,SP»; SP/PSW — неявные Defs/Uses, канон
+  ADJCALLSTACK — верификатор допускает резерв §5 п.56). MCRel-строки
+  отношения: MOV_rm/mr/im→MOV, SUBSP_i→SUB, ADDSP_i→ADD (44 строки).
+- Wrapper-паттерны MOV_ir (E2.3) — продюсеры теперь есть (ниже).
+
+**C++:**
+- `PDP11ISelLowering`: `setBooleanContents(ZeroOrOneBooleanContent)`
+  (§7.6); GlobalAddress/ExternalSymbol/BlockAddress i16 → Custom с
+  продюсерами **Wrapper** (LowerGlobalAddress: TargetGA(+offs)→
+  Wrapper — канон MSP430); **ADD/SUB/SETCC/BR_CC i32/i64 → Custom с
+  фатальной диагностикой «до E3»**: ADD/SUB перехватывает
+  `ReplaceNodeResults` (типовой легализатор ExpandIntegerResult →
+  CustomLowerNode(LegalizeResult=true); база — llvm_unreachable),
+  SETCC/BR_CC — `LowerOperation` через LowerOperationWrapper
+  (расширение операндов); подтверждено разведкой: генерик иначе даёт
+  SETCC/select_cc-цепочки (не ADC §7.4) и уходит в «Cannot select
+  store» глубже. Незарегистрированное → пустой результат (генерик).
+- `PDP11ISelDAGToDAG`: **SelectAddr** — порт MSP430MatchAddress/
+  Wrapper/AddressBase (структура AM: RegBase|FrameIndexBase, int16
+  Disp, GV/ES/BlockAddr; без CP/JT — продюсеров на E2.4 нет);
+  итог: символ без базы → @#A (mode 3, base-PC), с базой → X(R);
+  FI → mode 6/FI/disp; голая константа → @#A; регистр → (R) при
+  Disp==0 (короче на слово), иначе X(R); «X|C» при обнуляемых битах.
+- `PDP11InstrInfo`: **спилы реальны** — store/loadRegFromStackSlot →
+  MOV_mr/MOV_rm (mode 6 + FI + disp 0 + MMO; проверка ПО РЕГИСТРУ
+  `GR16AllocRegClass.contains`, НЕ по RC: дефолтный CSR-путь PEI
+  передаёт getMinimalPhysRegClass=GR16, RA — GR16Alloc);
+  getInstSizeInBytes: память — по режиму (mode 1 без доп. слова,
+  3/6/7 с), MOV_im = 4/6 (доп. слово #imm ВСЕГДА — грабля размера,
+  см. §5 п.58), SUBSP/ADDSP_i = 4.
+- `PDP11MCInstLower`: хелпер LowerExt (imm|символ → доп. слово),
+  AppendGenOpMem (тройка → GenOp), случаи MOV_rm/mr/im (порядок
+  аппаратный src,dst), SUBSP/ADDSP_i (src #amt режим 27, dst SP
+  режим 0).
+- `PDP11FrameLowering`: **минимальный пролог/эпилог** — `SUB
+  #StackSize,SP` (вставка от MBB.begin(), ДО CSR-сохранений: те
+  кладут значения X(SP)-слотам) / `ADD #StackSize,SP` (перед RET,
+  ПОСЛЕ CSR-восстановлений — читают низкий кадр); hasFP и кадр
+  >0xFFFF — честные fatal; пустой кадр — по-прежнему пустой пролог.
+  ПОЛНЫЙ пролог §7.3 (PUSH-CSR через spillCalleeSavedRegisters,
+  TST -(SP), CFI, FP=R5) — E2.6: CSR сейчас сохраняет ДЕФОЛТНЫЙ
+  механизм PEI (слоты + MOV_mr/rm).
+
+**Решения/отступления — ПОДРОБНО в PDP11.md §20 (запись E2.4).**
+Ключевое: (1) **минимальный SUB/ADD SP-пролог на E2.4, а не E2.6** —
+критерий «локальные i16 дают осмысленный код» недостижим без
+выделения кадра (X(SP)-смещения eliminateFrameIndex включают
+StackSize — без SUB они указывают в кадр вызывающего); (2) **MOV_im**
+— не названная планом форма, без неё store const не селектируется;
+(3) PC в base-слоте cgmem (абсолютный @#A) — класс GR16 содержит
+R7, явное использование резерва верификатором exempt
+(MachineVerifier.cpp:3077, liveness — только для не-резерва);
+(4) комментарий E2.3 «and/or/xor — E2.4» исправлен: владелец E3
+(§9: BIC-BIC-последовательности и XOR-EIS — многоинструкционная
+селекция, не single-Pat).
+
+**Проверено (контрольная сборка, полные пути):**
+- Префлайт PDP11CommonTableGen: cgmem/SelectAddr-клей в
+  GenDAGISel.inc (3 выхода), MCID MOV_rm MayLoad / MOV_mr,im
+  MayStore, 44 строки CodeGenToMC.
+- Локалы (-O0, честный FI-путь): `sub #2,SP; mov R0,0(SP);
+  mov 0(SP),R0; add #3,R0; add #2,SP; rts PC`; глобалы:
+  `mov @#g,R0` / `mov R0,@#g` / `mov #52,@#g` (42₁₀=52₈) /
+  `mov @#1000,R0` (512=1000₈, голая константа §9.1); указатель:
+  `mov @R0,R0`, `mov #7,@R0` (режим 1); Wrapper-материализация:
+  `mov #g16,R0` (ptrtoint).
+- **CSR-спил (≥2 живых)**: `sub #2,SP; mov R1,0(SP) [Folded Spill];
+  mov @#g,R1; add R1,R1; add R1,R0; mov 0(SP),R1 [Reload];
+  add #2,SP; rts PC` — ограничение E2.3 СНЯТО, verify чист.
+- Диагностики i32/i64: ADD → «этап E3 (цепочки ADD/ADC...)»,
+  сравнение → «этап E3 (пословные CMP...)» — ДО генерика.
+- Round-trip байты сверены (§1.3): `c6 e5 02 00`=SUB #2,SP;
+  `f6 15 07 00 00 00`=MOV #7,0(SP) (6 байт!); `80 1d 00 00`;
+  `c0 17 00 00`=MOV @#,R0; `df 15 2a 00 00 00`=MOV #52,@#;
+  `00 12`=MOV @R0,R0; `c8 15 07 00`; `c0 15 ff ff`=MOV #-1.
+- Тесты `CodeGen/PDP11/{load-store,globals-access,consts}.ll` PASS;
+  MachineVerifier в КАЖДОМ RUN; new-PM путь тоже зелёный.
+- Регрессия 1117 — **0 провалов** (55 Unsupported + 1 XFAIL прежние);
+  сборка 0 предупреждений MSVC.
+
+**Известные границы шага (все — честные «Cannot select»/fatal,
+не крэши):** br_cc/SETCC i8/i16 — E2.5; and/xor — E3 (§9);
+сдвиги/MUL — E3; байтовые load/store (MOVB, §7.5) — E3: разведкой
+подтверждено — генерик НЕ превращает их молча в i16-слово (zextload/
+truncstore i8 остаются честным «Cannot select»); аргументы/результаты
+сверх одиночного i16 — E2.6; вызовы — E2.6; `.cfi_startproc` без
+CFI-строк (def_cfa/offset) — E2.6; X(R) с симв. смещением и @-косв.
+(§9.1 deferred) — E4; SelectAddr не сворачивает reg+reg (нет режима)
+— честный отказ селекции.
+
+**Осознанно отложено (владельцы по плану §4):** BR_CC → CMP/BIT +
+Bcc_cg — E2.5; PUSH-форма CSR/TST -(SP)/CFI/FP — E2.6; полные CC —
+E2.6; RMW-память как операнд арифметики (ADD_rm…) — E3 (§9);
+фолды INC/DEC/CLR — E4.
+
 ---
 
 ## 4. ПЛАН ЭТАПА E2 — CodeGen минимальный (выполняется по шагам)
@@ -615,25 +726,16 @@ E2.6); аргументы/результаты сверх одиночного i
   i16 → ADD/…; round-trip: llc → objdump -d; verify чист.
 - Тесты: `CodeGen/PDP11/{ret,arith-i16}.ll`.
 
-### E2.4 — ISelLowering: легализация, константы, load/store i16
-- `PDP11ISelLowering.{h,cpp}` — НАПОЛНИТЬ (минимальный каркас создан
-  на E2.3, см. §3.7/§20 — ExpandIRInstsPass требует TL до ISel):
-  наборы действий (рамки §7.4 поверх дефолтов E2.3: ADD/SUB/CMP
-  i32/i64 — Custom с диагностикой «до E3», фатально НЕ молча);
-  `setBooleanContents(ZeroOrOneBooleanContent)` (§7.6).
-- Константы: Imm → MOV #imm — ПАТТЕРН УЖЕ РАБОТАЕТ (E2.3, MOV_ir);
-  помнить про assert эмиттера и imm-диагностику E1.6.
-- GlobalAddress/ExternalSymbol → Wrapper → MOV_ir (продюсер
-  LowerGlobalAddress; паттерны E2.3 готовы) — режим 27 «#sym»
-  (non-PIC, §7.4; 67 PC-rel — PIC/E7) и адресная арифметика (GA+offs).
-- load/store i16: (FI, offs) → X(SP) через eliminateFrameIndex;
-  глобал → PC-rel/абсолют; паттерны MOVrm/MOVmr (ComplexPattern addr
-  §9 — режимы 1–7) + спилы storeRegToStackSlot/loadRegFromStackSlot
-  (снимают ограничение E2.3 «≥2 живых значений → fatal»);
-  extload/truncstore i8 — НЕТ (i8 продвигается; байтовые — E3, §7.5).
-- КРИТЕРИЙ: функции с локальными/глобальными i16 (load/store/arith)
-  дают осмысленный код; verify; objdump round-trip.
-- Тесты: `CodeGen/PDP11/{load-store,consts,globals-access}.ll`.
+### E2.4 — ISelLowering: легализация, константы, load/store i16 —
+✅ ВЫПОЛНЕН 2026-12-14 (итог §3.8; решения/отступления — §20: минимальный
+SUB/ADD SP-пролог раньше E2.6, форма MOV_im, SUBSP_i/ADDSP_i, PC в
+base-слоте cgmem для @#A). Состав по плану: Custom-диагностики
+i32/i64 ADD/SUB/CMP «до E3» (ReplaceNodeResults/LowerOperation —
+фатально до генерик-расщепления); setBooleanContents §7.6;
+GA/ES/BA → Wrapper (продюсеры; SelectAddr сворачивает в @#A/X(R));
+load/store i16 → MOV_rm/mr/im через ComplexPattern addr (тройка
+cgmem mode,base,disp); спилы MOV_mr/rm (ограничение «≥2 живых»
+снято); тесты {load-store,consts,globals-access}.ll — 1117, 0 провалов.
 
 ### E2.5 — Ветвления: BR/Bcc + штатный BranchRelaxation
 - Паттерны: `br` → BR_cg (уже с E2.3); brcond с (setcc …) — i1 НЕ
@@ -647,6 +749,8 @@ E2.6); аргументы/результаты сверх одиночного i
   уровня, BR_cg → JMP (MC-слой BRCC_FAR уже умеет остальное —
   переиспользовать схему). РЕШЕНИЕ «машинные ветви = CodeGen-only
   опкоды (BR_cg/Bcc_cg)» УЖЕ зафиксировано в §20 (запись E2.3).
+  Размеры ветвей и окружения — getInstSizeInBytes (память-формы
+  E2.4 уже учтены, включая 6-байтовый MOV_im).
 - КРИТЕРИЙ: if/while/&&/||; релаксация: функция с длинной цепочкой
   блоков (большой switch/много if в IR) — дальний Bcc расширен,
   код собрался, objdump корректен.
@@ -666,13 +770,18 @@ E2.6); аргументы/результаты сверх одиночного i
   [ПРЕДЛОЖЕНО] — сделать сразу); ADJCALLSTACKDOWN/UP → SUB/ADD/TST/CMP;
   CSR-маска вызова — по типу результата вызываемого (§7.2, единственное
   C++-место ABI); LowerReturn: RetCC → R0..R3; RET → RTS PC.
-- `PDP11FrameLowering.{h,cpp}` (§7.3): пролог/эпилог (CSR —
-  MOV Rn,-(SP) / MOV (SP)+,Rn; локалы SUB #n,SP, n=2 → TST -(SP),
-  n=4 → CMP -(SP),-(SP)); hasFP=false по умолчанию, но alloca/VLA и
-  frame-pointer=all → R5=FP (§7.3 — мало кода, сделать сразу);
-  eliminateFrameIndex c SPAdj; CFI сразу (.cfi_def_cfa SP,2,
-  .cfi_offset — §7.3, дёшево, нужно E7/E8); naked (§7.9) — пустой
-  пролог/эпилог.
+- `PDP11FrameLowering.{h,cpp}` (§7.3): ПОЛНЫЙ пролог/эпилог — CSR
+  через «MOV Rn,-(SP)»/spillCalleeSavedRegisters и «MOV (SP)+,Rn»
+  (сейчас — дефолтный механизм PEI: слоты + MOV_mr/rm, работает
+  с E2.4; SUB/ADD #n,SP уже есть — SUBSP_i/ADDSP_i, минимальный
+  пролог E2.4); локалы: n=2 → TST -(SP), n=4 → CMP -(SP),-(SP)
+  [ПРЕДЛОЖЕНО]; hasFP=false по умолчанию, но alloca/VLA и
+  frame-pointer=all → R5=FP (§7.3 — мало кода, сделать сразу;
+  сейчас hasFP — честный fatal); eliminateFrameIndex c SPAdj (уже
+  реализован §7.3 с E2.2, полная проверка — здесь); CFI сразу
+  (.cfi_def_cfa SP,2, .cfi_offset — §7.3, дёшево, нужно E7/E8;
+  сейчас .cfi_startproc/endproc эмитятся без CFI-строк); naked
+  (§7.9) — пустой пролог/эпилог.
 - КРИТЕРИЙ: полный ABI-цикл (аргументы/вызовы/локалы; вызов из вызова);
   verify; objdump round-trip; ДВОЙНАЯ проверка синтаксиса: вывод llc
   `-filetype=asm` прогоняется через наш llvm-mc и сравнивается.
@@ -766,6 +875,23 @@ E2.6); аргументы/результаты сверх одиночного i
   storeRegToStackSlot для CSR → честный fatal до E2.4/E2.6: lit-тесты
   селекции обязаны держать ОДНО живое промежуточное значение (rr-
   формы подтверждать MIR-трейсом до появления спилов/прологов).
+  **СНЯТО на E2.4:** спилы MOV_mr/rm + минимальный SUB/ADD #n,SP-пролог
+  работают (тест globals-access.ll @two); «≥2 живых» больше не
+  ограничение тестов.
+- **ПОДТВЕРЖДЕНО E2.4 (грабля плана):** критерий «локальные i16 дают
+  осмысленный код» НЕДОСТИЖИМ без выделения кадра: eliminateFrameIndex
+  считает адрес слота как ObjectOffset+2+StackSize (от ВХОДНОГО SP) —
+  без «SUB #n,SP» в прологе все X(SP)-обращения указывают в кадр
+  ВЫЗЫВАЮЩЕГО (порча аргументов/данных). Минимальный пролог перенесён
+  с E2.6 на E2.4 (SUBSP_i/ADDSP_i); полный §7.3 — по плану на E2.6.
+- **ПОДТВЕРЖДЕНО E2.4:** запись КОНСТАНТЫ в память требует отдельной
+  формы «MOV #imm,mem» (MOV_im): регистровый слот $src паттерна
+  `(store GR16:$src, addr)` НЕ захватывает голый Constant-узел →
+  «Cannot select store» (канон MSP430: их MOV16mc). Материализация
+  MOV_ir под store НЕ происходит автоматически — у константы нет
+  определяющего паттерна. Отдельно: размер MOV_im — 4/6 байт (доп.
+  слово #imm у ИСТОЧНИКА + память приёмника) — не забыть в
+  getInstSizeInBytes (грабля §5 п.58).
 ---
 
 ## 5. Уроки TableGen/API LLVM 23 (чтобы не наступить повторно)
@@ -1050,6 +1176,43 @@ E2.6); аргументы/результаты сверх одиночного i
      -O0 → fast RA назначает callee-saved → PEI зовёт
      storeRegToStackSlot (CSR) — тесты селекции обязаны держать
      одно живое промежуточное значение до E2.4/E2.6.
+ 57. **Custom-легализация на НЕЛЕГАЛЬНОМ типе расщепляется на ДВА
+     хука** (LegalizeTypes.cpp:47/2134/3220/5800 — все четыре входа
+     сначала зовут CustomLowerNode): узел с нелегальным РЕЗУЛЬТАТОМ
+     (ADD/SUB i32) → `ReplaceNodeResults` (ExpandIntegerResult →
+     CustomLowerNode(LegalizeResult=true); БАЗА — llvm_unreachable
+     «not implemented for this target» — переопределять обязательно);
+     узел с нелегальными ОПЕРАНДАМИ и легальным результатом (SETCC/
+     BR_CC i32 — результат по умолчанию getSetCCResultType =
+     getPointerTy = i16) → `LowerOperation` через LowerOperationWrapper
+     (ExpandIntegerOperand → CustomLowerNode(false); база LowerOperation
+     просто abort'ит). Диагностический приём E2.4: оба хука дают
+     фатальные сообщения «до E3» ДО генерик-расщепления (генерик для
+     ADD i32 строит SETCC/zext-цепочки вместо ADC — семантически
+     верно, но нецелево и умирает позже «Cannot select»).
+     Незарегистрированный узел → вернуть ПУСТОЙ результат → генерик
+     (канон MSP430 LowerOperation default: return SDValue()).
+ 58. **Размер инструкции с НЕПОСРЕДСТВЕННЫМ ИСТОЧНИКОМ + памятью
+     приёмника: «2 + 2×(доп. слова КАЖДОГО операнда)»** —
+     getInstSizeInBytes обязан считать ОБА: MOV_im «MOV #imm,mem» =
+     2 + 2 (#imm, режим 27) + 2×(память: mode 1 — 0, @#A/X(R) — 2) →
+     4/6 байт. Поймано objdump'ом (f6 15 07 00 00 00), до — таблица
+     занижала на слово (BranchRelaxation E2.5 считал бы неверно).
+     Плюс уроки E2.4-спилов: (а) дефолтный CSR-путь PEI
+     (TargetFrameLoweringImpl.cpp:199) передаёт в storeRegToStackSlot
+     `TRI->getMinimalPhysRegClass(Reg)` = КАНОНИЧЕСКИЙ класс (у нас
+     GR16, все 8), а RA — класс аллокации (GR16Alloc): проверка «if
+     (RC == &…AllocRegClass)» ЗАВЕДОМО роняет CSR — проверять
+     `RegClass.contains(Reg)` ПО РЕГИСТРУ; (б) MIOperandInfo в LLVM 23
+     — ТОЛЬКО dag-форма `(ops …)`, строкочная «(ops …)» отклоняется
+     («Field 'MIOperandInfo' of type 'dag' is incompatible»); (в)
+     MachinePointerInfo живёт в MachineMemOperand.h (отдельного
+     MachinePointerInfo.h НЕТ — C1083); (г) явное использование
+     ЗАРЕЗЕРВИРОВАННОГО регистра (PC в base-слоте cgmem для @#A)
+     верификатору допустимо: liveness проверяется только для
+     не-резерва (MachineVerifier.cpp:3077 «Reg.isPhysical() &&
+     !isReserved(Reg)»), а класс операнда обязан содержать R7 —
+     базовый слот cgmem типируется каноническим GR16 (R0..R7).
 ---
 
 ## 6. Управление сессии
@@ -1102,10 +1265,22 @@ E2.6); аргументы/результаты сверх одиночного i
   C2039/C2065 в новых TU), pdp11-e23-lit-new.log (3 теста),
   pdp11-e23-regression.log (1114, 0 провалов). Трейс матча:
   `llc -debug-only=isel -stop-after=finalize-isel`.
+- **Репро E2.4**: `F:\etc\temp\opencode\e24-survey.ll` (разведка ДО
+  правок — базовые линии честных отказов E2.3) и e24-{load-g16,
+  load-local,load-g8,store-g8,ga-addr,add-i32,add-i32b,add-i32v,
+  cmp-i32,cmp-i32v}.{ll,s} (эволюция: i8-память остаётся честным
+  «Cannot select» — НЕ превращается в слово; i32/64 — диагностики
+  «до E3»), e24-local-o0.ll (локалы -O0 — полный FI-путь), e24-csr.ll
+  (два живых → CSR-спил; первая итерация поймала граблю RC=GR16 от
+  CSR-пути — §5 п.58а), e24-edges.ll (MOV_im/@R0/@#1000/ptr-аргумент),
+  e24-consts.ll (граничные imm), e24-load-store.ll/.s/.o и
+  e24-globals-access.ll/.s/.o (черновики-источники тестов + байты),
+  e24-load-g16.{s,o,mir} (MIR-тройка MOV_rm 3,$r7,@g16),
+  pdp11-e24-regression.log (1117, 0 провалов).
 - **Git**: этапы E0–E1.7 закоммичены пользователем поэтапно
   (8ecca1f9b8bd, 7ff18d995ca6, ab4937f9a2f1, 558038307c35, c2e910206868);
-  **E2.1+E2.2+E2.3 ожидают коммита пользователем (по одному коммиту
-  на шаг или вместе — на усмотрение):** E2.1 — 13 новых файлов
+  **E2.1+E2.2+E2.3+E2.4 ожидают коммита пользователем (по одному
+  коммиту на шаг или вместе — на усмотрение):** E2.1 — 13 новых файлов
   (TargetMachine/Subtarget/SelectionDAGInfo/TTI/AsmPrinter/MCInstLower/
   PDP11.h/PDP11InstrCodeGen.td + тест CodeGen/PDP11/globals.ll),
   правки CMakeLists/PDP11.td/MCTargetDesc.h/PDP11MCAsmInfo{.h,.cpp}/
@@ -1122,6 +1297,13 @@ E2.6); аргументы/результаты сверх одиночного i
   PDP11MCRel)/PDP11.h/PDP11AsmPrinter.cpp/PDP11InstrInfo{.h,.cpp}/
   PDP11MCInstLower.cpp/PDP11Subtarget{.h,.cpp}/
   PDP11TargetMachine{.h,.cpp}/CMakeLists, globals.ll (верификатор);
+  E2.4 — НОВЫХ файлов нет (все правки в существующих):
+  PDP11InstrCodeGen.td (cgmem/addr/MOV_rm,mr,im/SUBSP_i/ADDSP_i),
+  PDP11ISelLowering{.h,.cpp} (действия/Wrapper-продюсеры/
+  ReplaceNodeResults), PDP11ISelDAGToDAG.cpp (SelectAddr),
+  PDP11InstrInfo.cpp (спилы/размеры), PDP11MCInstLower.cpp (GenOp
+  памяти/SP-формы), PDP11FrameLowering.cpp (минимальный пролог),
+  + тесты CodeGen/PDP11/{load-store,globals-access,consts}.ll;
   плюс фиксации — PDP11-STATE.md, PDP11.md §20, README таргета.
   Пользовательская сборка (CLion) с E2.1
   содержит LLVMPDP11CodeGen (перегенерация CMake автоматически), llc там

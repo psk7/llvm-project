@@ -86,6 +86,27 @@ class PDP11CG<dag outs, dag ins, string asm, list<dag> pattern> : Instruction {
 // ссылку на символ блока (канонический операнд PDP11BrTarget).
 def cgbrtarget : Operand<OtherVT>;
 
+// Операнд «память» CodeGen (§6.1 п.2, класс «m») — тройка MI-операндов
+// (mode, base, disp), производимая ComplexPattern addr (SelectAddr):
+//   * mode — код режима (imm): 1 = (R) при Disp==0 (без доп. слова);
+//     3 = @#A — абсолютный non-PIC (§7.4; base несёт PC); 6 = X(R);
+//     (косвенность @X(R)/@(R)+ и автоинк/автодек pi/pd — §9/E4);
+//   * base — базовый регистр класса GR16 (R0..R7: slot принимает
+//     SP после eliminateFrameIndex и PC — носитель синтетических
+//     форм @#A/rel); ДО eliminateFrameIndex здесь сидит FrameIndex —
+//     X(SP) подставит PEI (§7.3), смещение — в disp (соседний слот);
+//   * disp — смещение (imm) либо символ (TargetGlobalAddress и др.,
+//     Sym+offs): @#sym без базы, X(R) с симв. смещением — с базой.
+let MIOperandInfo = (ops i16imm:$mode, GR16:$base, i16imm:$disp) in
+def cgmem : Operand<i16>;
+
+// Адресация SelectionDAG (§9.1): SelectAddr возвращает тройку
+// (mode, base, disp). Распознаёт (R), X(R) — в т.ч. FrameIndex±const,
+// add reg/const — и @#A (константа либо глобальный адрес, non-PIC).
+// SelectAddrDeferred (@-косвенность, п.34 ТЗ) — этап E4 (§9.1);
+// fi/pd/pi (автоинкремент) — §10, E4.
+def addr : ComplexPattern<iPTR, 3, "SelectAddr", [], []>;
+
 //===----------------------------------------------------------------------===//
 // Двухоперандные формы (подмножество режимов r/i по плану E2.3;
 // m/pi/pd — E2.4+). Операнды машинной формы: приёмник первый (def),
@@ -109,6 +130,24 @@ def MOV_rr : PDP11CG<(outs GR16Alloc:$dst), (ins GR16Alloc:$src), "#MOV_rr",
             PDP11MCRel<"MOV">;
 def MOV_ir : PDP11CG<(outs GR16Alloc:$dst), (ins i16imm:$src), "#MOV_ir",
                      [(set GR16Alloc:$dst, imm:$src)]>,
+            PDP11MCRel<"MOV">;
+
+// Память (E2.4, §6.1 п.2 «m»): load/store i16. Адрес — тройка cgmem
+// (SelectAddr): глобал даёт @#sym (режим 3, non-PIC §7.4), локал —
+// X(SP) (режим 6, FI-база — устранит eliminateFrameIndex §7.3),
+// указатель в регистре — (R)/X(R).
+def MOV_rm : PDP11CG<(outs GR16Alloc:$dst), (ins cgmem:$src), "#MOV_rm",
+                     [(set GR16Alloc:$dst, (load addr:$src))]>,
+            PDP11MCRel<"MOV">;
+def MOV_mr : PDP11CG<(outs), (ins cgmem:$dst, GR16Alloc:$src), "#MOV_mr",
+                     [(store GR16Alloc:$src, addr:$dst)]>,
+            PDP11MCRel<"MOV">;
+
+// Запись КОНСТАНТЫ в память: регистровый слот $src не может захватить
+// голый Constant-узел («Cannot select store») — нужна отдельная форма
+// «MOV #imm,mem» (канон MSP430: их MOV16mc).
+def MOV_im : PDP11CG<(outs), (ins cgmem:$dst, i16imm:$src), "#MOV_im",
+                     [(store (i16 imm:$src), addr:$dst)]>,
             PDP11MCRel<"MOV">;
 }
 
@@ -261,9 +300,30 @@ def ADJCALLSTACKUP : PDP11CG<(outs), (ins i16imm:$amt1, i16imm:$amt2),
 }
 
 //===----------------------------------------------------------------------===//
+// Подстройка SP пролога/эпилога (E2.4, §7.3): кадр с локалами/слотами
+// CSR обязан выделяться «SUB #n,SP» — иначе X(SP)-смещения (устраняет
+// eliminateFrameIndex: ObjectOffset+2+StackSize) указали бы в кадр
+// вызывающего. Полный пролог/эпилог §7.3 (сохранение CSR через
+// «MOV Rn,-(SP)»/spillCalleeSavedRegisters, TST -(SP) для n=2, CFI,
+// FP=R5) — E2.6; сейчас CSR сохраняет ДЕФОЛТНЫЙ механизм PEI (слоты
+// кадра + MOV_mr/MOV_rm). SP/PSW — только неявные def/use (канон
+// ADJCALLSTACK: MachineVerifier допускает резерв и «dead», §5 п.56
+// STATE) — явного def-слота у форм нет.
+//===----------------------------------------------------------------------===//
+
+let Defs = [R6, PSW], Uses = [R6] in {
+def SUBSP_i : PDP11CG<(outs), (ins i16imm:$amt), "#SUBSP_i $amt", []>,
+             PDP11MCRel<"SUB">;
+def ADDSP_i : PDP11CG<(outs), (ins i16imm:$amt), "#ADDSP_i $amt", []>,
+             PDP11MCRel<"ADD">;
+}
+
+//===----------------------------------------------------------------------===//
 // Материализация адресов (§7.4): узел Wrapper создаёт ISelLowering
 // (LowerGlobalAddress/ExternalSymbol/BlockAddress — E2.4), здесь —
 // выбор MOV_ir. Non-PIC — «#sym» (режим 27, §7.4); PIC (E7) — rel 67.
+// Из-под load/store Wrapper сворачивается SelectAddr'ом в @#sym (37)
+// или X(R) — см. ComplexPattern addr выше.
 //===----------------------------------------------------------------------===//
 
 def : Pat<(i16 (PDP11Wrapper tglobaladdr:$src)), (MOV_ir tglobaladdr:$src)>;
@@ -272,8 +332,9 @@ def : Pat<(i16 (PDP11Wrapper tblockaddress:$src)), (MOV_ir tblockaddress:$src)>;
 
 //===----------------------------------------------------------------------===//
 // Далее по плану E2 (PDP11-STATE.md §4):
-//   E2.4 — формы _rm/_mr (load/store i16), константы в Lowering;
 //   E2.5 — BR_CC → CMP/BIT + Bcc_cg, BranchRelaxation;
-//   E2.6 — JSR/CALL, эпилоги через POP/RET, PDP11CallingConv.td;
-//   E3/E4 — байтовые формы, сдвиги, RMW-паттерны, фолды (INC/DEC/CLR).
+//   E2.6 — JSR/CALL, полный пролог/эпилог §7.3 (PUSH-CSR, CFI, FP),
+//          PDP11CallingConv.td;
+//   E3/E4 — байтовые формы (§7.5), сдвиги (§8), цепочки ADC (§7.4),
+//          RMW/память как операнд арифметики (§9), фолды (INC/DEC/CLR).
 //===----------------------------------------------------------------------===//
