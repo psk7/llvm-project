@@ -232,7 +232,17 @@ bool UnreachableMachineBlockElim::run(MachineFunction &F) {
     }
   }
 
+  // Renumbering the blocks changes their numbers, which analyses such as
+  // SlotIndexes are keyed on. Report a modification when the numbers actually
+  // change, so that such analyses are not preserved with stale block numbers
+  // (this happens for example when the instruction selector created blocks
+  // out of order).
+  bool Renumbered = false;
+  unsigned BlockNo = 0;
+  for (MachineBasicBlock &BB : F)
+    Renumbered |= BB.getNumber() != static_cast<int>(BlockNo++);
+
   F.RenumberBlocks();
 
-  return (!DeadBlocks.empty() || ModifiedPHI);
+  return (!DeadBlocks.empty() || ModifiedPHI || Renumbered);
 }

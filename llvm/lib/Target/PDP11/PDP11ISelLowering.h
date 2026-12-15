@@ -29,7 +29,11 @@
 //     результата вызываемого); LowerReturn — RetCC → R0..R3, sret-указатель
 //     возвращается в R0; хвостовые вызовы/varargs — E5.
 //   * FRAMEADDR/RETURNADDR(depth 0)/STACKSAVE/STACKRESTORE/
-//     DYNAMIC_STACKALLOC — Custom (§7.3, §7.4): кадр с FP (R5).
+//     DYNAMIC_STACKALLOC — Custom (§7.3, §7.4): кадр с FP (R5);
+//   * libcall'ы функций памяти — memcpy/memmove/memset (RuntimeLibcalls.td,
+//     §11); libcall без описанной реализации — честный отказ (E2.7);
+//   * сужение загрузки до байта запрещено — shouldReduceLoadWidth (E2.7):
+//     байтовых команд нет (E3), стековый i8/i1-аргумент читается словом.
 //
 //===----------------------------------------------------------------------===//
 
@@ -110,8 +114,10 @@ public:
   /// Вызов (E2.6, §7.2/§7.3): CALLSEQ_START/END (Фаза 1 — hasReservedCallFrame:
   /// область исходящих аргументов резервируется в прологе), аргументы —
   /// CopyToReg R0 / store в область исходящих; хвостовые вызовы — E5
-  /// (isTailCall сбрасывается; musttail без выполнения общий код
-  /// диагностирует сам).
+  /// (isTailCall сбрасывается); musttail без выполнения — честный отказ
+  /// самой цели (общая диагностика в LLVM 23 удалена).
+  /// Libcall (внешний символ без имени — реализация не описана в
+  /// RuntimeLibcalls.td) — честный отказ вместо разыменования nullptr.
   SDValue LowerCall(TargetLowering::CallLoweringInfo &CLI,
                     SmallVectorImpl<SDValue> &InVals) const override;
 
@@ -128,6 +134,16 @@ public:
   bool CanLowerReturn(CallingConv::ID CallConv, MachineFunction &MF,
                       bool IsVarArg, const SmallVectorImpl<ISD::OutputArg> &Outs,
                       LLVMContext &Context, const Type *RetTy) const override;
+
+  /// Сужение загрузки до байта (i1/i8) запрещено (E2.7): байтовых
+  /// загрузок нет (байтовые операции — этап E3, §7.5), и суженная
+  /// «load i8» после легализации остаётся anyext-загрузкой байта →
+  /// «Cannot select». Проверка легальности сужения у DAGCombiner
+  /// выполняется только после легализации, а до неё «trunc (load i16)»
+  /// стекового i8/i1-аргумента (слово локации → усечение) сужается.
+  bool shouldReduceLoadWidth(
+      SDNode *Load, ISD::LoadExtType ExtTy, EVT NewVT,
+      std::optional<unsigned> ByteOffset = std::nullopt) const override;
 
 private:
   /// Результат вызова: RetCC → CopyFromReg R0.. (канон MSP430 LowerCallResult).

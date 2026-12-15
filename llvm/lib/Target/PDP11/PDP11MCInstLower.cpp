@@ -197,8 +197,8 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
 
   // Хелперы сборки «общего операнда» GenOp — тройки MCOperand
   // (mode, reg, ext; ext — 0 без доп. слова, §6.1).
-  auto AppendGenOp = [this, &OutMI](PDP11::AM Mode, MCRegister Reg,
-                                    MCOperand Ext) {
+  auto AppendGenOp = [&OutMI](PDP11::AM Mode, MCRegister Reg,
+                             MCOperand Ext) {
     OutMI.addOperand(MCOperand::createImm(PDP11::encodeMode(Mode)));
     OutMI.addOperand(MCOperand::createReg(Reg));
     OutMI.addOperand(std::move(Ext));

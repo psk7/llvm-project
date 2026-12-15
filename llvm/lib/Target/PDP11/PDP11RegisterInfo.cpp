@@ -22,6 +22,7 @@
 #include "PDP11RegisterInfo.h"
 #include "MCTargetDesc/PDP11BaseInfo.h"
 #include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
@@ -151,6 +152,25 @@ bool PDP11RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator MI,
     Offset += SPAdj;
   }
   Offset += MIR.getOperand(FIOperandNum + 1).getImm();
+
+  // Доп. слово режимов X(R)/@#A — 16 бит, эффективный адрес вычисляется по
+  // модулю 2^16 (EA = R + X, §1.2), поэтому смещение меньше −32768
+  // (assert эмиттера E1.6; диагностика ассемблера E1.6) приводится к
+  // диапазону прибавлением 65536 — это тот же адрес по модулю 2^16.
+  // Единственный реальный источник — кадр с FP больше 32К: смещение
+  // локала от R5 меньше −32768 (от SP те же адреса положительны и
+  // влезают без преобразования). Положительное смещение больше 65535
+  // адресом не является (заворачивание дало бы тихо неверный адрес):
+  // так бывает у стековых аргументов функции с кадром, близким к пределу
+  // 64К, — честный отказ. Кадр > 64К отвергается прологом
+  // (PDP11FrameLowering::emitPrologue).
+  while (Offset < -32768)
+    Offset += 65536;
+  if (Offset > 65535)
+    report_fatal_error("PDP11: смещение кадра " + Twine(Offset) +
+                       " не влезает в 16-битное доп. слово режима X(R) "
+                       "(кадр вместе со стековыми аргументами больше 64К, "
+                       "§7.3); см. PDP11-STATE.md §4");
 
   if (MIR.getOpcode() == PDP11::ADDframe) {
     // «dst = FI + disp» — адрес слота кадра как ЗНАЧЕНИЕ (LEA; канон

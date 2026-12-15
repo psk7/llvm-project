@@ -18,17 +18,24 @@
 //   * голая константа    → @#A (режим 3, §9.1).
 // Косвенность (SelectAddrDeferred, п.34 ТЗ) и автоинкремент (§10) — E4.
 //
+// Функции с EH-инструкциями (invoke/landingpad) получают честный отказ до
+// построения DAG (E2.7): обработка исключений вне объёма (PDP11.md §14.2),
+// а без EH-регистров общий код строил бы неопределённые значения.
+//
 //===----------------------------------------------------------------------===//
 
 #include "PDP11.h"
 #include "MCTargetDesc/PDP11BaseInfo.h"
 #include "PDP11SelectionDAGInfo.h"
 #include "PDP11TargetMachine.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/CodeGen/SelectionDAG.h"
 #include "llvm/CodeGen/SelectionDAGISel.h"
 #include "llvm/Config/llvm-config.h"
+#include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
@@ -103,6 +110,10 @@ public:
   PDP11DAGToDAGISel(PDP11TargetMachine &TM, CodeGenOptLevel OptLevel)
       : SelectionDAGISel(TM, OptLevel) {}
 
+  // Честный отказ для функций с EH-инструкциями — до построения DAG
+  // (обработка исключений вне объёма; см. определение).
+  bool runOnMachineFunction(MachineFunction &MF) override;
+
 private:
   bool MatchAddress(SDValue N, PDP11ISelAddressMode &AM);
   bool MatchWrapper(SDValue N, PDP11ISelAddressMode &AM);
@@ -147,6 +158,30 @@ PDP11ISelDAGToDAGPass::PDP11ISelDAGToDAGPass(PDP11TargetMachine &TM,
                                              CodeGenOptLevel OptLevel)
     : SelectionDAGISelPass(
           std::make_unique<PDP11DAGToDAGISel>(TM, OptLevel)) {}
+
+/// Обработка исключений — вне объёма (PDP11.md §14.2: исключения C++ не
+/// поддерживаются; DwarfCFI в MCAsmInfo — только формат .cfi_-директив).
+/// Цель не объявляет EH-регистры (getExceptionPointerRegister == 0), и
+/// общий SelectionDAGBuilder для landingpad строит копию из «регистра 0»:
+/// неопределённый vreg и мусорный код (в Release без верификатора —
+/// молча). Функции с EH-инструкциями (invoke, landingpad, funclet'ы —
+/// resume без landingpad не бывает) получают честный отказ до построения
+/// DAG; функция с «личностью», но без EH-инструкций компилируется как
+/// обычная.
+bool PDP11DAGToDAGISel::runOnMachineFunction(MachineFunction &MF) {
+  const Function &Fn = MF.getFunction();
+  bool HasEHInstr = any_of(Fn, [](const BasicBlock &BB) {
+    return any_of(BB, [](const Instruction &I) {
+      return isa<InvokeInst, LandingPadInst, CatchSwitchInst, FuncletPadInst>(
+          I);
+    });
+  });
+  if (HasEHInstr)
+    report_fatal_error("PDP11: обработка исключений (invoke/landingpad/resume) "
+                       "вне объёма (PDP11.md §14.2); см. PDP11-STATE.md §4");
+
+  return SelectionDAGISel::runOnMachineFunction(MF);
+}
 
 /// MatchWrapper — свернуть PDP11ISD::Wrapper (GlobalAddress /
 /// ExternalSymbol / BlockAddress; продюсер — PDP11ISelLowering, §7.4)

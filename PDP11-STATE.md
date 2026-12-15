@@ -4,27 +4,39 @@
 > или в новом чате. ТЗ и проектные решения — в `PDP11.md` (единый источник истины,
 > журнал решений §20). Исходная постановка — `PDPTASK.md`.
 >
-> Контрольная точка обновлена: **2026-12-15 — ШАГ E2.6 ЗАВЕРШЁН
-> (ВЫЗОВЫ/ВОЗВРАТЫ/КАДР: PDP11CallingConv.td §7.2 буквально — первый
-> аргумент-слово в R0, остальное в стек 2/2, возврат R0..R3, i32/i64
-> сквозной передачей слов; LowerCall → «JSR PC,f» (rel 67 / abs 37 /
-> (Rn)), стек чистит вызывающий (Фаза 1: hasReservedCallFrame; n=2 —
-> «tst -(SP)»/«tst (SP)+»); МАСКА CSR НА УЗЛЕ ВЫЗОВА по типу результата
-> вызываемого (csr_pdp11_ret16/32/64 — результатозависимый ABI §7.2
-> проверен в MIR и кодом); полный пролог/эпилог — PUSH/POP-форма CSR,
-> FP=R5 (frame-pointer=all/frameaddress/VLA), CFI (.cfi_def_cfa SP,2 в
-> CIE, .cfi_offset/.cfi_restore, .cfi_def_cfa_register R5), naked;
-> РЕШЕНИЕ ПО ЧИСЛАМ ВЫВОДА: единый ВОСЬМЕРИЧНЫЙ asm-текст через хук
-> MCAsmInfo::printInt (общий код MC, дефолт = десятичный) — «двойная
-> проверка синтаксиса» ВЫПОЛНЕНА: asm-вывод llc собирается нашим
-> ассемблером, объекты байт-в-байт (все 13 модулей, -O0/-O2); попутно
-> закрыты 2 краша MC-слоя (assert на «.word 8», printRegName);
-> регрессия 1126 — 0 провалов)** — итог §3.10, решения/отступления
-> — журнал PDP11.md §20 (запись E2.6).
-> **Дальше — ШАГ E2.7 (финализация E2: досмотр покрытия §17, полная
-> регрессия, итоговая сводка «knowingly-несделанного» по этапам-
-> владельцам; §4 этого файла). Выполнение — по одному шагу за сессию,
-> с фиксацией и остановкой.**
+> Контрольная точка обновлена: **2026-12-15 — ЭТАП E2 ЗАВЕРШЁН
+> (финализация E2.7; шаги E2.1–E2.7 — §3.5–§3.11). CodeGen минимальный
+> (ТЗ §2: i16, вызовы, кадр, загрузка/запись, ветвления) работает в ОБЕИХ
+> пайплайнах llc (legacy и -enable-new-pm) на -O0…-O2; критерий этапа —
+> `test/CodeGen/PDP11/*.ll` (24 теста, все с MachineVerifier). E2.7 —
+> досмотр покрытия §17 (+10 тестов: i32-diag, libcalls-mem, eh-diag,
+> switch, cc-csr-by-ret, cpu-flags, frame-large, unsupported,
+> promote-i8-i1, pointers) и четыре найденных им дефекта: (1) libcall'ы
+> функций памяти (memcpy/memset/memmove больше 16 байт) ПАДАЛИ — план
+> считал, что «на E2 libcalls нет»; записана PDP11SystemLibrary
+> (llvm/include/llvm/IR/RuntimeLibcalls.td — общий код; ТЗ §11); (2) новый
+> пайплайн llc на -O1/-O2 ПАДАЛ по assert'у LiveIntervals на любой
+> функции, где ISel создал блоки «не по порядку» (switch, ромб select) —
+> ОБЩИЙ баг LLVM: UnreachableBlockElim перенумеровывает блоки, но сообщает
+> «не изменено» → устаревший SlotIndexes (тот же краш у MSP430);
+> исправлен (llvm/lib/CodeGen/UnreachableBlockElim.cpp); (3) стековый
+> i8/i1-аргумент читался БАЙТОМ («Cannot select: load (s8)») — DAGCombiner
+> сужал «trunc (load i16)» до легализации; запрещено хуком
+> shouldReduceLoadWidth; (4) FP-кадр больше 32К печатал смещение вне
+> диапазона доп. слова («-102324(R5)» — наш ассемблер отвергал) —
+> eliminateFrameIndex приводит отрицательные смещения к диапазону по
+> модулю 2^16 (положительные сверх 65535 — fatal: не адрес).
+> Плюс честные диагностики: invoke/landingpad (исключения вне объёма,
+> §14.2) и libcall без реализации. Регрессия — расширенный прогон 6789
+> тестов — 0 провалов (6715 PASS + 58 Unsupported + 16 XFAIL; стандартные
+> 9 путей — 1136: 1080 PASS + 55 Unsupported + 1 XFAIL, +10 тестов к E2.6);
+> логи pdp11-e27-regression{,-9}.log, подробности — §3.11.** Итог — §3.11,
+> перечень knowingly-несделанного с этапами-владельцами — §4 (в записи
+> E2.7 плана), решения — журнал PDP11.md §20 (запись E2.7).
+> **Дальше — этап E3 (типы i1/i8/i32/i64, сдвиги, умножение/деление,
+> многословные сравнения; PDP11.md §2, §7.4, §8, §11); план шагов E3 — по
+> запросу пользователя. Работать по одному шагу за сессию, с фиксацией и
+> остановкой; в новых тестах — ОБА пайплайна llc и уровень -O2.**
 
 ---
 
@@ -40,8 +52,9 @@
 - python: `E:\etc\miniconda3\envs\llvm-pdp11\python.exe`
 - с E2.1 в дереве есть `LLVMPDP11CodeGen` (CMake сам перегенерирует при
   следующей сборке; зонтичная LLVMPDP11 удалена — целевые списки
-  пользовательской сборки не затронуты, llc там появился, но НЕ проверялся
-  — проверка пользовательской сборки по плану E2.7)
+  пользовательской сборки не затронуты; llc/llvm-mc/llvm-objdump
+  пользовательской сборки проверены на E2.7 — повтор RUN-строк её
+  бинарниками 213/213, побайтное сравнение с контролем — §6)
 
 Сборка целей (обязательно с PATH, иначе DLL-ошибки `0xC0000135`):
 ```powershell
@@ -68,6 +81,13 @@ $env:PATH = "E:\etc\msys2\clang64\bin;D:\dev\llvm\llvm-aipdp11-debug\bin;$env:PA
 3. Русские комментарии в исходниках при просмотре через некоторые утилиты отображаются
    кракозябрами (кодировка UTF-8 без BOM) — это норма, файлы валидны.
 4. В PowerShell аргументы llc с `+` (напр. `-mattr=+eis`) брать в кавычки,
+5. Частичная сборка пользователя (только цели llc/llvm-mc/llvm-objdump + PDP11)
+   после правки общих заголовков оставляет прочие инструменты со СТАРЫМИ exe при
+   пересобранных DLL: llvm-dwarfdump падал 0xC0000139 (ENTRYPOINT_NOT_FOUND).
+   После изменения общего кода достраивать и инструменты: `llvm-readobj
+   llvm-readelf llvm-nm llvm-size llvm-objcopy llvm-strip llvm-ar
+   llvm-dwarfdump llvm-symbolizer obj2yaml yaml2obj opt FileCheck not count
+   split-file` (E2.7 — §6).
    иначе парсер командной строки PS рвёт строку.
 
 ---
@@ -80,19 +100,18 @@ $env:PATH = "E:\etc\msys2\clang64\bin;D:\dev\llvm\llvm-aipdp11-debug\bin;$env:PA
 - Временные механизмы E0 (зонтичная библиотека `LLVMPDP11`, якорь
   `PDP11.cpp`, `include_directories(BEFORE…)`) — **УДАЛЕНЫ на E2.1**
   (см. §3.5); вместо зонта — полноценная `LLVMPDP11CodeGen`.
-- **Переходное состояние (после E2.3):** llc ПОЛНОСТЬЮ работает на
-  функциях в рамках шага: `ret void` → `rts PC`; арифметика i16
-  (мин. путь §7.2: аргумент в R0, результат в R0) → ADD/SUB/BIS/BIC
-  ir-формы; round-trip obj-путь сверен; оба пайплайна (legacy +
-  -enable-new-pm). Границы шага — ВСЕ честные диагностики
-  «LLVM ERROR: Cannot select …» (не крэши): br_cc/SETCC — E2.5;
-  GlobalAddress/константы-адреса в теле — E2.4 (Wrapper-продюсер);
-  load/store i16 — E2.4; ≥2 одновременно живых значений — аллокатор
-  назначает callee-saved → PEI storeRegToStackSlot → fatal до E2.4
-  (спилы)/E2.6 (прологи); формальные аргументы сверх одиночного
-  i16 и результаты сверх одиночного i16 — fatal до E2.6 (CC-таблицы).
-  `.cfi_startproc/.cfi_endproc` эмитятся без пролога — согласование
-  на E2.6.
+- **Итоговое состояние после E2 (до E2.7 здесь было «переходное после
+  E2.3»):** llc работает на функциях в рамках этапа — арифметика i16
+  (add/sub/or; and/xor — E3), load/store i16 (локалы, глобалы, указатели),
+  ветвления и сравнения, switch без таблицы переходов, вызовы/возвраты по
+  ABI §7.2, кадр (FP при frame-pointer=all/frameaddress/VLA), libcall'ы
+  функций памяти; оба пайплайна llc (legacy и -enable-new-pm), -O0…-O2.
+  Границы этапа — ВСЕ честные диагностики (не крэши): целевые fatal для
+  i32/i64-арифметики и сравнений («до E3»), musttail, va_start,
+  invoke/landingpad, libcall без реализации, кадр > 64К, соглашения кроме
+  ccc/fastcc; «LLVM ERROR: Cannot select» для and/xor/mul/shl/div, байтовых
+  операций, таблицы переходов, indirectbr, атомик, gep с переменным
+  индексом (исполняемый перечень — unsupported.ll).
 
 ---
 
@@ -801,6 +820,136 @@ i32/i64 — только сквозная передача слов (арифм�
 SP-копия перед исходящими аргументами («mov SP,R1» на каждую точку
 вызова) — кандидат на свёртку в SelectAddr (E4).
 
+### 3.11 Итог шага E2.7 — финализация E2 (2026-12-15)
+
+**Состав по плану:** досмотр покрытия §17 в рамках E2 (+10 тестов);
+полная регрессия контрольной сборки (стандартные 9 путей + PDP11-тесты
+инструментов + юнит-тесты Triple + CodeGen/MSP430 и CodeGen/X86 как
+проверка общего фикса на других таргетах); сборка пользователя
+(llc/llvm-mc/llvm-objdump — §6); фиксации (этот файл, README таргета,
+§20).
+
+**Покрытие §17 в рамках E2 — что и чем проверено:**
+- basic: add/sub/or → arith-i16.ll (and/xor — E3); setcc/select/br →
+  branches.ll; switch → switch.ll (цепочка CMP/Bcc; таблица переходов —
+  честное «Cannot select: br_jt», E3+ — unsupported.ll).
+- types: промоция i1/i8 → promote-i8-i1.ll, args-first.ll; явные
+  trunc/zext/sext i1/i8, байтовые load/store → unsupported.ll (E3);
+  i32/i64 → i32-diag.ll (fatal «до E3» + ЛЕГАЛЬНЫЕ генерик-сплит
+  load/store и сквозная передача слов).
+- abi: cc-first-arg → args-first.ll; cc-stack-args → args-stack.ll;
+  cc-return-i32/i64 → args-first.ll (id32/id64); cc-csr-by-ret →
+  cc-csr-by-ret.ll (сторона callee) + call.ll:liveacross (сторона
+  caller); sret/byval → args-stack.ll; varargs → E5.
+- frame: frame-sp-only / frame-pointer-all / alloca-dynamic-fp →
+  frame.ll; frame-large.ll (кадр > 32К, предел 64К); spill-fold
+  (сворачивание спилла в операнд — foldMemoryOperand) → E4;
+  call-frame-push → call.ll (nested, branchy).
+- misc: musttail.ll, naked.ll, branch-relax.ll; tail call → call.ll:tailc
+  (обычный вызов до E5); interrupt → E5; eh-diag.ll (исключения вне
+  объёма, §14.2).
+- cpu: cpu-flags.ll — e_flags по -mcpu/-mattr через llc (generic 0,
+  vm1a MXPS|VM1, vm1g MUL|MXPS|VM1, lsi11 MXPS), код для всех CPU
+  одинаков (EIS-селекции ещё нет — содержательная проверка на E3).
+- debug: CFI → frame.ll; DWARF (.loc/.file из clang) — этап отладки.
+- libcalls: libcalls-mem.ll (memcpy/memmove/memset: константный размер
+  больше порога инлайна 16 байт и непостоянный размер; ниже порога и
+  llvm.memcpy.inline — пары mov); целочисленные/сдвиговые/soft-float —
+  E3.
+- inline asm без операндов — проходит (naked.ll); с ограничениями —
+  общая диагностика AsmPrinter «could not allocate output register for
+  constraint 'r'» (E6, unsupported.ll).
+
+**Найдено досмотром и исправлено (все четыре — НЕ честный отказ, а краш,
+мусорный код или несобираемый текст):**
+1. **libcall'ы функций памяти падали access violation.** `llvm.memcpy`
+   размером > 16 байт (порог инлайна — 8 загрузок-слов), memset/memmove —
+   то же; с непостоянным размером общий код разворачивал байтовый цикл
+   («Cannot select: store (s8)»). Причина: в LLVM 23 `RTLIB::Libcall`
+   (MEMCPY) → `LibcallImpl` (impl_memcpy) выбирается из целевой
+   `SystemRuntimeLibrary` в llvm/include/llvm/IR/RuntimeLibcalls.td; для
+   PDP-11 записи не было → реализация `Unsupported` с ПУСТЫМ именем →
+   `SelectionDAG::getExternalSymbol` создаёт узел с Symbol == nullptr →
+   `getTargetExternalSymbol(E->getSymbol())` в LowerCall строил
+   std::string из nullptr. План E2 исходил из «на E2 libcalls нет» —
+   ошибочно. Исправление: `PDP11SystemLibrary` (memcpy, memmove, memset;
+   ТЗ §11: «обязана иметь libcall») + защита в LowerCall (пустое имя →
+   report_fatal_error). Итог — `jsr PC, memcpy` и т.п., вызывающий снимает
+   4 байта аргументов (libcalls-mem.ll).
+2. **Новый пайплайн llc падал на -O1/-O2 по assert'у**
+   «S < E && "Cannot create empty or backwards segment»
+   (LiveInterval.h:181, register-coalescer), если ISel создал блоки не в
+   порядке номеров (switch → layout 0,5,6,1,2,3,4). Причина — ОБЩИЙ баг
+   LLVM: `UnreachableBlockElim::run` всегда вызывает `F.RenumberBlocks()`,
+   но возвращает «не изменено», если мёртвых блоков нет; new-PM сохраняет
+   закэшированный `SlotIndexes` (построен detect-dead-lanes ДО
+   перенумерации; его MBBRanges индексируются НОМЕРОМ блока) →
+   рассинхронизация (диагностика временной инструментацией: bb.1 —
+   диапазон 208B..272B, первая инструкция 96B). Тот же краш даёт MSP430 на
+   этом IR (X86 — нет, другая форма блоков). На -O0 не проявлялось:
+   SlotIndexes впервые строится уже после перенумерации. Исправление
+   (llvm/lib/CodeGen/UnreachableBlockElim.cpp): сообщать «изменено», если
+   перенумерация сменила номера. Все прежние тесты гонялись только на -O0
+   (или -O2 в legacy) — с E2.7 в тестах есть RUN-строки -O2 +
+   -enable-new-pm (switch, cc-csr-by-ret, frame-large, libcalls-mem,
+   cpu-flags, promote-i8-i1, pointers, i32-diag, eh-diag).
+3. **Стековый i8/i1-аргумент читался байтом** («Cannot select: load
+   (s8), anyext»): слово локации загружалось как i16, общий код добавлял
+   усечение до ValVT, а DAGCombiner ДО легализации сужал «trunc (load
+   i16)» до load i8 (проверка легальности сужения есть только после
+   легализации) → PromoteRes_LOAD делал anyext-загрузку байта.
+   Исправление: `PDP11TargetLowering::shouldReduceLoadWidth` — false для
+   сужения уже 16 бит (байтовых загрузок нет, §7.5 — E3). Первый аргумент
+   (R0) не затрагивался — путь CopyFromReg + AssertSext/Zext.
+4. **FP-кадр больше 32К давал несобираемый asm-текст**: смещение локала
+   от R5 < −32768 печаталось как есть («mov -102324(R5)» = −34004) —
+   эмиттер объекта это пропускал, а наш ассемблер такой текст отвергал
+   («значение -34004 не влезает в 16-битное доп. слово»), т.е. критерий
+   «asm-вывод llc собирается нашим ассемблером» был нарушен (поймано
+   двойной проверкой; грабля плана «X(SP) большие смещения» закрыта не
+   до конца в E2.6). Исправление: eliminateFrameIndex приводит смещение к
+   −32768..65535 по модулю 2^16 (EA = R + X mod 2^16) — от SP смещения и
+   так положительные («102320(SP)» = 34000), от R5 печатаются
+   эквивалентом («75454(R5)» = 31532 ≡ −34004); положительные смещения
+   больше 65535 адресом не являются — честный fatal (стековый аргумент при
+   кадре почти 64К; при ревизии найдено, что заворачивание «в обе стороны»
+   давало бы тихо неверный адрес — исправлено до фиксации). Кадр > 64К
+   по-прежнему отвергается прологом. Нюанс: смещение GEP — i16-арифметика
+   со знаком,
+   элементы дальше +32767 байт от начала объекта невыразимы (poison).
+
+**Честные диагностики, добавленные вместо мусора:**
+- invoke/landingpad/resume: цель не объявляет EH-регистры, и общий
+  SelectionDAGBuilder строил для landingpad «копию из регистра 0» —
+  неопределённый vreg и мусорный MIR (в Release без верификатора —
+  молча!). Теперь `PDP11DAGToDAGISel::runOnMachineFunction` даёт
+  report_fatal_error для функций с EH-инструкциями (функция с
+  «личностью», но без EH-инструкций, компилируется как обычная); ТЗ §14.2
+  «исключения C++ вне объёма» (eh-diag.ll).
+- libcall без описанной реализации (пустое имя внешнего символа) —
+  report_fatal_error в LowerCall (защита от п.1 в общем виде).
+
+**Отступления от плана (журнал §20):** RuntimeLibcalls.td — частично уже
+на E2.7 (функции памяти), остальное (целочисленные, сдвиговые, soft-float
+имена) — E3; общий код LLVM затронут повторно — 2 файла
+(RuntimeLibcalls.td: целевая запись; UnreachableBlockElim.cpp: исправление
+общего бага — стоит предложить upstream).
+
+**Проверено:** CodeGen/PDP11 — 24/24 (10 новых); полная регрессия —
+расширенный прогон 6789 тестов — 0 провалов (6715 PASS + 58 Unsupported + 16 XFAIL: стандартные 9 путей + PDP11-тесты инструментов + CodeGen/MSP430 + CodeGen/X86; лог pdp11-e27-regression.log), стандартные 9 путей — 1136: 1080 PASS + 55 Unsupported + 1 XFAIL (было 1126; +10 тестов; pdp11-e27-regression-9.log); три X86-теста fsafdo требуют llvm-profdata — собран в контроле; первый прогон дал 4 «провала» среды (llvm-profdata, нестабильный file-header-machine-types при 24 воркерах — отдельно и повторно PASS); TargetParserTests — TripleTest 29/29 (все 668 + 4 skipped —
+хостовые macOS/AIX); сборка контроля — 0 предупреждений MSVC; сборка
+пользователя (CLion, Debug+assertions) — см. §6.
+
+**Известные границы E2 после финализации** (исполняемый перечень —
+unsupported.ll): and/xor, mul/div/rem, сдвиги, trunc/zext/sext i1/i8,
+байтовые load/store (в т.ч. memcpy с выравниванием 1 → байтовые пары),
+gep с переменным индексом (сдвиг), таблица переходов, indirectbr,
+атомики, float (soft-float libcall без реализации), inline asm с
+ограничениями — E3/E3+/E4/E6 по владельцам (перечень — §4, запись E2.7).
+Кандидаты E4: свёртка копии SP перед исходящими аргументами, свёртка
+спилла в операнд. CFI эмитится, DWARF — этап отладки.
+
+
 ---
 
 ## 4. ПЛАН ЭТАПА E2 — CodeGen минимальный (выполняется по шагам)
@@ -964,22 +1113,43 @@ FRAMEADDR/RETURNADDR/STACKSAVE/STACKRESTORE/DYNAMIC_STACKALLOC). Тесты
 (+ обновлены ожидания load-store/globals-access/globals.ll и 4 MC-тестов
 к восьмеричному выводу); регрессия 1126 — 0 провалов.
 
-### E2.7 — Финализация E2: полный набор тестов + регрессия + фиксация
-- Досмотреть покрытие §17 в рамках E2 (все .ll выше; добавить
-  проверку фатальной диагностики «i32-add → до E3»).
-- Полная регрессия контрольной сборки: CodeGen/PDP11 + MC/PDP11 (28) +
-  Disassembler/PDP11 (4) + MC/X86 + MC/AsmParser (llc-падения ушли в
-  E2.1 — убедиться) + MC/MSP430 + llvm-ml + Triple-юниты +
-  readobj/objdump-инструменты; сборка пользователя: llc/llvm-mc/objdump.
-- Обновить: STATE (итог E2, уроки §5 по мере появления — заголовок,
-  §2, §3 если надо), README таргета, PDP11.md §20 (записи шагов уже
-  сделаны по ходу — итоговая сводка).
-- ОБЯЗАТЕЛЬНО в фиксации: перечень knowingly-несделанного с
-  этапами-владельцами (i32/i64 Custom — E3; байтовые операции §7.5 —
-  E3; RMW/авто±/полные режимы — E4; varargs/tailcall/interrupt — E5;
-  builtins/FIS — E6; PIC — E7; RuntimeLibcalls.td — E3; быстрые случаи
-  setcc/SXT — E2.5/E3 по факту), чтобы следующие этапы не «открывали»
-  их заново.
+### E2.7 — Финализация E2: полный набор тестов + регрессия + фиксация —
+✅ ВЫПОЛНЕН 2026-12-15 (итог §3.11; решения/отступления — §20: libcall'ы
+функций памяти описаны уже на E2.7 — план считал, что «на E2 libcalls нет»;
+исправлен ОБЩИЙ баг LLVM UnreachableBlockElim (перенумерация блоков без
+инвалидации SlotIndexes — краш new-PM на -O1/-O2, воспроизводится и на
+MSP430); shouldReduceLoadWidth (стековые i8/i1-аргументы читаются словом);
+нормализация смещения кадра к диапазону доп. слова; честные отказы для EH и
+libcall без реализации). Состав по плану: +10 тестов {i32-diag,
+libcalls-mem, eh-diag, switch, cc-csr-by-ret, cpu-flags, frame-large,
+unsupported, promote-i8-i1, pointers}; регрессия (9 стандартных путей +
+PDP11-тесты инструментов + Triple-юниты + CodeGen MSP430/X86 как проверка
+общего фикса) — 0 провалов; сборка пользователя (llc/llvm-mc/llvm-objdump).
+
+**KNOWINGLY-НЕСДЕЛАНО на E2 — чтобы следующие этапы не «открывали» это
+заново** (исполняемый перечень честных отказов —
+`CodeGen/PDP11/unsupported.ll`; частные границы шагов — §3.7–§3.10):
+
+| Что | Состояние на E2 | Этап-владелец | Решение |
+|---|---|---|---|
+| i32/i64: ADD/SUB, сравнения (цепочки ADD/ADC, SUB/SBC, пословные CMP) | целевой fatal «до E3»; load/store и передача слов — ЛЕГАЛЬНЫ | E3 | §7.4 |
+| and/xor i16 (BIC-BIC, XOR-EIS), mul/div/rem, shl/srl/sra, быстрые случаи setcc/SXT | «Cannot select» | E3 | §8, §9, §7.6 |
+| типы i1/i8: trunc/zext/sext, байтовые load/store, memcpy с выравниванием 1 (байтовые пары) | «Cannot select» (промоция, стековые аргументы, signext/zeroext работают) | E3 | §7.4, §7.5 |
+| gep с переменным индексом, VLA с i16-элементами, zeroext i8 — аргумент вызова | «Cannot select» (нужны shl/and) | E3 | — |
+| RuntimeLibcalls.td: целочисленные, сдвиговые, soft-float имена; libcalls.ll | описаны только memcpy/memmove/memset (E2.7) | E3 | §11 |
+| float/double (soft-float) | «unsupported library call operation» | E3; FIS-интринсики — E6 | §11 |
+| таблица переходов (br_jt), indirectbr (brind), BlockAddress | «Cannot select» | E3+ (продюсеры JumpTable/ConstantPool), E4 | §12, §9 |
+| RMW, автоинкремент/декремент, полные режимы, отложенная косвенность, удаление сравнений, свёртка спилла в операнд, свёртка копии SP перед исходящими аргументами | не реализовано (режимы 0/1/6/27/37/67) | E4 | §9, §10 |
+| varargs (va_start/va_arg), хвостовые вызовы, interrupt, релаксация SOB | fatal / обычный вызов | E5 | §7.7–7.9, §12 |
+| соглашения о вызове кроме ccc/fastcc | fatal | E6 (по необходимости clang) | §7.2 |
+| inline asm с ограничениями (регистры, память), builtins | ошибка AsmParser/AsmPrinter (без операндов — работает) | E6 | §13 |
+| Clang: TargetInfo, драйвер, атрибуты | — | E6 | §13 |
+| PIC/PIE (относительный 67 для глобал), PIE-данные | только non-PIC (@#A) | E7 | §14.3 |
+| lld, compiler-rt (в т.ч. memcpy/memset/memmove — libcall'ы E2.7 рассчитывают на runtime), DWARF-отладка (.loc/.file) | — | E7 | §14, §15 |
+| LLDB | — | E8 | §16 |
+| исключения C++ (invoke/landingpad/resume) | ВНЕ ОБЪЁМА ТЗ (§14.2) — честный fatal с E2.7; ни на одном этапе не запланировано | — (решение заказчика) | §14.2 |
+| кадр > 64К | честный fatal (аппаратный предел) | — | §7.3 |
+
 
 ### Ожидаемые грабли E2 (по урокам §5 и опыту E1; пополнять по ходу)
 
@@ -992,7 +1162,14 @@ FRAMEADDR/RETURNADDR/STACKSAVE/STACKRESTORE/DYNAMIC_STACKALLOC). Тесты
 - CodeGen обязан слать imm только в −32768..65535 (assert эмиттера
   E1.6 + диагностика парсера): у X(SP) большие смещения кадра дадут
   переполнение — eliminateFrameIndex обязан диагностировать
-  (report_fatal_error с внятным текстом), как MSP430.
+(report_fatal_error с внятным текстом), как MSP430.
+  **ЗАКРЫТО E2.7 (§3.11):** вместо диагностики — приведение смещения к
+  диапазону по модулю 2^16 (EA = R + X): от SP смещения и так
+  положительные, а для FP-кадра > 32К смещение < −32768 печаталось
+  «-102324(R5)» — эмиттер объекта это пропускал, наш ассемблер отвергал
+  (поймано только двойной проверкой синтаксиса). Положительные смещения
+  больше 65535 — fatal, а не заворачивание (тихо неверный адрес). Кадр >
+  64К — fatal пролога.
 - BranchRelaxation работает с машинными (CodeGen-only) опкодами ДО
   MCInstLower — relaxInstruction/analyzeBranch обязаны их понимать;
   либо селектировать канонические Bcc сразу — решение зафиксировать.
@@ -1160,6 +1337,24 @@ FRAMEADDR/RETURNADDR/STACKSAVE/STACKRESTORE/DYNAMIC_STACKALLOC). Тесты
   `diff --strip-trailing-cr - %t.dis`; `llvm-readobj -x .eh_frame` —
   для сверки CFI. Инструменты — только llc/llvm-mc/llvm-objdump (+readobj
   в одном тесте): в сборке пользователя может не быть objcopy.
+- **ПОДТВЕРЖДЕНО E2.7 (КРИТИЧНО, §5 п.65):** libcall'ы возникают уже на
+  минимальном CodeGen (копия агрегата больше 16 байт — порог инлайна);
+  без целевой записи в RuntimeLibcalls.td реализация libcall'а приходит с
+  ПУСТЫМ именем (nullptr), а не как Unsupported с диагностикой → AV в
+  LowerCall. Любой этап, добавляющий libcall (E3: сдвиги/деление; E6:
+  FIS), начинается с записи в PDP11SystemLibrary.
+- **ПОДТВЕРЖДЕНО E2.7 (общий баг LLVM, §5 п.66):** тесты только на -O0
+  (или -O2 в legacy) скрывали краш new-PM на -O1/-O2
+  (UnreachableBlockElim: RenumberBlocks без инвалидации SlotIndexes).
+  Каждый новый CodeGen-тест — с RUN-строками -O2 в ОБОИХ пайплайнах.
+- **ПОДТВЕРЖДЕНО E2.7 (§5 п.67):** «Cannot select: load (s8)» на
+  СТЕКОВОМ i8/i1-аргументе — не байтовая операция в IR, а сужение «trunc
+  (load i16)» DAGCombiner'ом до легализации; цели без байтовых загрузок
+  обязаны переопределить shouldReduceLoadWidth.
+- **ПОДТВЕРЖДЕНО E2.7 (§5 п.69):** EH-инструкции при отсутствии
+  EH-регистров дают мусорный MIR МОЛЧА (в Release без верификатора) —
+  честный отказ в runOnMachineFunction ISel по наличию
+  invoke/landingpad/catchswitch/funclet.
 ---
 
 ## 5. Уроки TableGen/API LLVM 23 (чтобы не наступить повторно)
@@ -1559,6 +1754,93 @@ FRAMEADDR/RETURNADDR/STACKSAVE/STACKRESTORE/DYNAMIC_STACKALLOC). Тесты
      fixup (--show-fixups: «value: 170000» вместо «61440») — обновить
      MC-тесты. И проверять `printRegName`: asm-стример зовёт его для
      .cfi_*, базовый — llvm_unreachable.
+  65. **RTLIB::Libcall → LibcallImpl и «реализация без имени» (общий баг
+      применимости).** В LLVM 23 имя libcall'а даёт целевая
+      `SystemRuntimeLibrary` в llvm/include/llvm/IR/RuntimeLibcalls.td
+      (генерация — include/llvm/IR/CMakeLists.txt, -gen-runtime-libcalls;
+      .inc включён в IR/RuntimeLibcalls.h → правка файла перестраивает
+      почти всё). Для таргета без записи `getLibcallImpl(MEMCPY)` даёт НЕ
+      Unsupported, а impl с пустым именем:
+      `SelectionDAG::getExternalSymbol(LibcallImpl)` →
+      `ExternalSymbolSDNode::getSymbol() == nullptr`, а LowerCall строил
+      std::string из него (AV, «PLEASE submit a bug report»). Падали только
+      memcpy/memset/memmove (impl_memcpy…), memcmp/strlen имеют статичные
+      имена. Обходные пути без правки общего td —
+      `Subtarget::initLibcallLoweringInfo` (ARM/MSP430/Mips/Sparc) или
+      `TargetLowering::setLibcallImpl`; выбран td — предписан ТЗ §11. В
+      LowerCall проверять `E->getSymbol()` на nullptr. Порог инлайна
+      memcpy в DAG — 8 загрузок-слов; непостоянный размер без libcall'а
+      PreISelIntrinsicLowering разворачивает байтовым циклом.
+  66. **UnreachableBlockElim перенумеровывает блоки ВСЕГДА, а «изменено»
+      сообщает только при удалении блоков (общий баг LLVM).** В new-PM это
+      сохраняет устаревший SlotIndexes (MBBRanges индексируются НОМЕРОМ
+      блока), если анализ построен до прохода (detect-dead-lanes) и ISel
+      создал блоки не по порядку номеров (switch → layout 0,5,6,1,2,3,4;
+      ромб SELECT_cg): LiveIntervals падает «Cannot create empty or
+      backwards segment» (LiveInterval.h:181; UseMBB получает чужой
+      диапазон: Start ≥ End). Симптом — только -O1/-O2 и только
+      -enable-new-pm; на -O0 SlotIndexes строится уже после
+      перенумерации; legacy не затронут (другой порядок запросов
+      анализов). Воспроизводится на MSP430 тем же IR. Исправление —
+      сообщать об изменении при смене номеров (UnreachableBlockElim.cpp).
+      Диагностика: временный errs() в LiveRangeCalc::findReachingDefs
+      (Start/End + диапазоны и первые инструкции всех блоков) и LLDB
+      Debug-сборки пользователя: `lldb --batch -s <cmdfile> -- llc …`
+      (`frame select N`, `frame variable`; `expression …` падает по DEP —
+      значения выводить через frame variable). Все тесты E2.3–E2.6 шли на
+      -O0 либо -O2 только в legacy — см. п.72.
+  67. **DAGCombiner сужает загрузку ДО легализации.** «trunc (load i16)»
+      стекового promoted-аргумента (i1/i8) сжимается в «load i8»
+      (reduceLoadWidth) без проверки легальности (isLegalNarrowLdSt
+      проверяет её лишь при LegalOperations), легализатор превращает
+      результат в anyext-загрузку байта → «Cannot select: load (s8)».
+      Целям без байтовых загрузок — `shouldReduceLoadWidth` → false для
+      NewVT уже 16 бит (пустой Undefs/дефолт — остальное).
+  68. **Смещение X(R) — по модулю 2^16.** eliminateFrameIndex обязан
+      приводить смещение к диапазону эмиттера И ассемблера
+      (−32768..65535): для FP-кадра > 32К смещение < −32768; «mov
+      -102324(R5)» печатается, эмиттер объекта пропускает, ассемблер
+      отвергает — ловится только двойной проверкой синтаксиса (asm →
+      llvm-mc). Заворачивать только ОТРИЦАТЕЛЬНЫЕ (FP-кадр): положительное
+      смещение > 65535 — не адрес (стековый аргумент при кадре почти 64К),
+      заворачивание даёт тихо неверный адрес → честный fatal. objdump
+      печатает смещение БЕЗЗНАКОВЫМ восьмеричным
+      (−6 → 177772(R5), −2000 → 174060(R5)).
+  69. **EH без EH-регистров — мусор, а не отказ.** Без
+      setExceptionPointerRegister/SelectorRegister SelectionDAGBuilder
+      для landingpad строит CopyFromReg «регистра 0»: с
+      -verify-machineinstrs — ошибка верификатора, без него — молча
+      неверный код. Честный отказ — в ISel по факту EH-инструкций
+      (invoke/landingpad/catchswitch/funclet), НЕ по hasPersonalityFn
+      («личность» без EH-инструкций безвредна). Unused landingpad общий
+      DwarfEHPrepare выкидывает до ISel на -O2 — в тесте результат
+      landingpad должен использоваться.
+  70. **FileCheck/lit-грабли.** Префикс распознаётся в ЛЮБОМ месте строки
+      после комментария («; С FP: buf» — это директива FP:) — не писать
+      «ПРЕФИКС:» в пояснениях; split-file называет файлы как секция
+      («;--- x.ll» — с расширением, иначе файл «%t/x»); после метки блока
+      идёт «; %bb.N:» (и после ветви — «; %bb.M:») — CHECK-NEXT после
+      LABEL/ветви не годится; заголовок objdump содержит имя файла —
+      «tail -n +3» перед diff; «not --crash» — только для report_fatal_error
+      (AV/abort), для «llc: error:» (inline asm) — обычный «not»; llc не
+      принимает «-Os»; FileCheck-COUNT-ы писать по одному операнду
+      («mov R2, N(R)» не матчит загрузку «mov N(R), R2»).
+  71. **PowerShell/кириллица/инструменты (E2.7).** Кириллица в INLINE-
+      командах ненадёжна (замены «не находятся», строки искажаются) —
+      тексты с кириллицей писать write-инструментом в файл и подавать
+      скриптам (e26-patch.ps1 — спек «@@@ путь / old / === / new»),
+      точечные правки — по ASCII-фрагментам (regex на цифры/байты) или
+      [char]0x04XX; edit-инструмент спотыкается и на ОДИНОЧНЫХ ASCII-
+      строках рядом с кириллицей. «$m:» — ошибка (нужно «${m}»);
+      «@(@('a'))» разворачивается; переменная, присвоенная в команде с
+      «cd», может оказаться пустой — проверять перед индексированием
+      (один раз обрезал файл: $end = −1 → «$L[$end..]»); here-strings в
+      однострочных командах не работают — файл через write.
+  72. **-O2 в тестах обязателен, оба пайплайна.** Тесты только на -O0 (или
+      -O2 в legacy) скрывали generic-краш new-PM (п.66). С E2.7 новые
+      тесты содержат RUN-строки -O2 в обоих пайплайнах; перед фиксацией
+      шага — проход по всем CodeGen/PDP11 с -O1/-O2 в обоих пайплайнах
+      (rc + верификатор) и прогон «двойной проверки» на -O2.
 ---
 
 ## 6. Управление сессии
@@ -1667,29 +1949,63 @@ FRAMEADDR/RETURNADDR/STACKSAVE/STACKRESTORE/DYNAMIC_STACKALLOC). Тесты
   скрипты правок: repl.ps1/range-repl.ps1/replines.ps1/e26-patch.ps1
   (UTF-8-безопасная замена по якорю — edit-инструмент спотыкается на
   многострочных кириллических фрагментах), e26-lit.ps1/e26-t.ps1.
-- **Git**: этапы E0–E1.7 и E2.1–E2.5 закоммичены пользователем
-  поэтапно (E0: 8ecca1f9b8bd, 7ff18d995ca6, ab4937f9a2f1, 558038307c35,
+- **Репро E2.7**: `F:\etc\temp\opencode\` — e27-probes\ (p01–p21, a01–a49,
+  b01–b15, c01–c07, d01–d05: разведка покрытия §17; исходные краши
+  memcpy/invoke/байтового аргумента), e27-probes\show\ (sw3.ll —
+  исходник краха new-PM -O2; sw3-*-all.txt — дампы -print-after-all по
+  проходам; sw3-*.mir — -stop-after=<проход>; lldb*.txt/.out — сессии
+  LLDB; frhi*/csr*/mem*/pr*/pt* — черновики тестов), e27-llc.ps1
+  (Show-Asm/Show-Err — llc на IR-тексте), e27-lit.ps1 (одиночный lit),
+  e27-spec-*.txt, e27-st-*.txt и e27-state-assemble.ps1 (блоки и сборка
+  фиксаций STATE), e27-readme.md (+ e27-readme-fix.ps1),
+  e27-journal-row.txt, e27-user-replay.ps1 (повтор RUN-строк
+  CodeGen/PDP11 + побайтное сравнение с контролем) и
+  e27-user-replay-dir.ps1 (любой lit-каталог/файл) — стенд проверки
+  чужой сборки, e27-build-{1,2,3,4,final,profdata,5}.log (0
+  предупреждений MSVC; e27-build-dbg.log — с временной инструментацией
+  LiveRangeCalc.cpp, откаченной `git checkout`), e27-user-build{,-2,-3,-4}.log
+  (сборка пользователя: 575 + 3 + 33 + 4 шага, 0 ошибок; единственное
+  предупреждение clang — неиспользуемый захват `this` в
+  PDP11MCInstLower.cpp — исправлен), e27-codegen.log (24/24),
+  pdp11-e27-regression.log (расширенный прогон, 6789) и
+  pdp11-e27-regression-9.log (стандартные 9 путей, 1136).
+- **Проверка сборки пользователя (CLion: Debug + assertions, clang64,
+  общие библиотеки; критерий E2.7):** `llc -version` → pdp11; повтор всех
+  RUN-строк бинарниками пользователя (стенд выше; FileCheck/not/
+  split-file/diff — инфраструктура контроля): CodeGen/PDP11 213/213,
+  MC/PDP11 50/50, MC/Disassembler/PDP11 5/5, PDP11-тесты инструментов
+  11/11 (objdump; readobj — заголовок/e_flags, релокации,
+  file-header-machine-types; dwarfdump; symbolizer; ar; nm; objcopy;
+  size; obj2yaml); двойная проверка синтаксиса внутри сборки — 92/92
+  варианта байт-в-байт; с контрольной сборкой побайтно совпадают 74 из 76
+  asm/объектов — расхождение только в call.ll на -O2 (farloop: цепочка из
+  125 независимых «add R2,R0»): общий планировщик ставит «mov SP,R4; mov
+  #3,@R4» на 2-ю позицию цепочки в Release/MSVC и на 10-ю в Debug/clang64;
+  внутри каждой сборки детерминировано (6 запусков, оба пайплайна
+  одинаково), оба порядка корректны, тест проходит в обеих — «байт-в-байт»
+  между РАЗНЫМИ по конфигурации сборками для -O2 не обещать (для -O0 —
+  выполняется). Ни один assert сборки пользователя во всех прогонах не
+  сработал.
+- **Git**: этапы E0–E1.7 и E2.1–E2.6 закоммичены пользователем поэтапно
+  (E0: 8ecca1f9b8bd, 7ff18d995ca6, ab4937f9a2f1, 558038307c35,
   c2e910206868; E2.1 16722db8a3da, E2.2 6c3f989a6ee5, E2.3
-  2f7fca3c9c0f, E2.4 37e9bde6a965, E2.5 c05d87cd85e0).
-  **E2.6 ожидает коммита пользователем.** ВПЕРВЫЕ затронут ОБЩИЙ код
-  LLVM (4 файла, только добавление хука радикса — дефолт десятичный,
-  поведение других таргетов не менялось): llvm/include/llvm/MC/
-  MCAsmInfo.h, llvm/lib/MC/{MCAsmInfo,MCExpr,MCAsmStreamer}.cpp.
-  Цель — новые: PDP11CallingConv.td, PDP11MachineFunctionInfo{.h,.cpp};
-  правки: PDP11.td, CMakeLists.txt, PDP11.h, PDP11InstrCodeGen.td,
-  PDP11InstrInfo.td (JSR → PDP11MCRel), PDP11ISelLowering{.h,.cpp},
-  PDP11ISelDAGToDAG.cpp, PDP11FrameLowering{.h,.cpp},
-  PDP11InstrInfo{.h,.cpp}, PDP11RegisterInfo{.h,.cpp},
-  PDP11MCInstLower.cpp, PDP11Subtarget.cpp, PDP11SelectionDAGInfo.h,
-  PDP11TargetMachine{.h,.cpp}; MC-слой: MCTargetDesc/
-  PDP11MCAsmInfo{.h,.cpp}, PDP11InstPrinter{.h,.cpp},
-  AsmParser/PDP11AsmParser.cpp. Тесты — новые: CodeGen/PDP11/{call,
-  args-first,args-stack,frame,naked,musttail}.ll, MC/PDP11/
-  octal-output.s; обновлены: CodeGen/PDP11/{load-store,globals-access,
-  globals}.ll (PUSH-форма CSR, tst -(SP), восьмеричный `.short`),
-  MC/PDP11/{octal,octal-invalid,rel-const,addr-modes,local-labels}.s
-  (восьмеричный вывод llvm-mc; +4 случая лексической ошибки в
-  директивах); плюс фиксации — PDP11-STATE.md, PDP11.md §20, README
-  таргета. Пользовательская сборка (CLion): добавлен
-  PDP11MachineFunctionInfo.cpp (перегенерация CMake автоматически);
-  общий код MC затронут — пересобираются LLVMMC и все зависимые.
+  2f7fca3c9c0f, E2.4 37e9bde6a965, E2.5 c05d87cd85e0, E2.6
+  94ac446a078a). **E2.7 ожидает коммита пользователем.** ОБЩИЙ код LLVM —
+  2 файла: llvm/include/llvm/IR/RuntimeLibcalls.td (запись
+  PDP11SystemLibrary — memcpy/memmove/memset) и
+  llvm/lib/CodeGen/UnreachableBlockElim.cpp (исправление общего бага
+  перенумерации блоков — кандидат в upstream). Цель — правки:
+  PDP11ISelLowering{.h,.cpp} (защита libcall, shouldReduceLoadWidth),
+  PDP11ISelDAGToDAG.cpp (отказ для EH), PDP11RegisterInfo.cpp
+  (нормализация смещения кадра), PDP11MCInstLower.cpp (неиспользуемый
+  захват лямбды — предупреждение clang). Тесты — новые:
+  CodeGen/PDP11/{i32-diag,libcalls-mem,eh-diag,switch,cc-csr-by-ret,
+  cpu-flags,frame-large,unsupported,promote-i8-i1,pointers}.ll;
+  существующие не менялись. Фиксации — PDP11-STATE.md, PDP11.md §20, README
+  таргета. Пользовательская сборка (CLion): из-за RuntimeLibcalls.td
+  пересобирается почти всё (575 шагов); цели из §1 строить ВМЕСТЕ с
+  инструментами (llvm-readobj llvm-readelf llvm-nm llvm-size llvm-objcopy
+  llvm-strip llvm-ar llvm-dwarfdump llvm-symbolizer obj2yaml yaml2obj opt
+  FileCheck not count split-file) — частичная сборка оставляет старые exe с
+  пересобранными DLL (llvm-dwarfdump падал 0xC0000139, пока его не
+  пересцепили).

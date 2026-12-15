@@ -2970,6 +2970,21 @@ def isNVPTX : RuntimeLibcallPredicate<"TT.isNVPTX()">;
 def NVPTXSystemLibrary : SystemRuntimeLibrary<isNVPTX, (add)>;
 
 //===----------------------------------------------------------------------===//
+// PDP-11 Runtime Libcalls
+//===----------------------------------------------------------------------===//
+
+def isPDP11 : RuntimeLibcallPredicate<"TT.getArch() == Triple::pdp11">;
+
+// Only the memory functions so far: even the minimal CodeGen needs them
+// (copying an aggregate larger than the inline threshold becomes a call to
+// memcpy/memmove/memset, and a memory intrinsic with a non-constant size
+// is either a libcall or an inline loop). Without this entry the generic
+// code would see no implementation for them at all. The integer, shift and
+// soft-float names are added together with their lowering (PDP11.md, §11).
+def PDP11SystemLibrary
+    : SystemRuntimeLibrary<isPDP11, (add memcpy, memmove, memset)>;
+
+//===----------------------------------------------------------------------===//
 // PPC Runtime Libcalls
 //===----------------------------------------------------------------------===//
 

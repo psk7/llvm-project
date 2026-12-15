@@ -24,6 +24,12 @@
 //   * стек чистит вызывающий (§0 п.12): CALLSEQ с hasReservedCallFrame
 //     (Фаза 1 §7.3 — область исходящих аргументов резервируется в прологе,
 //     псевдо ADJCALLSTACK* стирает PEI).
+// Финализация E2 (E2.7): libcall'ы функций памяти (memcpy/memmove/memset —
+// PDP11SystemLibrary в llvm/include/llvm/IR/RuntimeLibcalls.td, §11) идут
+// обычным вызовом внешнего символа; libcall без описанной для цели
+// реализации (пустое имя) — честный отказ вместо разыменования nullptr;
+// сужение загрузки до байта запрещено (shouldReduceLoadWidth): байтовых
+// команд нет (E3), а стековый i8/i1-аргумент обязан читаться словом.
 //
 //===----------------------------------------------------------------------===//
 
@@ -296,8 +302,17 @@ SDValue PDP11TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   // Likewise ExternalSymbol -> TargetExternalSymbol.
   if (GlobalAddressSDNode *G = dyn_cast<GlobalAddressSDNode>(Callee))
     Callee = DAG.getTargetGlobalAddress(G->getGlobal(), dl, MVT::i16);
-  else if (ExternalSymbolSDNode *E = dyn_cast<ExternalSymbolSDNode>(Callee))
+  else if (ExternalSymbolSDNode *E = dyn_cast<ExternalSymbolSDNode>(Callee)) {
+    // Libcall'ы приходят внешним символом, имя которого даёт целевая
+    // библиотека (RuntimeLibcalls.td, §11: memcpy/memmove/memset; остальное —
+    // этап E3). Для libcall'а без объявленной реализации общий код создаёт
+    // символ с ПУСТЫМ именем (Unsupported) — честный отказ вместо
+    // разыменования nullptr.
+    if (!E->getSymbol())
+      report_fatal_error("PDP11: libcall без целевой реализации (не описан в "
+                         "RuntimeLibcalls.td, §11); см. PDP11-STATE.md §4");
     Callee = DAG.getTargetExternalSymbol(E->getSymbol(), MVT::i16);
+  }
 
   // Маска сохраняемых регистров УЗЛА вызова — по типу результата
   // ВЫЗЫВАЕМОЙ функции (§7.2: callee не сохраняет регистры, занятые её
@@ -473,6 +488,18 @@ PDP11TargetLowering::LowerReturn(SDValue Chain, CallingConv::ID CallConv,
     RetOps.push_back(Glue);
 
   return DAG.getNode(PDP11ISD::RET_GLUE, dl, MVT::Other, RetOps);
+}
+
+// Сужение загрузки до байта запрещено (см. объявление в заголовке):
+// байтовых команд нет (§7.5 — этап E3), суженная загрузка стала бы
+// anyext-загрузкой байта. Прочие сужения — как по умолчанию.
+bool PDP11TargetLowering::shouldReduceLoadWidth(
+    SDNode *Load, ISD::LoadExtType ExtTy, EVT NewVT,
+    std::optional<unsigned> ByteOffset) const {
+  if (NewVT.getScalarSizeInBits() < 16)
+    return false;
+  return TargetLoweringBase::shouldReduceLoadWidth(Load, ExtTy, NewVT,
+                                                    ByteOffset);
 }
 
 /// LowerCCCArguments - transform physical registers into virtual registers and
@@ -769,7 +796,7 @@ SDValue PDP11TargetLowering::LowerSTACKRESTORE(SDValue Op,
 // Размер обязан быть чётным (слова): если младший бит размера не известен
 // как нулевой, размер округляется вверх «(size + 1) & −2» — узел AND с
 // константой-маской селектируется на этапе E3 (сейчас честное «Cannot
-// select AND»); для типичных VLA из i16-элементов (size = n·2) DAGCombinер
+// select AND»); для типичных VLA из i16-элементов (size = n·2) DAGCombiner
 // доказывает чётность и узел AND не возникает.
 SDValue PDP11TargetLowering::LowerDYNAMIC_STACKALLOC(SDValue Op,
                                                      SelectionDAG &DAG) const {
