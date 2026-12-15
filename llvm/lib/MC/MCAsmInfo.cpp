@@ -137,6 +137,10 @@ void MCAsmInfo::printExpr(raw_ostream &OS, const MCExpr &Expr) const {
     Expr.print(OS, this);
 }
 
+void MCAsmInfo::printInt(raw_ostream &OS, int64_t Value) const {
+  OS << Value;
+}
+
 bool MCAsmInfo::evaluateAsRelocatableImpl(const MCSpecifierExpr &E,
                                           MCValue &Res,
                                           const MCAssembler *Asm) const {

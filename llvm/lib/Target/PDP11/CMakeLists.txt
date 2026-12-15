@@ -21,8 +21,8 @@ add_llvm_component_group(PDP11)
 #--- TableGen: генерация таблиц (PDP11.md §6) -------------------------------
 # AsmMatcher НЕ генерируется: парсер полностью ручной (§6.3).
 # GenDAGISel/CallingConv/SDNodeInfo добавлены на E2.1 (план PDP11-STATE.md
-# §4): DagISel подключит PDP11ISelDAGToDAG (E2.3), CallingConv —
-# PDP11CallingConv.td (E2.6); пока таблицы пустые (паттернов/CC нет).
+# §4): DagISel — матчер PDP11ISelDAGToDAG (E2.3+), CallingConv —
+# PDP11CallingConv.td (E2.6: CC_PDP11/RetCC_PDP11).
 
 set(LLVM_TARGET_DEFINITIONS PDP11.td)
 
@@ -38,13 +38,13 @@ tablegen(LLVM PDP11GenSubtargetInfo.inc -gen-subtarget)
 
 add_public_tablegen_target(PDP11CommonTableGen)
 
-#--- Кодогенерация (этапы E2.1–E2.3) ------------------------------------------
+#--- Кодогенерация (этапы E2.1–E2.6) ------------------------------------------
 # E2.1 — каркас: TargetMachine/Subtarget/TTI/SelectionDAGInfo/AsmPrinter/
 # MCInstLower. E2.2 — машинный слой: RegisterInfo/InstrInfo + оболочка
-# FrameLowering (полный пролог — E2.6). E2.3 — селекция: ISelLowering
-# (минимальный, полный — E2.4), ISelDAGToDAG, новый пайплайн
-# (CodeGenPassBuilder + PassRegistry.def; обёртки AsmPrinter — в
-# PDP11AsmPrinter.cpp/h). Список LINK_COMPONENTS — по образцу MSP430.
+# FrameLowering. E2.3 — селекция: ISelLowering, ISelDAGToDAG, новый
+# пайплайн (CodeGenPassBuilder + PassRegistry.def; обёртки AsmPrinter —
+# в PDP11AsmPrinter.cpp/h). E2.6 — вызовы/кадр: полный FrameLowering,
+# PDP11MachineFunctionInfo. Список LINK_COMPONENTS — по образцу MSP430.
 
 add_llvm_target(PDP11CodeGen
   PDP11AsmPrinter.cpp
@@ -54,6 +54,7 @@ add_llvm_target(PDP11CodeGen
   PDP11ISelDAGToDAG.cpp
   PDP11ISelLowering.cpp
   PDP11MCInstLower.cpp
+  PDP11MachineFunctionInfo.cpp
   PDP11RegisterInfo.cpp
   PDP11SelectionDAGInfo.cpp
   PDP11Subtarget.cpp

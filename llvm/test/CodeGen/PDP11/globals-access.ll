@@ -66,14 +66,19 @@ define i16 @two(i16 %x) {
 ; CHECK: mov @#1000, R0
 ; CHECK: rts PC
 
+; callee-saved R1 — PUSH/POP-формой (E2.6, §7.3): «mov R1,-(SP)» /
+; «mov (SP)+,R1»; CFI: .cfi_def_cfa_offset за каждым изменением SP,
+; .cfi_offset R1, -2 (слот сразу под адресом возврата), .cfi_restore.
 ; CHECK: two:
-; CHECK: sub #2, SP
-; CHECK: mov R1, 0(SP)
+; CHECK: mov R1, -(SP)
+; CHECK-NEXT: .cfi_def_cfa_offset 4
+; CHECK-NEXT: .cfi_offset R1, -2
 ; CHECK: mov @#g, R1
 ; CHECK: add R1, R1
 ; CHECK: add R1, R0
-; CHECK: mov 0(SP), R1
-; CHECK: add #2, SP
+; CHECK: mov (SP)+, R1
+; CHECK-NEXT: .cfi_def_cfa_offset 2
+; CHECK-NEXT: .cfi_restore R1
 ; CHECK: rts PC
 
 ; Объектный round-trip (§1.3): mov @#g,R0 = 01SSDD, SS=37 → 0o017400:
@@ -90,11 +95,9 @@ define i16 @two(i16 %x) {
 ; OBJ: 87 00
 ; OBJ: c0 17 00 02
 ; OBJ: 87 00
-; OBJ: c6 e5 02 00
-; OBJ: 76 10 00 00
+; OBJ: 66 10
 ; OBJ: c1 17 00 00
 ; OBJ: 41 60
 ; OBJ: 40 60
-; OBJ: 81 1d 00 00
-; OBJ: c6 65 02 00
+; OBJ: 81 15
 ; OBJ: 87 00

@@ -126,7 +126,8 @@ def MTPS : F2<0b1000110100, (outs), (ins PDP11OpDst:$dst), "mtps $dst", FMTPSF>;
 
 // JSR: флагов не ставит. Опкод 0o004 — биты 15-9 (7 бит).
 def JSR : F3<0b0000100, (outs), (ins PDP11RegOp:$opnd_reg, PDP11OpDst:$opnd),
-             "jsr $opnd_reg, $opnd", FJSRF>;
+             "jsr $opnd_reg, $opnd", FJSRF>,
+             PDP11MCRel<"JSR", 1>;
 
 let Defs = [PSW] in {
 // XOR 074RDD: ставит N Z C.

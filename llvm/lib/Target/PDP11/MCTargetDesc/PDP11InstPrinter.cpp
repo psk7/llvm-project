@@ -50,6 +50,12 @@ const char *PDP11InstPrinter::getRegNameByIdx(unsigned Idx) {
   return Names[Idx];
 }
 
+/// Имя регистра в текстовом ассемблере вне инструкции (.cfi_*): те же
+/// имена, что в операндах команд (R0..R5, SP, PC), §1.1.
+void PDP11InstPrinter::printRegName(raw_ostream &OS, MCRegister Reg) {
+  OS << getRegNameByIdx(PDP11::getRegIndex(Reg));
+}
+
 /// Восьмеричная печать целого (MACRO-11): без префикса; знак — минусом.
 /// Используется для всех констант (ТЗ п.47: по умолчанию восьмеричные).
 void PDP11InstPrinter::printImm(int64_t V, raw_ostream &O) const {

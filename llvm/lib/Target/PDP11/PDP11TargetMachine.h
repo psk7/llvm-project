@@ -31,6 +31,7 @@ class Function;
 class StringRef;
 class TargetLoweringObjectFile;
 class TargetPassConfig;
+class TargetSubtargetInfo;
 class TargetTransformInfo;
 
 /// TargetMachine цели PDP-11.
@@ -62,6 +63,12 @@ public:
 
   /// Конфигурация CodeGen-проходов (PDP11PassConfig в .cpp).
   TargetPassConfig *createPassConfig(PassManagerBase &PM) override;
+
+  /// Функция-специфичная информация PDP-11 (E2.6): PDP11MachineFunctionInfo
+  /// — регистр sret, размер CSR-области, vararg-FI (канон MSP430).
+  MachineFunctionInfo *
+  createMachineFunctionInfo(BumpPtrAllocator &Allocator, const Function &F,
+                            const TargetSubtargetInfo *STI) const override;
 
   /// Новый CodeGen-пайплайн (llc -enable-new-pm): PDP11CodeGenPassBuilder
   /// собирается в PDP11TargetMachine.cpp (MSP430-канон). Включён на E2.3

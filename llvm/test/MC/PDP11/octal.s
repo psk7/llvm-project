@@ -54,10 +54,10 @@ _start:
 # CHECK: encoding: [0x04,0x0d]
 # CHECK: .p2align{{[ \t]+}}1, 0x0
 # CHECK: .zero{{[ \t]+}}4
-# CHECK: .byte{{[ \t]+}}8
-# CHECK: .short{{[ \t]+}}65534
-# CHECK: .short{{[ \t]+}}65535
-# CHECK: .short{{[ \t]+}}8
+# CHECK: .byte{{[ \t]+}}10
+# CHECK: .short{{[ \t]+}}177776
+# CHECK: .short{{[ \t]+}}177777
+# CHECK: .short{{[ \t]+}}10
+# CHECK: .short{{[ \t]+}}24
 # CHECK: .short{{[ \t]+}}20
-# CHECK: .short{{[ \t]+}}16
 # CHECK: jmp .Ltmp0

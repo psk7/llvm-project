@@ -8,10 +8,10 @@
 //
 // Минимальная информация SelectionDAG цели PDP-11 (этап E2.1): каркас на
 // сгенерированной TableGen таблице описаний SDNode (PDP11GenSDNodeInfo.inc,
-// раздел GET_SDNODE_ENUM подключается здесь). В таблице один узел —
-// PDP11ISD::Wrapper (PDP11InstrCodeGen.td): пустую таблицу MSVC не
-// компилирует (массив нулевого размера), поэтому первый узел объявлен
-// сразу, хотя использоваться начнёт с E2.3/E2.4. Наследование
+// раздел GET_SDNODE_ENUM подключается здесь). Узлы объявлены в
+// PDP11InstrCodeGen.td: Wrapper (E2.1), RET_GLUE (E2.3), CMP/BR_CC/
+// SELECT_CC (E2.5), CALL (E2.6) — пустую таблицу MSVC не компилирует.
+// Наследование
 // SelectionDAGGenTargetInfo (как у MSP430SelectionDAGInfo) даёт готовые
 // getTargetNodeName/isTargetMemoryOpcode/verifyTargetNode из таблицы.
 //

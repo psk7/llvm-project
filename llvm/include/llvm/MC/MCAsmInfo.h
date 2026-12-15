@@ -742,6 +742,14 @@ public:
   std::optional<uint32_t> getSpecifierForName(StringRef Name) const;
 
   void printExpr(raw_ostream &, const MCExpr &) const;
+
+  /// Print an integer literal in the syntax the assembler dialect expects
+  /// for bare numbers. The default is decimal. Targets whose assembler
+  /// reads bare integers in another radix (MACRO-11 octal on PDP-11)
+  /// override this so that textual assembly output round-trips through
+  /// their own assembler.
+  virtual void printInt(raw_ostream &, int64_t Value) const;
+
   virtual void printSpecifierExpr(raw_ostream &,
                                   const MCSpecifierExpr &) const {
     llvm_unreachable("Need to implement hook if target uses MCSpecifierExpr");

@@ -114,6 +114,9 @@ private:
   // Основной вход: целевые хуки, не покрываемые шаблонами.
   void Select(SDNode *N) override;
 
+  /// FrameIndex as a value
+  void selectFrameIndexValue(SDNode *N);
+
   /// ComplexPattern addr (§9.1): адрес → (mode, base, disp).
   bool SelectAddr(SDValue N, SDValue &Mode, SDValue &Base, SDValue &Disp);
 };
@@ -304,8 +307,32 @@ bool PDP11DAGToDAGISel::SelectAddr(SDValue N, SDValue &Mode, SDValue &Base,
   return true;
 }
 
+// Адрес слота кадра как ЗНАЧЕНИЕ (E2.6; канон MSP430 Select: ISD::FrameIndex
+// → ADDframe): «голый» FrameIndex выбирается псевдо ADDframe (LEA, offs 0) —
+// его раскрывает eliminateFrameIndex («mov SP|FP,dst»). Сюда попадают только
+// узлы-значения (byval-указатель, копия адреса alloca в регистр при -O0):
+// адреса load/store поглощает ComplexPattern addr раньше (пользователи
+// обходятся до операндов), а «add FI, disp» сворачивает DAGCombiner в FI.
+void PDP11DAGToDAGISel::selectFrameIndexValue(SDNode *N) {
+  assert(N->getValueType(0) == MVT::i16 && "PDP11: FrameIndex — i16-указатель");
+  SDLoc dl(N);
+  int FI = cast<FrameIndexSDNode>(N)->getIndex();
+  SDValue TFI = CurDAG->getTargetFrameIndex(FI, MVT::i16);
+  SDValue Zero = CurDAG->getTargetConstant(0, dl, MVT::i16);
+  if (N->hasOneUse()) {
+    CurDAG->SelectNodeTo(N, PDP11::ADDframe, MVT::i16, TFI, Zero);
+    return;
+  }
+  ReplaceNode(N, CurDAG->getMachineNode(PDP11::ADDframe, dl, MVT::i16, TFI,
+                                        Zero));
+}
+
 void PDP11DAGToDAGISel::Select(SDNode *N) {
   // Адресация собирается ComplexPattern'ом addr (SelectAddr выше);
   // индексные загрузки/автоинкремент (§10) — E4. Остальное — шаблоны.
+  if (N->getOpcode() == ISD::FrameIndex) {
+    selectFrameIndexValue(N);
+    return;
+  }
   SelectCode(N);
 }

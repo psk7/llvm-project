@@ -47,10 +47,10 @@ void initializePDP11AsmPrinterPass(PassRegistry &);
 /// Регистрация метаданных legacy-селектора (LLVMInitializePDP11Target).
 void initializePDP11DAGToDAGISelLegacyPass(PassRegistry &);
 
-// По плану этапа E2 (PDP11-STATE.md §4):
-//   E2.5 — релаксация ветвей подключается ШТАТНЫМ проходом BranchRelaxation
-//          (addPreEmitPass, образец RISCVTargetMachine.cpp) — собственной
-//          фабрики не требует.
+// По плану этапа E2 (PDP11-STATE.md §4): собственных фабрик проходов у цели
+// нет — релаксация ветвей (E2.5) идёт ШТАТНЫМ BranchRelaxation
+// (addPreEmitPass, образец RISCVTargetMachine.cpp), вызовы/кадр (E2.6) —
+// хуками TargetLowering/TargetFrameLowering.
 
 } // end namespace llvm
 

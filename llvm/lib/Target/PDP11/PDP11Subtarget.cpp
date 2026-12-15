@@ -8,9 +8,8 @@
 //
 // Реализация субтаргета PDP-11: разбор -mcpu/-mattr (ParseSubtargetFeatures
 // генерируется TableGen), хранение машинного слоя (InstrInfo/RegisterInfo,
-// E2.2; FrameLowering — оболочка до E2.6), информации SelectionDAG и
-// минимального TargetLowering (E2.3 — раньше плана E2.4 по требованию
-// пайплайна, см. PDP11ISelLowering.h).
+// E2.2; FrameLowering — E2.2/E2.4/E2.6), информации SelectionDAG и
+// TargetLowering (E2.3–E2.6, см. PDP11ISelLowering.h).
 //
 //===----------------------------------------------------------------------===//
 

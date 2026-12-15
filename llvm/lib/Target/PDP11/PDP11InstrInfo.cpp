@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Реализация TargetInstrInfo для PDP-11 (этапы E2.2–E2.5, PDP11.md
+// Реализация TargetInstrInfo для PDP-11 (этапы E2.2–E2.6, PDP11.md
 // §6.2/§12).
 //
 // ОСОБЕННОСТЬ МОДЕЛИ MC (§6.1): канонические команды НЕ имеют статических
@@ -81,13 +81,30 @@ PDP11InstrInfo::PDP11InstrInfo(const PDP11Subtarget &STI)
 //===----------------------------------------------------------------------===//
 
 void PDP11InstrInfo::copyPhysReg(MachineBasicBlock &MBB,
-                                MachineBasicBlock::iterator MI,
-                                const DebugLoc &DL, Register DestReg,
-                                Register SrcReg, bool KillSrc,
-                                bool RenamableDest, bool RenamableSrc) const {
-  // MOV_rr (CodeGen-only, E2.3) — единственная форма копии i16;
-  // неявный def PSW (N/Z по результату) идёт от описания в TD.
-  if (PDP11::GR16AllocRegClass.contains(DestReg, SrcReg)) {
+                                 MachineBasicBlock::iterator MI,
+                                 const DebugLoc &DL, Register DestReg,
+                                 Register SrcReg, bool KillSrc,
+                                 bool RenamableDest, bool RenamableSrc) const {
+  // SP (R6) участвует в копиях кадрового уровня (E2.6): «mov SP,Rn» —
+  // адрес стека для исходящих аргументов, «mov SP,R5» — пролог с FP,
+  // llvm.stacksave; «mov Rn,SP» — эпилог с FP, llvm.stackrestore,
+  // DYNAMIC_STACKALLOC. SP — только источник MOV_rr (класс источника с
+  // E2.6 — GR16Ptr) и неявный def формы MOV_rsp: резервный регистр нельзя
+  // определять явно. Неявный def PSW (N/Z) идёт от описания в TD.
+  if (DestReg == PDP11::R6) {
+    if (!PDP11::GR16AllocRegClass.contains(SrcReg))
+      report_fatal_error("PDP11: copyPhysReg в SP — только из GR16Alloc "
+                         "(GR32Pair — этап E3, §5.2)");
+    BuildMI(MBB, MI, DL, get(PDP11::MOV_rsp))
+        .addReg(SrcReg,
+                getKillRegState(KillSrc) | getRenamableRegState(RenamableSrc));
+    return;
+  }
+
+  // MOV_rr (CodeGen-only, E2.3) — форма копии i16; источник может быть SP
+  // (класс GR16Ptr), приёмник — только аллоцируемые R0..R5.
+  if (PDP11::GR16AllocRegClass.contains(DestReg) &&
+      PDP11::GR16PtrRegClass.contains(SrcReg)) {
     BuildMI(MBB, MI, DL, get(PDP11::MOV_rr), DestReg)
         .addReg(SrcReg,
                 getKillRegState(KillSrc) | getRenamableRegState(RenamableSrc));
@@ -106,12 +123,11 @@ void PDP11InstrInfo::storeRegToStackSlot(
     MachineInstr::MIFlag Flags) const {
   // Спилы RA/CSR (E2.4): X(SP) — режим 6, база FrameIndex (устранит
   // eliminateFrameIndex §7.3, смещение — соседний disp-слот), стиль
-  // MSP430 (MOV16mr + addFrameIndex/addImm). CSR-сохранение «MOV
-  // Rn,-(SP)»/spillCalleeSavedRegisters — E2.6 (§7.3).
-  // Проверка — по РЕГИСТРУ, а не по RC: дефолтный CSR-путь PEI
-  // передаёт getMinimalPhysRegClass = GR16 (канонический, все 8), RA —
-  // GR16Alloc; обе категории обязаны ложиться в операндный класс
-  // MOV_mr.
+  // MSP430 (MOV16mr + addFrameIndex/addImm). CSR сохраняет PUSH-форма
+  // (PDP11FrameLowering::spillCalleeSavedRegisters, E2.6, §7.3) — сюда
+  // попадают только спилы регаллокатора.
+  // Проверка — по РЕГИСТРУ, а не по RC: регистр обязан входить в
+  // операндный класс MOV_mr (RA передаёт GR16Alloc).
   if (!PDP11::GR16AllocRegClass.contains(SrcReg))
     report_fatal_error("PDP11: storeRegToStackSlot — только GR16Alloc "
                        "(спилы GR32Pair — этап E3, §5.2)");
@@ -141,7 +157,7 @@ void PDP11InstrInfo::loadRegFromStackSlot(
     int FrameIdx, const TargetRegisterClass *RC, Register VReg, unsigned SubReg,
     MachineInstr::MIFlag Flags) const {
   // См. storeRegToStackSlot: MOV_rm, X(SP) через FI-базу; проверка
-  // регистра — по операндному классу MOV_rm (RC от CSR-пути — GR16).
+  // регистра — по операндному классу MOV_rm (аналогично storeRegToStackSlot).
   if (!PDP11::GR16AllocRegClass.contains(DestReg))
     report_fatal_error("PDP11: loadRegFromStackSlot — только GR16Alloc "
                        "(спилы GR32Pair — этап E3, §5.2)");
@@ -222,6 +238,10 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case PDP11::BCS_cg:
   case PDP11::PUSH_r:
   case PDP11::POP_r:
+  // Кадровые формы E2.6: «mov Rn,SP»; «tst -(SP)» / «tst (SP)+».
+  case PDP11::MOV_rsp:
+  case PDP11::SUBSP_2:
+  case PDP11::ADDSP_2:
   case PDP11::CLR_r:
   case PDP11::COM_r:
   case PDP11::INC_r:
@@ -253,6 +273,11 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   // JMP с rel-операндом (режим 67, PC) — доп. слово смещения.
   case PDP11::JMP_cg:
     return 4;
+
+  // Вызов (E2.6): «JSR PC,приёмник» + доп. слово приёмника. Символ (режим
+  // 67) и константа (режим 37) — с доп. словом; регистр (режим 1) — без.
+  case PDP11::CALL:
+    return MI.getOperand(0).isReg() ? 2 : 4;
 
   // Память (E2.4): размер по РЕЖИМУ операнда mode — (R) без доп.
   // слова, @#A/X(R) с доп. словом (§6.2, hasExtWord). База-FI —

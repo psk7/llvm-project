@@ -8,18 +8,17 @@
 //
 // Реализация TargetMachine PDP-11 (этап E2.1): регистрация цели
 // (LLVMInitializePDP11Target), DataLayout из PDP11.md §7.1, объектный
-// файл — базовый ELF, конфигурация CodeGen-проходов (legacy-пайплайн llc).
-//
-// Инструкционный селектор появится на этапе E2.3
-// (PDP11ISelDAGToDAG.cpp, createPDP11ISelDag); релаксация ветвей —
-// штатный BranchRelaxation в addPreEmitPass (этап E2.5, образец
-// RISCVTargetMachine.cpp). Новый CodeGen-пайплайн (-enable-new-pm)
-// подключается вместе с проходом ISel на E2.3.
+// файл — базовый ELF, конфигурация CodeGen-проходов (legacy-пайплайн llc;
+// PDP11PassConfig: селектор — E2.3, BranchRelaxation в addPreEmitPass —
+// E2.5), функция-специфичная информация (createMachineFunctionInfo →
+// PDP11MachineFunctionInfo, E2.6). Новый CodeGen-пайплайн
+// (-enable-new-pm) — PDP11CodeGenPassBuilder.cpp (E2.3).
 //
 //===----------------------------------------------------------------------===//
 
 #include "PDP11TargetMachine.h"
 #include "PDP11.h"
+#include "PDP11MachineFunctionInfo.h"
 #include "PDP11TargetTransformInfo.h"
 #include "TargetInfo/PDP11TargetInfo.h"
 #include "llvm/CodeGen/Passes.h" // BranchRelaxationPassID (addPreEmitPass)
@@ -117,6 +116,14 @@ void PDP11PassConfig::addPreEmitPass() {
 TargetPassConfig *
 PDP11TargetMachine::createPassConfig(PassManagerBase &PM) {
   return new PDP11PassConfig(*this, PM);
+}
+
+// Функция-специфичная информация (E2.6): PDP11MachineFunctionInfo.
+MachineFunctionInfo *PDP11TargetMachine::createMachineFunctionInfo(
+    BumpPtrAllocator &Allocator, const Function &F,
+    const TargetSubtargetInfo *STI) const {
+  return PDP11MachineFunctionInfo::create<PDP11MachineFunctionInfo>(Allocator,
+                                                                    F, STI);
 }
 
 // Новый CodeGen-пайплайн: registerPassBuilderCallbacks и

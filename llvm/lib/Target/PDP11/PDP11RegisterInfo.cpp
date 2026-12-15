@@ -18,6 +18,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "PDP11FrameLowering.h"
+#include "PDP11InstrInfo.h"
 #include "PDP11RegisterInfo.h"
 #include "MCTargetDesc/PDP11BaseInfo.h"
 #include "llvm/ADT/BitVector.h"
@@ -26,6 +27,7 @@
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Type.h"
+#include "llvm/Support/ErrorHandling.h"
 
 using namespace llvm;
 
@@ -34,6 +36,10 @@ using namespace llvm;
 // Коды PDP11::R0..R7 для конструктора базового класса.
 #define GET_REGINFO_ENUM
 #include "PDP11GenRegisterInfo.inc"
+
+// Опкод PDP11::ADDframe (адрес слота как значение — eliminateFrameIndex).
+#define GET_INSTRINFO_ENUM
+#include "PDP11GenInstrInfo.inc"
 
 // Определение PDP11GenRegisterInfo (ctor, маски, devirt-хелперы) и
 // таблицы CalleeSavedRegs (§7.2). См. комментарий к файлу.
@@ -71,6 +77,24 @@ PDP11RegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
   return CSR_PDP11_Ret64_SaveList;
 }
 
+const uint32_t *
+PDP11RegisterInfo::getCallPreservedMaskForRetRegs(unsigned NumRetRegs) const {
+  // Таблицы — в TD (PDP11RegisterInfo.td); статические массивы определены в
+  // этом TU (GET_REGINFO_TARGET_DESC).
+  switch (NumRetRegs) {
+  case 0:
+  case 1:
+    return CSR_PDP11_Ret16_RegMask;
+  case 2:
+    return CSR_PDP11_Ret32_RegMask;
+  case 3:
+  case 4:
+    return CSR_PDP11_Ret64_RegMask;
+  default:
+    report_fatal_error("PDP11: результат вызова шире R0..R3 (RetCC_PDP11)");
+  }
+}
+
 BitVector PDP11RegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   BitVector Reserved(getNumRegs());
 
@@ -96,10 +120,11 @@ bool PDP11RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator MI,
                                            RegScavenger *RS) const {
   // §7.3: кадр адресуется от SP (по умолчанию FP нет). Адрес возврата —
   // в 0(SP при входе) (JSR PC,f кладёт PC) — отсюда +2; при FP смещения
-  // отсчитываются от R5, указывающего на слот сохранённого R5 (+2 за
-  // слот,StackSize не добавляется — схема MSP430FrameLowering).
-  // SPAdj — смещение SP от пролога (ADJCALLSTACKDOWN/UP, Фаза 1/E2.6);
-  // при reserved call frame (§7.3) он нулевой везде.
+  // отсчитываются от R5, указывающего на слот сохранённого R5: адрес =
+  // FP + ObjectOffset + 4; с FP кадр неподвижен, SPAdj не нужен.
+  // SPAdj — смещение SP от пролога (ADJCALLSTACKDOWN/UP без reserved call
+  // frame — только кадры с VLA, а те всегда с FP); при reserved call frame
+  // (§7.3, Фаза 1) он нулевой везде.
   MachineInstr &MIR = *MI;
   MachineBasicBlock &MBB = *MIR.getParent();
   MachineFunction &MF = *MBB.getParent();
@@ -112,12 +137,54 @@ bool PDP11RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator MI,
 
   int64_t Offset = MFI.getObjectOffset(FrameIndex);
   Offset += 2; // адрес возврата в 0(SP при входе)
-  if (HasFP)
-    Offset += 2; // пропустить слот сохранённого R5 (FP указывает на него)
-  else
+  if (HasFP) {
+    // R5 указывает на слот сохранённого R5 (сразу под адресом возврата):
+    // адрес = FP + ObjectOffset + 4; FP в теле функции неподвижен, SPAdj
+    // не учитывается.
+    Offset += 2;
+  } else {
     Offset += MFI.getStackSize();
-  Offset += SPAdj;
+    // SPAdj — смещение SP от пролога (ADJCALLSTACKDOWN/UP, раскрытые
+    // eliminateCallFramePseudoInstr): при reserved call frame (§7.3,
+    // Фаза 1) он нулевой везде; ненулевым бывает только в кадрах с VLA,
+    // а те всегда с FP.
+    Offset += SPAdj;
+  }
   Offset += MIR.getOperand(FIOperandNum + 1).getImm();
+
+  if (MIR.getOpcode() == PDP11::ADDframe) {
+    // «dst = FI + disp» — адрес слота кадра как ЗНАЧЕНИЕ (LEA; канон
+    // MSP430 ADDframe). На PDP-11 нет LEA: псевдо становится «mov SP|FP,dst»,
+    // а ненулевое смещение добавляется следующей командой «add #off,dst».
+    // Вставленная команда попадает в поток PEI (без FI-операндов).
+    //
+    // Мёртвый результат (адрес сложился в load/store через SelectAddr, а
+    // копия значения в регистр — например byval-указатель при -O0 — осталась
+    // без пользователей): инструкция удаляется целиком, иначе дописанный
+    // «add» оживлял бы dead-def («Using an undefined physical register»).
+    if (MIR.getOperand(0).isDead()) {
+      MIR.eraseFromParent();
+      return true;
+    }
+
+    const PDP11InstrInfo &TII =
+        *static_cast<const PDP11InstrInfo *>(MF.getSubtarget().getInstrInfo());
+    DebugLoc dl = MIR.getDebugLoc();
+
+    MIR.setDesc(TII.get(PDP11::MOV_rr));
+    MIR.getOperand(FIOperandNum).ChangeToRegister(BasePtr, false);
+    MIR.removeOperand(FIOperandNum + 1); // now unused offset
+
+    if (Offset == 0)
+      return false;
+
+    // Materialize the offset.
+    Register DstReg = MIR.getOperand(0).getReg();
+    BuildMI(MBB, std::next(MI), dl, TII.get(PDP11::ADD_ir), DstReg)
+        .addReg(DstReg)
+        .addImm(Offset);
+    return false;
+  }
 
   MIR.getOperand(FIOperandNum).ChangeToRegister(BasePtr, false);
   MIR.getOperand(FIOperandNum + 1).ChangeToImmediate(Offset);

@@ -76,6 +76,7 @@ def : ProcessorModel<"lsi11",   NoSchedModel, [FeatureOctalAsm, FeatureMXPS]>;
 //===----------------------------------------------------------------------===//
 
 include "PDP11RegisterInfo.td"
+include "PDP11CallingConv.td"
 
 //===----------------------------------------------------------------------===//
 // Инструкции

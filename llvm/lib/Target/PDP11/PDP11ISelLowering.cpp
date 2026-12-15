@@ -12,20 +12,34 @@
 // фатальные диагностики i32/i64 «до E3») и продюсеры Wrapper.
 // Ветвления (E2.5, §12/§7.6): BR_CC/SETCC/SELECT_CC — EmitCMP +
 // целевые узлы BR_CC/SELECT_CC; материализация setcc/select — ромб
-// EmitInstrWithCustomInserter (SELECT_cg). Вызовы и полные CC — E2.6.
+// EmitInstrWithCustomInserter (SELECT_cg).
+// Вызовы, возвраты и кадровая логика (E2.6, §7.2/§7.3): CC-таблицы
+// PDP11CallingConv.td; LowerFormalArguments/LowerCall/LowerReturn по канону
+// MSP430 (LowerCCCArguments/LowerCCCCallTo/LowerCallResult), с двумя
+// особенностями ABI PDP-11:
+//   * callee-saved наборы ЗАВИСЯТ от типа результата вызываемой функции
+//     (§7.2): узел вызова несёт маску CSR_PDP11_Ret{16,32,64}, выбранную по
+//     числу регистров результата (CC-анализ возвращаемых значений вызова) —
+//     единственное место в C++, где ABI зависит от сигнатуры;
+//   * стек чистит вызывающий (§0 п.12): CALLSEQ с hasReservedCallFrame
+//     (Фаза 1 §7.3 — область исходящих аргументов резервируется в прологе,
+//     псевдо ADJCALLSTACK* стирает PEI).
 //
 //===----------------------------------------------------------------------===//
 
 #include "PDP11ISelLowering.h"
-#include "PDP11SelectionDAGInfo.h" // GET_SDNODE_ENUM: PDP11ISD::* (в т.ч. CMP/BR_CC/SELECT_CC)
+#include "PDP11MachineFunctionInfo.h"
+#include "PDP11SelectionDAGInfo.h" // GET_SDNODE_ENUM: PDP11ISD::* (в т.ч. CMP/BR_CC/SELECT_CC/CALL)
 #include "PDP11Subtarget.h"
 #include "llvm/CodeGen/CallingConvLower.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
+#include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/SelectionDAG.h"
 #include "llvm/IR/DataLayout.h"
+#include "llvm/IR/Function.h"
 #include "llvm/Support/ErrorHandling.h"
 
 // Регистры PDP11 (PDP11::R0..R7): GET_REGINFO_HEADER (объявления классов)
@@ -42,6 +56,12 @@
 using namespace llvm;
 
 #define DEBUG_TYPE "pdp11-lower"
+
+// CC-таблицы PDP11CallingConv.td: CC_PDP11, RetCC_PDP11 (после
+// using namespace llvm — .inc использует имена MVT::/ISD:: напрямую,
+// канон MSP430ISelLowering.cpp).
+#define GET_CALLING_CONV_IMPL
+#include "PDP11GenCallingConv.inc"
 
 PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
                                          const PDP11Subtarget &STI)
@@ -105,48 +125,461 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
     setOperationAction(ISD::BR_CC, VT, Custom);
   }
 
+  // Кадровые узлы (E2.6, §7.3/§7.4): FRAMEADDR/RETURNADDR (только depth 0),
+  // STACKSAVE/STACKRESTORE, DYNAMIC_STACKALLOC (VLA: функция получает
+  // FP — hasFP по hasVarSizedObjects). VASTART — честный отказ: varargs
+  // (§7.7) — этап E5.
+  setOperationAction(ISD::FRAMEADDR,         MVT::i16,   Custom);
+  setOperationAction(ISD::RETURNADDR,        MVT::i16,   Custom);
+  setOperationAction(ISD::STACKSAVE,         MVT::Other, Custom);
+  setOperationAction(ISD::STACKRESTORE,      MVT::Other, Custom);
+  setOperationAction(ISD::DYNAMIC_STACKALLOC, MVT::i16, Custom);
+  setOperationAction(ISD::VASTART,           MVT::Other, Custom);
+
   // Прочие целевые отклонения (владельцы):
   //   * and/xor (§9: BIC-BIC, XOR-EIS) — E3: многоинструкционная
   //     селекция через целевые узлы/псевдо, не single-Pat;
   //   * сдвиги (§8) — E3; атомики (§7.4) — E4.
 }
 
+//===----------------------------------------------------------------------===//
+//                      Calling Convention Implementation
+//===----------------------------------------------------------------------===//
+
 SDValue PDP11TargetLowering::LowerFormalArguments(
     SDValue Chain, CallingConv::ID CallConv, bool isVarArg,
     const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &dl,
     SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const {
-  // Минимальный путь §7.2 (без PDP11CallingConv.td — он этап E2.6):
-  // без аргументов — вход готов; единственный i16-аргумент (ValNo 0,
-  // не vararg, не split/byval) — в R0. Всё прочее — стек/составные/
-  // vararg — требует CC-таблиц и load-селекции (E2.4/E2.6) — честный
-  // отказ, чтобы не давать молча пустые тела.
-  if (Ins.empty())
-    return Chain;
-
-  if (Ins.size() == 1 && !isVarArg && !Ins[0].Flags.isByVal() &&
-      Ins[0].VT == MVT::i16 && CallConv == CallingConv::C) {
-    // Аргумент уже в R0 на входе (§7.2): объявляем live-in и даём
-    // селекции виртуальный регистр (MSP430-канон LowerCCCArguments;
-    // иначе MachineVerifier «Using an undefined physical register»).
-    MachineFunction &MF = DAG.getMachineFunction();
-    MachineRegisterInfo &MRI = MF.getRegInfo();
-    Register VReg = MRI.createVirtualRegister(&PDP11::GR16AllocRegClass);
-    MRI.addLiveIn(PDP11::R0, VReg);
-    InVals.push_back(DAG.getCopyFromReg(Chain, dl, VReg, MVT::i16));
-    return Chain;
+  // Поддержаны C и fastcc (одинаково, §7.2); vararg-функции получают
+  // ИМЕНОВАННЫЕ аргументы по общим правилам CC_PDP11 (CCIfNotVarArg гонит
+  // их все в стек); va_start — этап E5.
+  switch (CallConv) {
+  default:
+    report_fatal_error("PDP11: неподдерживаемое соглашение о вызове "
+                       "(поддержаны ccc и fastcc, §7.2)");
+  case CallingConv::C:
+  case CallingConv::Fast:
+    return LowerCCCArguments(Chain, CallConv, isVarArg, Ins, dl, DAG,
+                             InVals);
   }
-
-  report_fatal_error(
-      "PDP11: формальные аргументы сверх минимального §7.2 (одиночный "
-      "i16 в R0) будут поддержаны на этапе E2.6 (PDP11CallingConv.td); "
-      "см. PDP11-STATE.md §4");
 }
 
 SDValue PDP11TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
                                        SmallVectorImpl<SDValue> &InVals) const {
-  // Вызовы: JSR/эпилоги/CC — этап E2.6 (PDP11.md §7.2/§7.3).
-  report_fatal_error("PDP11: вызовы будут реализованы на этапе E2.6 "
-                     "(JSR + PDP11CallingConv.td, план PDP11-STATE.md §4)");
+  SelectionDAG &DAG                     = CLI.DAG;
+  SDLoc &dl                             = CLI.DL;
+  SmallVectorImpl<ISD::OutputArg> &Outs = CLI.Outs;
+  SmallVectorImpl<SDValue> &OutVals     = CLI.OutVals;
+  SmallVectorImpl<ISD::InputArg> &Ins   = CLI.Ins;
+  SDValue Chain                         = CLI.Chain;
+  SDValue Callee                        = CLI.Callee;
+  bool &isTailCall                      = CLI.IsTailCall;
+  CallingConv::ID CallConv              = CLI.CallConv;
+  bool isVarArg                         = CLI.IsVarArg;
+
+  // Хвостовые вызовы (sibcall, §7.8) — этап E5: пока не поддерживаются.
+  // musttail, который нельзя выполнить, общий код (SelectionDAGBuilder)
+  // диагностирует сам: «failed to perform tail call elimination on a call
+  // site marked musttail».
+  // musttail выполнить нельзя (общий код LLVM 23 больше не диагностирует
+  // невыполненный musttail сам) — честный отказ по §7.8.
+  if (CLI.CB && CLI.CB->isMustTailCall())
+    report_fatal_error("PDP11: musttail-вызов не может быть выполнен как "
+                       "хвостовой (хвостовые вызовы — этап E5, §7.8); см. "
+                       "PDP11-STATE.md §4");
+  isTailCall = false;
+  switch (CallConv) {
+  default:
+    report_fatal_error("PDP11: неподдерживаемое соглашение о вызове "
+                       "(поддержаны ccc и fastcc, §7.2)");
+  case CallingConv::C:
+  case CallingConv::Fast:
+    break;
+  }
+
+  MachineFunction &MF = DAG.getMachineFunction();
+
+  // Анализ аргументов: локации по CC_PDP11 (R0 + стек, 2/2).
+  SmallVector<CCValAssign, 16> ArgLocs;
+  CCState CCInfo(CallConv, isVarArg, MF, ArgLocs, *DAG.getContext());
+  CCInfo.AnalyzeCallOperands(Outs, CC_PDP11);
+
+  // Столько байт занимает область исходящих аргументов на этом месте
+  // вызова (Фаза 1 §7.3: hasReservedCallFrame → PEI резервирует
+  // MaxCallFrameSize в прологе и стирает ADJCALLSTACK*).
+  unsigned NumBytes = CCInfo.getStackSize();
+  MVT PtrVT = getPointerTy(DAG.getDataLayout());
+
+  Chain = DAG.getCALLSEQ_START(Chain, NumBytes, 0, dl);
+
+  SmallVector<std::pair<Register, SDValue>, 4> RegsToPass;
+  SmallVector<SDValue, 12> MemOpChains;
+  SDValue StackPtr;
+
+  // Обход локаций: продвижение по LocInfo, копии в R0 / записи в стек.
+  for (unsigned i = 0, e = ArgLocs.size(); i != e; ++i) {
+    CCValAssign &VA = ArgLocs[i];
+
+    SDValue Arg = OutVals[i];
+
+    // Promote the value if needed.
+    switch (VA.getLocInfo()) {
+    default:
+      llvm_unreachable("PDP11: неизвестный LocInfo аргумента вызова");
+    case CCValAssign::Full:
+      break;
+    case CCValAssign::SExt:
+      Arg = DAG.getNode(ISD::SIGN_EXTEND, dl, VA.getLocVT(), Arg);
+      break;
+    case CCValAssign::ZExt:
+      Arg = DAG.getNode(ISD::ZERO_EXTEND, dl, VA.getLocVT(), Arg);
+      break;
+    case CCValAssign::AExt:
+      Arg = DAG.getNode(ISD::ANY_EXTEND, dl, VA.getLocVT(), Arg);
+      break;
+    }
+
+    // Arguments that can be passed on register must be kept at RegsToPass
+    // vector
+    if (VA.isRegLoc()) {
+      RegsToPass.push_back(std::make_pair(VA.getLocReg(), Arg));
+    } else {
+      assert(VA.isMemLoc());
+
+      // Адрес области исходящих — от текущего SP (X(SP) прямо в момент
+      // вызова): копия SP в виртуальный регистр + смещение локации.
+      // Складывание «add reg, const» в X(R) делает ComplexPattern addr
+      // (SelectAddr), так что сама команда — «mov $arg, N(Rv)».
+      if (!StackPtr.getNode())
+        StackPtr = DAG.getCopyFromReg(Chain, dl, PDP11::R6, PtrVT);
+
+      SDValue PtrOff =
+          DAG.getNode(ISD::ADD, dl, PtrVT, StackPtr,
+                      DAG.getIntPtrConstant(VA.getLocMemOffset(), dl));
+
+      SDValue MemOp;
+      ISD::ArgFlagsTy Flags = Outs[i].Flags;
+
+      if (Flags.isByVal()) {
+        SDValue SizeNode = DAG.getConstant(Flags.getByValSize(), dl, MVT::i16);
+        Align Alignment = Flags.getNonZeroByValAlign();
+        MemOp = DAG.getMemcpy(Chain, dl, PtrOff, Arg, SizeNode, Alignment,
+                              Alignment,
+                              /*isVolatile*/ false,
+                              /*AlwaysInline=*/true,
+                              /*CI=*/nullptr, std::nullopt,
+                              MachinePointerInfo(), MachinePointerInfo());
+      } else {
+        MemOp = DAG.getStore(Chain, dl, Arg, PtrOff, MachinePointerInfo());
+      }
+
+      MemOpChains.push_back(MemOp);
+    }
+  }
+
+  // Transform all store nodes into one single node because all store nodes are
+  // independent of each other.
+  if (!MemOpChains.empty())
+    Chain = DAG.getNode(ISD::TokenFactor, dl, MVT::Other, MemOpChains);
+
+  // Build a sequence of copy-to-reg nodes chained together with token chain and
+  // flag operands which copy the outgoing args into registers.  The InGlue in
+  // necessary since all emitted instructions must be stuck together.
+  SDValue InGlue;
+  for (const auto &[Reg, N] : RegsToPass) {
+    Chain = DAG.getCopyToReg(Chain, dl, Reg, N, InGlue);
+    InGlue = Chain.getValue(1);
+  }
+
+  // If the callee is a GlobalAddress node (quite common, every direct call is)
+  // turn it into a TargetGlobalAddress node so that legalize doesn't hack it.
+  // Likewise ExternalSymbol -> TargetExternalSymbol.
+  if (GlobalAddressSDNode *G = dyn_cast<GlobalAddressSDNode>(Callee))
+    Callee = DAG.getTargetGlobalAddress(G->getGlobal(), dl, MVT::i16);
+  else if (ExternalSymbolSDNode *E = dyn_cast<ExternalSymbolSDNode>(Callee))
+    Callee = DAG.getTargetExternalSymbol(E->getSymbol(), MVT::i16);
+
+  // Маска сохраняемых регистров УЗЛА вызова — по типу результата
+  // ВЫЗЫВАЕМОЙ функции (§7.2: callee не сохраняет регистры, занятые её
+  // результатом; для косвенных вызовов сигнатура тоже известна). Число
+  // занятых регистров даёт CC-анализ возвращаемых значений вызова:
+  //   0..1 (void/i16) → CSR_PDP11_Ret16 (R1..R5), 2 (i32) → Ret32 (R2..R5),
+  //   3..4 (i64, агрегаты 5..8 байт) → Ret64 (R4..R5) — те же наборы, что
+  // PDP11RegisterInfo::getCalleeSavedRegs выбирает callee по размеру
+  // результата. Без явной маски RA считал бы вызов не портящим регистры
+  // вовсе (дефолтная getCallPreservedMask смотрит на СВОЮ функцию).
+  SmallVector<CCValAssign, 16> RVLocs;
+  CCState RVInfo(CallConv, isVarArg, MF, RVLocs, *DAG.getContext());
+  RVInfo.AnalyzeCallResult(Ins, RetCC_PDP11);
+  unsigned NumRetRegs =
+      count_if(RVLocs, [](const CCValAssign &VA) { return VA.isRegLoc(); });
+  assert(NumRetRegs <= 4 && "PDP11: RetCC_PDP11 даёт не более R0..R3");
+  const uint32_t *CallMask =
+      static_cast<const PDP11RegisterInfo *>(
+          MF.getSubtarget().getRegisterInfo())
+          ->getCallPreservedMaskForRetRegs(NumRetRegs);
+
+  // Returns a chain & a flag for retval copy to use.
+  SDVTList NodeTys = DAG.getVTList(MVT::Other, MVT::Glue);
+  SmallVector<SDValue, 8> Ops;
+  Ops.push_back(Chain);
+  Ops.push_back(Callee);
+
+  // Add argument registers to the end of the list so that they are
+  // known live into the call.
+  for (const auto &[Reg, N] : RegsToPass)
+    Ops.push_back(DAG.getRegister(Reg, N.getValueType()));
+
+  // Маска callee-saved вызова (вариадик-операнд → MachineOperand::CreateRegMask).
+  Ops.push_back(DAG.getRegisterMask(CallMask));
+
+  if (InGlue.getNode())
+    Ops.push_back(InGlue);
+
+  Chain = DAG.getNode(PDP11ISD::CALL, dl, NodeTys, Ops);
+  InGlue = Chain.getValue(1);
+
+  // Create the CALLSEQ_END node (вызываемый не чистит стек: второй
+  // аргумент 0 — «popped by callee»).
+  Chain = DAG.getCALLSEQ_END(Chain, NumBytes, 0, InGlue, dl);
+  InGlue = Chain.getValue(1);
+
+  // Handle result values, copying them out of physregs into vregs that we
+  // return.
+  return LowerCallResult(Chain, InGlue, CallConv, isVarArg, Ins, dl,
+                         DAG, InVals);
+}
+
+/// LowerCallResult - Lower the result values of a call into the
+/// appropriate copies out of appropriate physical registers.
+///
+SDValue PDP11TargetLowering::LowerCallResult(
+    SDValue Chain, SDValue InGlue, CallingConv::ID CallConv, bool isVarArg,
+    const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &dl,
+    SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const {
+
+  // Assign locations to each value returned by this call.
+  SmallVector<CCValAssign, 16> RVLocs;
+  CCState CCInfo(CallConv, isVarArg, DAG.getMachineFunction(), RVLocs,
+                 *DAG.getContext());
+
+  CCInfo.AnalyzeCallResult(Ins, RetCC_PDP11);
+
+  // Copy all of the result registers out of their specified physreg.
+  for (unsigned i = 0; i != RVLocs.size(); ++i) {
+    Chain = DAG.getCopyFromReg(Chain, dl, RVLocs[i].getLocReg(),
+                               RVLocs[i].getValVT(), InGlue)
+                .getValue(1);
+    InGlue = Chain.getValue(2);
+    InVals.push_back(Chain.getValue(0));
+  }
+
+  return Chain;
+}
+
+/// CanLowerReturn - пока результат помещается в R0..R3 (RetCC_PDP11,
+/// ≤ 8 байт), возврат идёт в регистрах; иначе общий код демотирует его к
+/// sret (скрытый указатель — первый аргумент, попадает в R0).
+bool PDP11TargetLowering::CanLowerReturn(
+    CallingConv::ID CallConv, MachineFunction &MF, bool IsVarArg,
+    const SmallVectorImpl<ISD::OutputArg> &Outs, LLVMContext &Context,
+    const Type *RetTy) const {
+  SmallVector<CCValAssign, 16> RVLocs;
+  CCState CCInfo(CallConv, IsVarArg, MF, RVLocs, Context);
+  return CCInfo.CheckReturn(Outs, RetCC_PDP11);
+}
+
+SDValue
+PDP11TargetLowering::LowerReturn(SDValue Chain, CallingConv::ID CallConv,
+                                 bool isVarArg,
+                                 const SmallVectorImpl<ISD::OutputArg> &Outs,
+                                 const SmallVectorImpl<SDValue> &OutVals,
+                                 const SDLoc &dl, SelectionDAG &DAG) const {
+  MachineFunction &MF = DAG.getMachineFunction();
+
+  // CCValAssign - represent the assignment of the return value to a location
+  SmallVector<CCValAssign, 16> RVLocs;
+
+  // CCState - Info about the registers and stack slot.
+  CCState CCInfo(CallConv, isVarArg, DAG.getMachineFunction(), RVLocs,
+                 *DAG.getContext());
+
+  // Analyze return values.
+  CCInfo.AnalyzeReturn(Outs, RetCC_PDP11);
+
+  SDValue Glue;
+  SmallVector<SDValue, 4> RetOps(1, Chain);
+
+  // Copy the result values into the output registers.
+  for (unsigned i = 0; i != RVLocs.size(); ++i) {
+    CCValAssign &VA = RVLocs[i];
+    assert(VA.isRegLoc() && "PDP11: возврат только в регистрах (RetCC)");
+
+    SDValue Val = OutVals[i];
+
+    // i1/i8 продвинуты к i16 (CCPromoteToType): расширение — по атрибуту
+    // аргумента (signext/zeroext) либо произвольное (старший байт
+    // не специфицирован ABI).
+    switch (VA.getLocInfo()) {
+    default:
+      llvm_unreachable("PDP11: неизвестный LocInfo результата");
+    case CCValAssign::Full:
+      break;
+    case CCValAssign::SExt:
+      Val = DAG.getNode(ISD::SIGN_EXTEND, dl, VA.getLocVT(), Val);
+      break;
+    case CCValAssign::ZExt:
+      Val = DAG.getNode(ISD::ZERO_EXTEND, dl, VA.getLocVT(), Val);
+      break;
+    case CCValAssign::AExt:
+      Val = DAG.getNode(ISD::ANY_EXTEND, dl, VA.getLocVT(), Val);
+      break;
+    }
+
+    Chain = DAG.getCopyToReg(Chain, dl, VA.getLocReg(), Val, Glue);
+
+    // Guarantee that all emitted copies are stuck together,
+    // avoiding something bad.
+    Glue = Chain.getValue(1);
+    RetOps.push_back(DAG.getRegister(VA.getLocReg(), VA.getLocVT()));
+  }
+
+  if (MF.getFunction().hasStructRetAttr()) {
+    // sret (§7.2 [ПРЕДЛОЖЕНО], канон MSP430): указатель, пришедший первым
+    // аргументом в R0, возвращается в R0.
+    PDP11MachineFunctionInfo *FuncInfo =
+        MF.getInfo<PDP11MachineFunctionInfo>();
+    Register Reg = FuncInfo->getSRetReturnReg();
+
+    if (!Reg)
+      llvm_unreachable("PDP11: виртуальный регистр sret не создан во входном "
+                       "блоке");
+
+    MVT PtrVT = getFrameIndexTy(DAG.getDataLayout());
+
+    SDValue Val = DAG.getCopyFromReg(Chain, dl, Reg, PtrVT);
+
+    Chain = DAG.getCopyToReg(Chain, dl, PDP11::R0, Val, Glue);
+    Glue = Chain.getValue(1);
+    RetOps.push_back(DAG.getRegister(PDP11::R0, PtrVT));
+  }
+
+  // Регистры результата — вариадик-операнды узла: на MachineInstr они
+  // станут неявными uses (MSP430-канон RET_GLUE).
+  RetOps[0] = Chain; // Update chain.
+
+  // Add the glue if we have it.
+  if (Glue.getNode())
+    RetOps.push_back(Glue);
+
+  return DAG.getNode(PDP11ISD::RET_GLUE, dl, MVT::Other, RetOps);
+}
+
+/// LowerCCCArguments - transform physical registers into virtual registers and
+/// generate load operations for arguments places on the stack.
+SDValue PDP11TargetLowering::LowerCCCArguments(
+    SDValue Chain, CallingConv::ID CallConv, bool isVarArg,
+    const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &dl,
+    SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const {
+  MachineFunction &MF = DAG.getMachineFunction();
+  MachineFrameInfo &MFI = MF.getFrameInfo();
+  MachineRegisterInfo &RegInfo = MF.getRegInfo();
+  PDP11MachineFunctionInfo *FuncInfo = MF.getInfo<PDP11MachineFunctionInfo>();
+
+  // Assign locations to all of the incoming arguments.
+  SmallVector<CCValAssign, 16> ArgLocs;
+  CCState CCInfo(CallConv, isVarArg, DAG.getMachineFunction(), ArgLocs,
+                 *DAG.getContext());
+  CCInfo.AnalyzeFormalArguments(Ins, CC_PDP11);
+
+  for (unsigned i = 0, e = ArgLocs.size(); i != e; ++i) {
+    CCValAssign &VA = ArgLocs[i];
+    if (VA.isRegLoc()) {
+      // Arguments passed in registers
+      EVT RegVT = VA.getLocVT();
+      switch (RegVT.getSimpleVT().SimpleTy) {
+      default:
+        report_fatal_error("PDP11: формальный аргумент в регистре типа "
+                           "«" + Twine(RegVT.getEVTString()) +
+                           "» — не поддерживается (§7.2: только i16)");
+      case MVT::i16: {
+        // Аргумент уже в R0 на входе: объявляем live-in и даём селекции
+        // виртуальный регистр (MachineVerifier иначе видит «undefined
+        // physical register»).
+        Register VReg = RegInfo.createVirtualRegister(&PDP11::GR16AllocRegClass);
+        RegInfo.addLiveIn(VA.getLocReg(), VReg);
+        SDValue ArgValue = DAG.getCopyFromReg(Chain, dl, VReg, RegVT);
+
+        // If this is an 8-bit value, it is really passed promoted to 16
+        // bits. Insert an assert[sz]ext to capture this, then truncate to the
+        // right size.
+        if (VA.getLocInfo() == CCValAssign::SExt)
+          ArgValue = DAG.getNode(ISD::AssertSext, dl, RegVT, ArgValue,
+                                 DAG.getValueType(VA.getValVT()));
+        else if (VA.getLocInfo() == CCValAssign::ZExt)
+          ArgValue = DAG.getNode(ISD::AssertZext, dl, RegVT, ArgValue,
+                                 DAG.getValueType(VA.getValVT()));
+
+        if (VA.getLocInfo() != CCValAssign::Full)
+          ArgValue = DAG.getNode(ISD::TRUNCATE, dl, VA.getValVT(), ArgValue);
+
+        InVals.push_back(ArgValue);
+        break;
+      }
+      }
+    } else {
+      // Only arguments passed on the stack should make it here.
+      assert(VA.isMemLoc());
+
+      SDValue InVal;
+      ISD::ArgFlagsTy Flags = Ins[i].Flags;
+
+      if (Flags.isByVal()) {
+        MVT PtrVT = VA.getLocVT();
+        // Адрес копии byval-агрегата во входном кадре (FixedObject,
+        // immutable); копирует вызывающий (memcpy в LowerCall).
+        int FI = MFI.CreateFixedObject(Flags.getByValSize(),
+                                       VA.getLocMemOffset(), true);
+        InVal = DAG.getFrameIndex(FI, PtrVT);
+      } else {
+        // Load the argument to a virtual register
+        unsigned ObjSize = VA.getLocVT().getSizeInBits() / 8;
+        if (ObjSize > 2)
+          report_fatal_error("PDP11: стековый аргумент шире слова — не "
+                             "поддерживается (§7.2: части i32/i64 идут "
+                             "отдельными словами)");
+
+        // Create the frame index object for this incoming parameter...
+        // Смещение 0 → 2(SP) при входе (под адресом возврата), 2 → 4(SP)…
+        int FI = MFI.CreateFixedObject(ObjSize, VA.getLocMemOffset(), true);
+
+        // Create the SelectionDAG nodes corresponding to a load
+        //from this parameter
+        SDValue FIN = DAG.getFrameIndex(FI, MVT::i16);
+        InVal = DAG.getLoad(
+            VA.getLocVT(), dl, Chain, FIN,
+            MachinePointerInfo::getFixedStack(DAG.getMachineFunction(), FI));
+      }
+
+      InVals.push_back(InVal);
+    }
+  }
+
+  // sret: копия указателя в виртуальный регистр входного блока — его
+  // вернёт LowerReturn (R0).
+  for (unsigned i = 0, e = ArgLocs.size(); i != e; ++i) {
+    if (Ins[i].Flags.isSRet()) {
+      Register Reg = FuncInfo->getSRetReturnReg();
+      if (!Reg) {
+        Reg = MF.getRegInfo().createVirtualRegister(getRegClassFor(MVT::i16));
+        FuncInfo->setSRetReturnReg(Reg);
+      }
+      SDValue Copy = DAG.getCopyToReg(DAG.getEntryNode(), dl, Reg, InVals[i]);
+      Chain = DAG.getNode(ISD::TokenFactor, dl, MVT::Other, Copy, Chain);
+    }
+  }
+
+  return Chain;
 }
 
 //===----------------------------------------------------------------------===//
@@ -188,8 +621,8 @@ SDValue PDP11TargetLowering::LowerBlockAddress(SDValue Op,
 
 // Точка входа Custom-легализации для узлов с ЛЕГАЛЬНЫМИ типами
 // (GlobalAddress/ExternalSymbol/BlockAddress, BR_CC/SETCC/SELECT_CC
-// i16 — SelectionDAGLegalize) и узлов с нелегальными ОПЕРАНДАМИ
-// (SETCC/BR_CC i32/i64 — типовой легализатор через
+// i16, кадровые узлы — SelectionDAGLegalize) и узлов с нелегальными
+// ОПЕРАНДАМИ (SETCC/BR_CC i32/i64 — типовой легализатор через
 // LowerOperationWrapper). Пустой результат — «не хочу
 // кастомизировать» → генерик (канон MSP430).
 SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
@@ -227,6 +660,20 @@ SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
         "генерик select_cc-дерево нецелево; см. PDP11-STATE.md §4");
   case ISD::SELECT_CC:
     return LowerSELECT_CC(Op, DAG);
+  case ISD::FRAMEADDR:
+    return LowerFRAMEADDR(Op, DAG);
+  case ISD::RETURNADDR:
+    return LowerRETURNADDR(Op, DAG);
+  case ISD::STACKSAVE:
+    return LowerSTACKSAVE(Op, DAG);
+  case ISD::STACKRESTORE:
+    return LowerSTACKRESTORE(Op, DAG);
+  case ISD::DYNAMIC_STACKALLOC:
+    return LowerDYNAMIC_STACKALLOC(Op, DAG);
+  case ISD::VASTART:
+    // varargs (§7.7): va_list, VASTART/VAARG, clang ABI — этап E5.
+    report_fatal_error("PDP11: va_start / varargs-функции будут реализованы "
+                       "на этапе E5 (§7.7); см. PDP11-STATE.md §4");
   }
 }
 
@@ -253,6 +700,110 @@ void PDP11TargetLowering::ReplaceNodeResults(
   // Незарегистрированный Custom-узел с нелегальным результатом — не
   // маскировать (как и в базовом классе).
   llvm_unreachable("PDP11: Custom-легализация незарегистрированного узла");
+}
+
+//===----------------------------------------------------------------------===//
+// Кадровые узлы (E2.6, §7.3/§7.4)
+//===----------------------------------------------------------------------===//
+
+// Слот адреса возврата: слово, на которое SP указывает при входе
+// (JSR PC,f). FixedObject со смещением −2: eliminateFrameIndex даёт
+// «StackSize(SP)» без FP (адрес возврата над кадром) и «2(R5)» с FP
+// (FP указывает на слот сохранённого R5, адрес возврата — на слово выше).
+SDValue
+PDP11TargetLowering::getReturnAddressFrameIndex(SelectionDAG &DAG) const {
+  MachineFunction &MF = DAG.getMachineFunction();
+  int FI = MF.getFrameInfo().CreateFixedObject(2, -2, true);
+  return DAG.getFrameIndex(FI, getPointerTy(DAG.getDataLayout()));
+}
+
+// Адрес кадра — копия FP (функции с FP) или SP.
+SDValue PDP11TargetLowering::LowerFRAMEADDR(SDValue Op,
+                                            SelectionDAG &DAG) const {
+  MachineFunction &MF = DAG.getMachineFunction();
+  MF.getFrameInfo().setFrameAddressIsTaken(true);
+
+  EVT VT = Op.getValueType();
+  SDLoc dl(Op);
+  unsigned Depth = Op.getConstantOperandVal(0);
+  if (Depth != 0)
+    report_fatal_error("PDP11: llvm.frameaddress с depth != 0 не "
+                       "поддерживается (§7.4)");
+  Register FrameReg = MF.getSubtarget().getRegisterInfo()->getFrameRegister(MF);
+  return DAG.getCopyFromReg(DAG.getEntryNode(), dl, FrameReg, VT);
+}
+
+// Адрес возврата (depth 0): слово над кадром.
+SDValue PDP11TargetLowering::LowerRETURNADDR(SDValue Op,
+                                             SelectionDAG &DAG) const {
+  MachineFunction &MF = DAG.getMachineFunction();
+  MF.getFrameInfo().setReturnAddressIsTaken(true);
+
+  EVT VT = Op.getValueType();
+  SDLoc dl(Op);
+  unsigned Depth = Op.getConstantOperandVal(0);
+  if (Depth != 0)
+    report_fatal_error("PDP11: llvm.returnaddress с depth != 0 не "
+                       "поддерживается (§7.4)");
+
+  SDValue RetAddrFI = getReturnAddressFrameIndex(DAG);
+  int FI = cast<FrameIndexSDNode>(RetAddrFI)->getIndex();
+  return DAG.getLoad(VT, dl, DAG.getEntryNode(), RetAddrFI,
+                     MachinePointerInfo::getFixedStack(MF, FI));
+}
+
+SDValue PDP11TargetLowering::LowerSTACKSAVE(SDValue Op,
+                                            SelectionDAG &DAG) const {
+  EVT PtrVT = getPointerTy(DAG.getDataLayout());
+  return DAG.getCopyFromReg(Op.getOperand(0), SDLoc(Op), PDP11::R6, PtrVT);
+}
+
+SDValue PDP11TargetLowering::LowerSTACKRESTORE(SDValue Op,
+                                               SelectionDAG &DAG) const {
+  return DAG.getCopyToReg(Op.getOperand(0), SDLoc(Op), PDP11::R6,
+                          Op.getOperand(1));
+}
+
+// Динамическая alloca (VLA, §7.3): «SP -= size», выравнивание до слова.
+// Возвращается НОВЫЙ SP — адрес выделенного блока (стек растёт вниз).
+// Размер обязан быть чётным (слова): если младший бит размера не известен
+// как нулевой, размер округляется вверх «(size + 1) & −2» — узел AND с
+// константой-маской селектируется на этапе E3 (сейчас честное «Cannot
+// select AND»); для типичных VLA из i16-элементов (size = n·2) DAGCombinер
+// доказывает чётность и узел AND не возникает.
+SDValue PDP11TargetLowering::LowerDYNAMIC_STACKALLOC(SDValue Op,
+                                                     SelectionDAG &DAG) const {
+  SDLoc dl(Op);
+
+  SDValue Chain = Op.getOperand(0);
+  SDValue Size = Op.getOperand(1);
+  MaybeAlign Alignment =
+      cast<ConstantSDNode>(Op.getOperand(2))->getMaybeAlignValue();
+  // Выравнивание больше слова (4, 8, …) — выравнивание SP маской: требует
+  // AND (E3).
+  if (Alignment && *Alignment > Align(2))
+    report_fatal_error("PDP11: динамическая alloca с выравниванием > 2 — "
+                       "этап E3 (требуется AND/BIC над SP); см. "
+                       "PDP11-STATE.md §4");
+
+  EVT PtrVT = Op.getValueType();
+
+  // Нечётный размер → округление вверх до слова.
+  if (!DAG.MaskedValueIsZero(Size, APInt::getLowBitsSet(16, 1))) {
+    SDValue AdjSize = DAG.getNode(ISD::ADD, dl, PtrVT, Size,
+                                  DAG.getConstant(1, dl, PtrVT));
+    Size = DAG.getNode(ISD::AND, dl, PtrVT, AdjSize,
+                       DAG.getSignedConstant(-2, dl, PtrVT));
+  }
+
+  SDValue SP = DAG.getCopyFromReg(Chain, dl, PDP11::R6, PtrVT);
+  Chain = SP.getValue(1);
+
+  SDValue NewSP = DAG.getNode(ISD::SUB, dl, PtrVT, SP, Size);
+
+  Chain = DAG.getCopyToReg(Chain, dl, PDP11::R6, NewSP);
+  SDValue Ops[2] = {NewSP, Chain};
+  return DAG.getMergeValues(Ops, dl);
 }
 
 //===----------------------------------------------------------------------===//
@@ -416,36 +967,4 @@ MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
 
   MI.eraseFromParent();
   return mergeMBB;
-}
-
-SDValue PDP11TargetLowering::LowerReturn(
-    SDValue Chain, CallingConv::ID CallConv, bool isVarArg,
-    const SmallVectorImpl<ISD::OutputArg> &Outs,
-    const SmallVectorImpl<SDValue> &OutVals, const SDLoc &dl,
-    SelectionDAG &DAG) const {
-  // Возврат по §7.2: void — просто цепочка; одиночный i16 — CopyToReg R0
-  // (RetCC_PDP11: младшее слово в R0). Составные результаты (i32/i64 —
-  // R0..R3, §7.2) и стековые возвраты — E2.6 с CC-таблицами.
-  SmallVector<SDValue, 4> RetOps(1, Chain);
-  SDValue Glue;
-
-  if (Outs.empty()) {
-    return DAG.getNode(PDP11ISD::RET_GLUE, dl, MVT::Other, RetOps);
-  }
-
-  if (Outs.size() == 1 && !isVarArg && Outs[0].VT == MVT::i16 &&
-      CallConv == CallingConv::C) {
-    Chain = DAG.getCopyToReg(Chain, dl, PDP11::R0, OutVals[0], Glue);
-    Glue = Chain.getValue(1);
-    // Регистр результата — вариадик-операнд узла: на MachineInstr он
-    // станет неявным use R0 (MSP430-канон RET_GLUE).
-    RetOps.push_back(DAG.getRegister(PDP11::R0, MVT::i16));
-    RetOps[0] = Chain;
-    RetOps.push_back(Glue);
-    return DAG.getNode(PDP11ISD::RET_GLUE, dl, MVT::Other, RetOps);
-  }
-
-  report_fatal_error(
-      "PDP11: возвраты сверх минимального §7.2 (void / одиночный i16 в R0) "
-      "будут поддержаны на этапе E2.6 (RetCC_PDP11, план PDP11-STATE.md §4)");
 }

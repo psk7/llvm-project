@@ -20,16 +20,16 @@ _start:
 
 # CHECK: mov 170000, R5
 # CHECK: encoding: [0xc5,0x1d,A,A]
-# CHECK: fixup A - offset: 2, value: 61440, kind: fixup_pdp11_pc16
+# CHECK: fixup A - offset: 2, value: 170000, kind: fixup_pdp11_pc16
 # CHECK: mov @170000, R0
 # CHECK: encoding: [0xc0,0x1f,A,A]
-# CHECK: fixup A - offset: 2, value: 61440, kind: fixup_pdp11_pc16
+# CHECK: fixup A - offset: 2, value: 170000, kind: fixup_pdp11_pc16
 # CHECK: jmp -10
 # CHECK: encoding: [0x77,0x00,A,A]
-# CHECK: fixup A - offset: 2, value: -8, kind: fixup_pdp11_pc16
+# CHECK: fixup A - offset: 2, value: -10, kind: fixup_pdp11_pc16
 # CHECK: br -200
 # CHECK: encoding: [A,0x01]
-# CHECK: fixup A - offset: 0, value: -128, kind: fixup_pdp11_br8
+# CHECK: fixup A - offset: 0, value: -200, kind: fixup_pdp11_br8
 # CHECK: sob R1, 2
 # CHECK: encoding: [0b01AAAAAA,0x7e]
 # CHECK: fixup A - offset: 0, value: 2, kind: fixup_pdp11_sob6

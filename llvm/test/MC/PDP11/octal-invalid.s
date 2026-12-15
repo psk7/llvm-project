@@ -15,3 +15,17 @@ _start:
 # CHECK: error: «.radix» поддерживает только 8 или 10, получено «12»
   .radix 9
 # CHECK: error: «.radix» ожидает число 8 или 10
+
+# Лексическая ошибка (цифры 8/9) в ЦЕЛЕВОЙ директиве — диагностика, а не
+# краш: контракт AsmParser (parseStatement) требует, чтобы целевая директива
+# возвращала Failure только при наличии pending error; токен-ошибка лексера
+# сам по себе pending error не создаёт (PDP11AsmParser::directiveFailure,
+# поймано на E2.6 двойной проверкой синтаксиса вывода llc).
+  .word 19
+# CHECK: error: invalid octal number '19': digits 8 and 9 require a decimal point for decimal, e.g. '19.'
+  .byte 9
+# CHECK: error: invalid octal number '9': digits 8 and 9 require a decimal point for decimal, e.g. '9.'
+  .blkw 8
+# CHECK: error: invalid octal number '8': digits 8 and 9 require a decimal point for decimal, e.g. '8.'
+  .short 8, 1
+# CHECK: error: invalid octal number '8': digits 8 and 9 require a decimal point for decimal, e.g. '8.'

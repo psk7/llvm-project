@@ -60,10 +60,10 @@ _start:
 # CHECK: encoding: [0xc4,0x17,0x80,0x00]
 # CHECK: mov 170000, R5
 # CHECK: encoding: [0xc5,0x1d,A,A]
-# CHECK: fixup A - offset: 2, value: 61440, kind: fixup_pdp11_pc16
+# CHECK: fixup A - offset: 2, value: 170000, kind: fixup_pdp11_pc16
 # CHECK: mov @170000, R0
 # CHECK: encoding: [0xc0,0x1f,A,A]
-# CHECK: fixup A - offset: 2, value: 61440, kind: fixup_pdp11_pc16
+# CHECK: fixup A - offset: 2, value: 170000, kind: fixup_pdp11_pc16
 # CHECK: mov R0, @R1
 # CHECK: encoding: [0x09,0x10]
 # CHECK: mov R1, (R2)+
@@ -78,10 +78,10 @@ _start:
 # CHECK: encoding: [0x78,0x11,0x06,0x00]
 # CHECK: mov R0, 170000
 # CHECK: encoding: [0x37,0x10,A,A]
-# CHECK: fixup A - offset: 2, value: 61440, kind: fixup_pdp11_pc16
+# CHECK: fixup A - offset: 2, value: 170000, kind: fixup_pdp11_pc16
 # CHECK: mov R1, @170000
 # CHECK: encoding: [0x7f,0x10,A,A]
-# CHECK: fixup A - offset: 2, value: 61440, kind: fixup_pdp11_pc16
+# CHECK: fixup A - offset: 2, value: 170000, kind: fixup_pdp11_pc16
 # CHECK: movb (SP)+, R0
 # CHECK: encoding: [0x80,0x95]
 # CHECK: movb #177400, @#170

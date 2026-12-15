@@ -81,6 +81,9 @@ void MCExpr::print(raw_ostream &OS, const MCAsmInfo *MAI,
         OS << format("0x%016" PRIx64, Value);
         break;
       }
+    else if (MAI)
+      // Render in the assembler dialect's radix for bare numbers.
+      MAI->printInt(OS, Value);
     else
       OS << Value;
     return;
@@ -137,7 +140,10 @@ void MCExpr::print(raw_ostream &OS, const MCAsmInfo *MAI,
       // Print "X-42" instead of "X+-42".
       if (const MCConstantExpr *RHSC = dyn_cast<MCConstantExpr>(BE.getRHS())) {
         if (RHSC->getValue() < 0) {
-          OS << RHSC->getValue();
+          if (MAI)
+            MAI->printInt(OS, RHSC->getValue());
+          else
+            OS << RHSC->getValue();
           if (Paren)
             OS << ')';
           return;

@@ -7,7 +7,7 @@
 //===----------------------------------------------------------------------===//
 //
 // Перевод CodeGen-инструкций PDP-11 в канонические MC-мнемоники
-// (PDP11.md §6.1 п.3, этап E2.3):
+// (PDP11.md §6.1 п.3; этапы E2.3–E2.6):
 //
 //   * опкод — по декларативной таблице InstrMapping «CodeGenToMC»
 //     (генерируется в PDP11GenInstrInfo.inc, секция GET_INSTRMAP_INFO;
@@ -16,7 +16,10 @@
 //     регистр — режим 0 (Rn); непосредственное #imm/#sym — режим 27
 //     (PC, §7.4: non-PIC — «#sym»); метка ветви — выражение-ссылка на
 //     символ блока (PDP11BrTarget, br8-фиксап);
-//   * порядок операндов — аппаратный: источник, затем приёмник.
+//   * порядок операндов — аппаратный: источник, затем приёмник;
+//   * кадровые формы (E2.6): CALL → «JSR PC,<приёмник>» (регистр 1 /
+//     относительный 67 / абсолютный 37), SP — приёмник/источник MOV и
+//     авто±-операнды TST только через неявные def/use SP.
 //
 // Символьный операнд #sym уходит НЕ-PCRel релокацией (канон E1: fixup
 // 16 бит на секцию) — см. журнал §20 о выборе режима 27 против 67.
@@ -269,7 +272,25 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
     AppendGenOp(PDP11::AM_Rel, MCRegister(PDP11::R7),
                 MCOperand::createExpr(MCSymbolRefExpr::create(
                     MI->getOperand(0).getMBB()->getSymbol(), Ctx)));
-    return;  default:
+    return;
+  // Вызов (E2.6): «JSR PC,<приёмник>» — ведущий регистр PC, затем GenOp
+  // приёмника: символ — относительный (режим 67, релокация R_PDP11_PC16),
+  // константа — абсолютный «@#A» (37), регистр — «(Rn)» (режим 1; НЕ 0 —
+  // «JSR R,Rn» относится к модель-зависимому пункту (е), §1.4 п.3).
+  case PDP11::CALL: {
+    const MachineOperand &Callee = MI->getOperand(0);
+    OutMI.addOperand(MCOperand::createReg(PDP11::R7));
+    if (Callee.isReg()) {
+      AppendGenOp(PDP11::AM_IR, Callee.getReg().asMCReg(),
+                  MCOperand::createImm(0));
+    } else if (Callee.isImm()) {
+      AppendGenOp(PDP11::AM_Abs, MCRegister(PDP11::R7),
+                  MCOperand::createImm(Callee.getImm()));
+    } else {
+      AppendGenOp(PDP11::AM_Rel, MCRegister(PDP11::R7), LowerExt(Callee));
+    }
+    return;
+  }  default:
     if (isPDP11BccCgOpcode(MIOpc)) {
       OutMI.addOperand(MCOperand::createExpr(
           MCSymbolRefExpr::create(MI->getOperand(0).getMBB()->getSymbol(),
@@ -303,6 +324,24 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
   if (MIOpc == PDP11::SUBSP_i || MIOpc == PDP11::ADDSP_i) {
     AppendGenOpImmOrSym(MI->getOperand(0));
     AppendGenOp(PDP11::AM_Rn, MCRegister(PDP11::R6), MCOperand::createImm(0));
+    return;
+  }
+
+  // Кадровые формы E2.6: «mov Rn,SP» (SP — приёмник, режим 0);
+  // «tst -(SP)» / «tst (SP)+» (выделение/освобождение 2 байт — одиночный
+  // операнд TST через SP, режимы 4/2; безопасны: классы (а)/(в) §1.4 п.3
+  // требуют второго операнда).
+  if (MIOpc == PDP11::MOV_rsp) {
+    AppendGenOpReg(MI->getOperand(0));
+    AppendGenOp(PDP11::AM_Rn, MCRegister(PDP11::R6), MCOperand::createImm(0));
+    return;
+  }
+  if (MIOpc == PDP11::SUBSP_2) {
+    AppendGenOp(PDP11::AM_AD, MCRegister(PDP11::R6), MCOperand::createImm(0));
+    return;
+  }
+  if (MIOpc == PDP11::ADDSP_2) {
+    AppendGenOp(PDP11::AM_AI, MCRegister(PDP11::R6), MCOperand::createImm(0));
     return;
   }
 

@@ -4,24 +4,27 @@
 > или в новом чате. ТЗ и проектные решения — в `PDP11.md` (единый источник истины,
 > журнал решений §20). Исходная постановка — `PDPTASK.md`.
 >
-> Контрольная точка обновлена: **2026-12-14 — ШАГ E2.5 ЗАВЕРШЁН
-> (ВЕТВЛЕНИЯ: if/while/&&/|| → CMP/BIT/TST + Bcc (i1 не
-> материализуется, §7.6); setcc-значение и select — ромб SELECT_cg
-> (usesCustomInserter); EmitCMP: флаги src−dst, TargetCC = ОПКОД
-> Bcc_cg, своп ненулевой константы в источник
-> getSetCCSwappedOperands; штатный BranchRelaxation в ОБЕИХ
-> пайплайнах: дальняя условная «B!cc; JMP», дальняя безусловная
-> JMP_cg (insertIndirectBranch; канонический JMP → PDP11MCRel;
-> evaluateBranch аннотирует цели objdump'ом); КРИТИЧНАЯ грабля
-> закрыта — phi-предки SELECT-ромба обязаны быть БЕЗФЛАГОВЫМИ
-> блоками (иначе спиллы fastRA встают между CMP и Bcc — MOV ставит
-> N/Z); insert/removeBranch ведут байты; round-trip сверен;
-> регрессия 1119 — 0 провалов)** — итог §3.9, решения/отступления
-> — журнал PDP11.md §20 (запись E2.5).
-> **Дальше — ШАГ E2.6 (вызовы/возвраты/кадр: PDP11CallingConv.td
-> §7.2, JSR, полный пролог §7.3 — PUSH-CSR/TST -(SP)/CFI/FP=R5;
-> минимальный SUB/ADD-пролог уже есть с E2.4; §4 этого файла).
-> Выполнение — по одному шагу за сессию, с фиксацией и остановкой.**
+> Контрольная точка обновлена: **2026-12-15 — ШАГ E2.6 ЗАВЕРШЁН
+> (ВЫЗОВЫ/ВОЗВРАТЫ/КАДР: PDP11CallingConv.td §7.2 буквально — первый
+> аргумент-слово в R0, остальное в стек 2/2, возврат R0..R3, i32/i64
+> сквозной передачей слов; LowerCall → «JSR PC,f» (rel 67 / abs 37 /
+> (Rn)), стек чистит вызывающий (Фаза 1: hasReservedCallFrame; n=2 —
+> «tst -(SP)»/«tst (SP)+»); МАСКА CSR НА УЗЛЕ ВЫЗОВА по типу результата
+> вызываемого (csr_pdp11_ret16/32/64 — результатозависимый ABI §7.2
+> проверен в MIR и кодом); полный пролог/эпилог — PUSH/POP-форма CSR,
+> FP=R5 (frame-pointer=all/frameaddress/VLA), CFI (.cfi_def_cfa SP,2 в
+> CIE, .cfi_offset/.cfi_restore, .cfi_def_cfa_register R5), naked;
+> РЕШЕНИЕ ПО ЧИСЛАМ ВЫВОДА: единый ВОСЬМЕРИЧНЫЙ asm-текст через хук
+> MCAsmInfo::printInt (общий код MC, дефолт = десятичный) — «двойная
+> проверка синтаксиса» ВЫПОЛНЕНА: asm-вывод llc собирается нашим
+> ассемблером, объекты байт-в-байт (все 13 модулей, -O0/-O2); попутно
+> закрыты 2 краша MC-слоя (assert на «.word 8», printRegName);
+> регрессия 1126 — 0 провалов)** — итог §3.10, решения/отступления
+> — журнал PDP11.md §20 (запись E2.6).
+> **Дальше — ШАГ E2.7 (финализация E2: досмотр покрытия §17, полная
+> регрессия, итоговая сводка «knowingly-несделанного» по этапам-
+> владельцам; §4 этого файла). Выполнение — по одному шагу за сессию,
+> с фиксацией и остановкой.**
 
 ---
 
@@ -684,6 +687,120 @@ CondCode их не даёт после каноникализации) — фо�
 TST-условий E4+; brind — E3/E4; сравнения i32/i64 — прежний
 фатальный отказ (E3).
 
+### 3.10 ИТОГ ШАГА E2.6 — ВЫЗОВЫ, ВОЗВРАТЫ, КАДР (2026-12-15)
+
+**Критерии выполнены:** полный ABI-цикл (аргументы/вызовы/локалы; вызов
+из вызова `nested`, вызовы в обеих ветвях CFG, вызов в цикле с дальней
+задней гранью — BranchRelaxation учитывает 4 байта CALL: «bge выход;
+jmp .LBB0_1»); MachineVerifier в каждом RUN; objdump round-trip с
+релокациями; ДВОЙНАЯ ПРОВЕРКА СИНТАКСИСА: `-filetype=asm` → `llvm-mc`
+→ объект, `llvm-objdump -d -r` совпадает с прямым объектом через
+`diff --strip-trailing-cr` (lit-шелл: файл пересобирается под тем же
+именем `%t.o` — заголовки objdump одинаковы; для frame.ll сверена и
+секция `.eh_frame` — CFI после повторной сборки идентичны); вручную
+проверены ВСЕ 13 модулей CodeGen/PDP11 на -O0 и -O2: объекты
+байт-в-байт. Тесты `CodeGen/PDP11/{call,args-first,args-stack,frame,
+naked,musttail}.ll` + `MC/PDP11/octal-output.s` (+ обновлены ожидания
+в load-store/globals-access/globals.ll и 4 MC-тестах — вывод llvm-mc
+стал восьмеричным). Оба пайплайна llc зелёные (asm-текст идентичен).
+Регрессия **1126 — 0 провалов** (1070 PASS + 55 Unsupported + 1 XFAIL
+прежние), 0 предупреждений MSVC, -O2 sanity чист.
+
+**Реализовано (C++):** `PDP11CallingConv.td` — CC_PDP11/RetCC_PDP11
+буквально по §7.2 (TD-условия `ValNo == 0 && !isSplit() && !isByVal()`
+хватило: расщеплённый первый аргумент i32/i64 уходит в стек целиком,
+CCCustom не понадобился); `PDP11MachineFunctionInfo` (CSR-байты, sret-
+регистр, vararg-FI; `createMachineFunctionInfo`); `PDP11ISelLowering`:
+LowerFormalArguments (R0 live-in + vreg; стек — FixedObject → load;
+byval — адрес копии; sret-копия), LowerCall (CALLSEQ, RegsToPass/
+store в область исходящих через копию SP, Callee → TargetGlobalAddress/
+TargetExternalSymbol, узел PDP11ISD::CALL, LowerCallResult), CanLowerReturn
+(RetCC), LowerReturn (RetCC → R0..R3 + sret-указатель в R0), кадровое:
+FRAMEADDR/RETURNADDR(0)/STACKSAVE/STACKRESTORE/DYNAMIC_STACKALLOC (VLA),
+musttail → честный fatal, VASTART → честный fatal «E5»; `PDP11FrameLowering`:
+полный пролог/эпилог — spill/restoreCalleeSavedRegisters (PUSH/POP-форма),
+SUB #n (n=2 → SUBSP_2 «tst -(SP)»), FP=R5 (+ processFunctionBeforeFrameFinalized:
+слот FP), eliminateCallFramePseudoInstr (VLA: ADJCALLSTACK* → SUB/ADD),
+BuildCFI/emitCalleeSavedFrameMoves; `PDP11RegisterInfo`:
+getCallPreservedMaskForRetRegs (маска узла вызова по числу регистров
+результата), eliminateFrameIndex (FP: SPAdj не нужен) + раскрытие
+ADDframe; `PDP11InstrInfo`: copyPhysReg с SP (MOV_rr источник GR16Ptr,
+MOV_rsp), размеры CALL/новых форм; `PDP11ISelDAGToDAG`: Select
+FrameIndex-как-значение → ADDframe (канон MSP430); `PDP11MCInstLower`:
+CALL → JSR (PC + режим 1/67/37), MOV_rsp, SUBSP_2/ADDSP_2; TD: узел
+CALL (SDNPVariadic, OptInGlue), CALL + 4 Pat, callseq_start/end →
+ADJCALLSTACKDOWN/UP, MOV_rr(src GR16Ptr), ADDframe, MOV_rsp, SUBSP_2,
+ADDSP_2, JSR → PDP11MCRel<"JSR",1>.
+
+**РЕЗУЛЬТОЗАВИСИМЫЙ ABI (§7.2 п.14) — смоделирован и проверен:** узел
+CALL несёт RegisterMask `csr_pdp11_ret16/32/64` по числу регистров
+результата ВЫЗЫВАЕМОГО функции (дефолтная getCallPreservedMask смотрит
+на СВОЮ функцию и неверна для вызовов с другим типом результата).
+MIR (call.ll, -stop-after=finalize-isel): `CALL @callee32, $r0,
+csr_pdp11_ret32` / `CALL @callee16, $r0, csr_pdp11_ret16`; код
+(liveacross): %x жив через оба вызова — через Ret32 уходит в слот
+кадра (R1 callee не сохраняет), через Ret16 живёт в R1; callee с
+результатом i32 использует R1 и НЕ сохраняет его (csr_pdp11_ret32).
+Неявные `implicit-def $r0[,$r1]` и `$r6` на CALL добавляет общий
+MachineInstr::setPhysRegsDeadExcept («call with a register mask: add
+defs for the non-dead defines»): $r6 — из Uses=[R6] у ADJCALLSTACK*
+в glue-цепочке (SP нет в масках CSR) — безвредно (SP резервный).
+
+**Решение по ЧИСЛАМ ВЫВОДА (критерий «llc -filetype=asm обязан
+собираться нашим же ассемблером»):** ассемблер читает голые числа
+восьмерично (E1.4), а MCAsmStreamer/MCExpr печатали десятичные
+(`.short 16` → читалось как 14; `.cfi_offset 6, -8` → КРАШ ассемблера).
+Выбран единый ВОСЬМЕРИЧНЫЙ текстовый вывод: новый виртуальный хук
+`MCAsmInfo::printInt` (ОБЩИЙ код MC: MCAsmInfo.h/.cpp, MCExpr.cpp —
+константы в выражениях, MCAsmStreamer.cpp — данные/.zero/.comm/
+.p2align/.file/.loc/ULEB/.cfi_*; дефолт = десятичный ⇒ остальные
+таргеты не изменились — регрессия MC/X86, MSP430, AsmParser зелёная);
+PDP11MCAsmInfo::printInt → восьмерично (та же запись, что
+InstPrinter::printImm). Отклонённые альтернативы: (а) целевой
+подкласс MCAsmStreamer (~20 продублированных методов) — хук в общем
+коде проще и покрывает всё, включая .file/.loc/ULEB; (б) гибридный
+радикс в парсере (десятичные аргументы «общих» директив) — ломает
+согласованный диалект «всё восьмеричное» (§0 п.5). Побочные эффекты
+(ожидаемые, тесты обновлены): собственный asm-вывод llvm-mc
+(`.byte 10` вместо `.byte 8`), комментарии fixup (`value: 170000`
+вместо `61440`) — текст MC-слоя цели стал целиком MACRO-11.
+
+**Краши MC-слоя, пойманы двойной проверкой (исправлены):** (1) ассемблер
+падал по assert'у (`AsmParser.cpp:1942` «Failure iff there was an
+error») на «.word 8»/.short 9/.blkw 8 — целевая директива возвращала
+Failure с токен-ошибкой лексера, не создав pending error (контракт
+parseStatement); исправление — `PDP11AsmParser::directiveFailure`
+(addErrorSuffix → pending; иначе TokError); (2) `printRegName` не был
+реализован («Target should implement this», MCInstPrinter.cpp:42) —
+asm-стример зовёт его для регистров в `.cfi_*` → теперь R0..R5/SP/PC.
+
+**Отступления от плана (журнал §20):** парные авто±-формы «CMP
+-(SP),-(SP)» (n=4) и «CMP (SP)+,(SP)+» из [ПРЕДЛОЖЕНО] §7.3 НЕ
+используются — модель-зависимый класс (а) §1.4 п.3 (база авто±-
+операнда упомянута в другом операнде), §0 п.28 запрещает CodeGen их
+порождать (наш ассемблер выдал бы предупреждение); одиночные «tst
+-(SP)»/«tst (SP)+» безопасны (классы (а)/(в) требуют второго
+операнда/SP-источника) — реализаны (SUBSP_2/ADDSP_2), n=4 — «SUB/ADD
+#4,SP» (те же 4 байта, что пара TST); TailCall: в LLVM 23 НЕТ ни
+isEligibleForTailCallOptimization, ни диагностики невыполненного
+musttail — LowerCall сбрасывает isTailCall и сам диагностирует musttail
+(тест musttail.ll); getFramePoppedByCallee удалён из LLVM 23 —
+ADJCALLSTACKUP несёт размер, освобождаемый вызывающим.
+
+**Известные границы шага (все — честные «Cannot select»/fatal,
+не крэши):** хвостовые вызовы/varargs (va_start) — E5 (tail call
+компилируется обычным; vararg-функции получают именованные аргументы
+в стеке и работают); VLA: снижение DYNAMIC_STACKALLOC и кадр с FP
+работают, но размер «n×2» для i16-элементов — это SHL (E3): «Cannot
+select: shl» (проверено на alloca i8 с заведомо чётным размером —
+frame.ll); передача zeroext i8 как аргумента вызова требует
+`and x,255` — «Cannot select: and» (E3; приём zeroext i8 работает);
+i32/i64 — только сквозная передача слов (арифметика/сравнения — E3);
+соглашения кроме ccc/fastcc (coldcc и др.) — честный fatal; CFI
+эмитится, но DWARF-отладка (.loc/.file через clang) — этап отладки;
+SP-копия перед исходящими аргументами («mov SP,R1» на каждую точку
+вызова) — кандидат на свёртку в SelectAddr (E4).
+
 ---
 
 ## 4. ПЛАН ЭТАПА E2 — CodeGen минимальный (выполняется по шагам)
@@ -829,36 +946,23 @@ BranchRelaxationPass() — AMDGPU-канон); isBranchOffsetInRange/
 getBranchDestBlock/insertIndirectBranch. Тесты
 {branches,branch-relax}.ll — 1119, 0 провалов.
 
-### E2.6 — Вызовы, возвраты, кадр: CallingConv + FrameLowering
-- `PDP11CallingConv.td` (§7.2 БУКВАЛЬНО): CC_PDP11
-  (CCIfNotVarArg: первый аргумент ≤16 бит → R0; ByVal 2/2; стек 2/2),
-  RetCC_PDP11 (R0..R3), CSR_PDP11_Ret16/Ret32/Ret64/Intr.
-  Нюанс §7.2: «ValNo==0 — первый ИСХОДНЫЙ аргумент» — расщеплённый
-  i32 не занимает R0 (проверить тестом в E3, когда i32 появится).
-- LowerFormalArguments: R0 + стек (2(SP), 4(SP)…; vararg — все стек,
-  это делает CCIfNotVarArg); LowerCall: JSR PC,(target) — прямой
-  (режим 67) или через регистр; исходящие аргументы ФАЗА 1 (§7.3):
-  hasReservedCallFrame, запись MOV x,N(SP); caller чистит стек (§0
-  п.12): ADD #n,SP (для 2/4 — TST (SP)+ / CMP (SP)+,(SP)+, §7.3
-  [ПРЕДЛОЖЕНО] — сделать сразу); ADJCALLSTACKDOWN/UP → SUB/ADD/TST/CMP;
-  CSR-маска вызова — по типу результата вызываемого (§7.2, единственное
-  C++-место ABI); LowerReturn: RetCC → R0..R3; RET → RTS PC.
-- `PDP11FrameLowering.{h,cpp}` (§7.3): ПОЛНЫЙ пролог/эпилог — CSR
-  через «MOV Rn,-(SP)»/spillCalleeSavedRegisters и «MOV (SP)+,Rn»
-  (сейчас — дефолтный механизм PEI: слоты + MOV_mr/rm, работает
-  с E2.4; SUB/ADD #n,SP уже есть — SUBSP_i/ADDSP_i, минимальный
-  пролог E2.4); локалы: n=2 → TST -(SP), n=4 → CMP -(SP),-(SP)
-  [ПРЕДЛОЖЕНО]; hasFP=false по умолчанию, но alloca/VLA и
-  frame-pointer=all → R5=FP (§7.3 — мало кода, сделать сразу;
-  сейчас hasFP — честный fatal); eliminateFrameIndex c SPAdj (уже
-  реализован §7.3 с E2.2, полная проверка — здесь); CFI сразу
-  (.cfi_def_cfa SP,2, .cfi_offset — §7.3, дёшево, нужно E7/E8;
-  сейчас .cfi_startproc/endproc эмитятся без CFI-строк); naked
-  (§7.9) — пустой пролог/эпилог.
-- КРИТЕРИЙ: полный ABI-цикл (аргументы/вызовы/локалы; вызов из вызова);
-  verify; objdump round-trip; ДВОЙНАЯ проверка синтаксиса: вывод llc
-  `-filetype=asm` прогоняется через наш llvm-mc и сравнивается.
-- Тесты: `CodeGen/PDP11/{call,args-first,args-stack,frame,naked}.ll`.
+### E2.6 — Вызовы, возвраты, кадр: CallingConv + FrameLowering —
+✅ ВЫПОЛНЕН 2026-12-15 (итог §3.10; решения/отступления — §20: парные
+«CMP -(SP),-(SP)»/«CMP (SP)+,(SP)+» НЕ используются — модель-зависимый
+класс (а) §1.4 п.3 (одиночные TST -(SP)/(SP)+ реализованы); ЕДИНЫЙ
+ВОСЬМЕРИЧНЫЙ asm-вывод через новый хук MCAsmInfo::printInt в общем коде
+MC (дефолт — десятичный); маска callee-saved на узле вызова по типу
+результата вызываемого; musttail диагностируется самой целью — в LLVM 23
+общая диагностика удалена; ADDframe (LEA-псевдо) для адреса кадра как
+значения). Состав по плану: PDP11CallingConv.td (CC_PDP11/RetCC_PDP11 —
+буквально §7.2), LowerFormalArguments/LowerCall/LowerReturn/LowerCallResult/
+CanLowerReturn, PDP11MachineFunctionInfo, CALL → JSR (rel 67 / abs 37 /
+(Rn)), CALLSEQ (Фаза 1), полный пролог/эпилог (PUSH/POP-CSR, SUB #n с
+n=2 → TST -(SP), FP=R5, CFI, naked, eliminateCallFramePseudoInstr,
+FRAMEADDR/RETURNADDR/STACKSAVE/STACKRESTORE/DYNAMIC_STACKALLOC). Тесты
+{call,args-first,args-stack,frame,naked,musttail}.ll + MC octal-output.s
+(+ обновлены ожидания load-store/globals-access/globals.ll и 4 MC-тестов
+к восьмеричному выводу); регрессия 1126 — 0 провалов.
 
 ### E2.7 — Финализация E2: полный набор тестов + регрессия + фиксация
 - Досмотреть покрытие §17 в рамках E2 (все .ll выше; добавить
@@ -899,10 +1003,18 @@ getBranchDestBlock/insertIndirectBranch. Тесты
   E2.1: `.short 42` наш лексер читает восьмерично (0x22≠0x2a)**;
   решение формата чисел вывода (восьмеричные данные с диалекта MACRO-11
   или «N.») — E2.6, прогон обязателен; несоответствия — либо в
-  AsmPrinter, либо это баг MC-слоя.
+  AsmPrinter, либо это баг MC-слоя. **ЗАКРЫТО E2.6 (§3.10):** выбран
+  единый восьмеричный текст через хук MCAsmInfo::printInt (общий код
+  MC); несоответствий в AsmPrinter не оказалось, зато вскрылись ДВА
+  краша MC-слоя (assert на «.word 8»; printRegName для .cfi_*).
 - CSR-наборы зависят от типа результата: PEI/RegAlloc взаимодействие
   проверить тестами void/i16/i32/i64-результатов уже в E2.6 (i32/i64 —
-  RETURN-путь без селекции тела — только return).
+  RETURN-путь без селекции тела — только return). **ПОДТВЕРЖДЕНО
+  E2.6:** сквозная передача i32/i64 (args/return словами R0..R3)
+  работает; Маска на узле вызова — getCallPreservedMaskForRetRegs
+  (call.ll: MIR + код); CSR callee по размеру результата —
+  PDP11RegisterInfo::getCalleeSavedRegs (большой возврат демотируется
+  общим кодом к sret — скрытый указатель в R0).
 - **ПОДТВЕРЖДЕНО E2.2:** канонические MC-команды НЕ пригодны как цель
   copyPhysReg/спилов — GenOp-приёмник это тройка imm/reg/imm без
   def-слота; MachineVerifier «ругается» на isDef вне defs (MachineVerifier.cpp
@@ -998,6 +1110,56 @@ getBranchDestBlock/insertIndirectBranch. Тесты
   «PatLeaf<(i16), …>» — это «type cast», и не imm:$x в pat-параметре
   класса: тип параметра — SDPatternOperator, TableGen строг к
   подклассам).
+- **ПОДТВЕРЖДЕНО E2.6 (контракт целевых директив, §5 п.61):** токен-
+  ошибка ЛЕКСЕРА (например «8» в восьмеричном режиме) не создаёт
+  pending error сама по себе — parsePrimaryExpr просто возвращает true,
+  рассчитывая, что токен дойдёт до главного цикла; для целевой директивы
+  (PDP11AsmParser::parseDirective) это нарушало assert AsmParser.cpp
+  «Failure ⇔ hasPendingError» → краш llvm-mc на «.word 8»/«.blkw 8».
+  Правильно: directiveFailure (MCAsmParser::addErrorSuffix("") —
+  превращает лексическую ошибку в pending).
+- **ПОДТВЕРЖДЕНО E2.6:** MCAsmStreamer::EmitRegisterName зовёт
+  InstPrinter::printRegName для регистров в .cfi_* — у цели метод
+  ОБЯЗАН быть реализован (базовый — llvm_unreachable «Target should
+  implement this»); с ним asm-вывод .cfi_offset идёт именами R0..R5/
+  SP/PC (наш парсер .cfi_* принимает имена и DWARF-номера).
+- **ПОДТВЕРЖДЕНО E2.6 (§5 п.62):** действие Custom для узлов
+  регистрируется ПО ТИПУ ЗНАЧЕНИЯ узла: DYNAMIC_STACKALLOC — MVT::i16
+  (результат-указатель), STACKSAVE/STACKRESTORE/VASTART — MVT::Other;
+  «не работает» проявляетсяится как «Cannot select» уже ПОСЛЕ легализации.
+- **ПОДТВЕРЖДЕНО E2.6:** без паттернов `[(callseq_start timm:$amt1,
+  timm:$amt2)]` / `[(callseq_end …)]` на ADJCALLSTACKDOWN/UP селекция
+  падает «Cannot select: callseq_end» — псевдо кадра вызова селятся
+  как обычные инструкции (узлы SDNode<ISD::CALLSEQ_*>, канон MSP430).
+- **ПОДТВЕРЖДЕНО E2.6:** адрес кадра как ЗНАЧЕНИЕ (byval-указатель,
+  копия адреса alloca в vreg при -O0, адрес для memcpy) требует
+  LEA-псевдо ADDframe (FI, off): eliminateFrameIndex превращает его в
+  «mov SP|FP,dst» (+«add #off,dst»); мёртвый ADDframe (адрес сложился
+  в load/store через SelectAddr, а копия в регистр не нужна) —
+  УДАЛЯТЬ, иначе дописанный «add» оживляет dead-def («Using an
+  undefined physical register»). Альтернатива «Custom FrameIndex →
+  add(fi,0)» (X86/ARM) не годится: DAGCombiner после легализации
+  сворачивает add(fi,0) обратно в fi.
+- **ПОДТВЕРЖДЕНО E2.6 (API LLVM 23):** НЕТ isEligibleForTailCallOptimization
+  (isTailCall сбрасывает сама цель), НЕТ getFramePoppedByCallee (объем
+  ADJCALLSTACKUP — то, что освобождает вызывающий), НЕТ getPointerRegClass,
+  невыполненный musttail общий код НЕ диагностирует — иначе он молча
+  компилируется обычным вызовом (наша проверка в LowerCall, тест
+  musttail.ll); forward-объявления `struct MachineFunctionInfo;` /
+  `class BumpPtrAllocator` (typedef!) в заголовке цели ломают override —
+  типы уже объявлены через TargetMachine.h, свои не добавлять.
+- **ПОДТВЕРЖДЕНО E2.6 (эпилог с FP):** между восстановлениями CSR
+  («mov (SP)+,Rn») и «mov (SP)+,R5» стоит .cfi_def_cfa SP,4 — поиск
+  первого POP для вставки «add #n,SP» обязан пропускать и CFI-инструкции
+  эпилога, иначе освобождение локалов вставляется ПОСЛЕ восстановления
+  CSR (стек разрушен: локалы и область исходящих лежат НИЖЕ CSR).
+- **ПОДТВЕРЖДЕНО E2.6 (двойная проверка в lit):** встроенный `diff`
+  читает файлы в двоичном режиме и принимает `-` (stdin); заголовки
+  objdump содержат имя файла — объект пересобирается под ТЕМ ЖЕ именем
+  (`llvm-mc -o %t.o %t.s`) и сравнивается `llvm-objdump -d -r` через
+  `diff --strip-trailing-cr - %t.dis`; `llvm-readobj -x .eh_frame` —
+  для сверки CFI. Инструменты — только llc/llvm-mc/llvm-objdump (+readobj
+  в одном тесте): в сборке пользователя может не быть objcopy.
 ---
 
 ## 5. Уроки TableGen/API LLVM 23 (чтобы не наступить повторно)
@@ -1318,7 +1480,7 @@ getBranchDestBlock/insertIndirectBranch. Тесты
      верификатору допустимо: liveness проверяется только для
      не-резерва (MachineVerifier.cpp:3077 «Reg.isPhysical() &&
      !isReserved(Reg)»), а класс операнда обязан содержать R7 —
-     базовый слот cgmem типируется каноническим GR16 (R0..R7).
+     базовый слот cgmem типируется каноническим GR16 (R0..R7).
  59. **Порядок легализации: ПОЛЬЗОВАТЕЛИ раньше операндов + fallthrough
      Custom→Expand.** SelectionDAGLegalize::Run (LegalizeDAG.cpp:6346)
      идёт по allnodes С КОНЦА списка (новейшие первыми) — brcond
@@ -1352,6 +1514,51 @@ getBranchDestBlock/insertIndirectBranch. Тесты
      phi-копии обычных слияний живут в t/f-блоках IR-CFG — там
      флагов нет, CMP/Bcc остаются адъяцентными при любой нагрузке
      (тест e25-press: 6 live-volatile — спиллы до cmp).
+ 61. **Целевые директивы AsmParser: Failure ⇔ pending error (assert в
+     parseStatement).** Токен-ошибка лексера (AsmToken::Error — у нас
+     цифры 8/9 в восьмеричном режиме) НЕ является pending error:
+     AsmParser::parsePrimaryExpr на ней просто возвращает true («If we
+     have an error assume that we've already handled it»), а токен
+     доталкивает до парсера AsmParser::Lex() (`Error(getErrLoc(),
+     getErr())`) — но только когда его вызывает ОБЩИЙ код. Целевая
+     директива (PDP11AsmParser::parseDirective), вернувшая Failure с
+     таким токеном, роняет assert «Should only return Failure iff
+     there was an error» (AsmParser.cpp:1942; llvm-mc на «.word 8»).
+     Лекарство: directiveFailure() → `getParser().addErrorSuffix("")`
+     (штатный «propagate lexer error»: Lex() + суффикс), иначе
+     TokError(Msg). Инструкции (parseInstruction → bool) этому assert'у
+     не подчиняются.
+ 62. **setOperationAction для «бестиповых» узлов — по ТИПУ ЗНАЧЕНИЯ.**
+     LegalizeDAG смотрит действие по `Node->getSimpleValueType(0)`:
+     DYNAMIC_STACKALLOC → MVT::i16 (результат-указатель; с MVT::Other
+     останется «Cannot select» уже после легализации), STACKSAVE/
+     STACKRESTORE/VASTART → MVT::Other (значений нет/игнорируются —
+     канон MSP430: STACKSAVE под Other). FRAMEADDR/RETURNADDR — по
+     типу указателя. «Custom зарегистрирован, но LowerOperation не
+     вызывается» — почти всегда неверный ключ типа.
+ 63. **CALLSEQ-псевдо селятся паттернами.** ADJCALLSTACKDOWN/UP без
+     `[(callseq_start timm:$amt1, timm:$amt2)]` / `[(callseq_end …)]`
+     (SDNode<ISD::CALLSEQ_*> с SDCallSeqStart/End<[SDTCisVT<0,i16>,…]>
+     — ОБА операнда типизированы, иначе «Could not infer all types»)
+     дают «Cannot select: callseq_end». Профиль узла вызова:
+     SDTypeProfile<0, -1, [SDTCisVT<0, iPTR>]> + SDNPVariadic —
+     NumResults НЕ включает цепочку/glue (с <1,…> верификатор DAG:
+     «expected 3, got 2»; профиль MSP430 SDT_MSP430Call<1,1> потому
+     и «работает», что их тесты не запускают -verify-machineinstrs);
+     glue — SDNPOptInGlue (обязательный InGlue падает на вызове БЕЗ
+     регистровых аргументов: «operand #N expected glue, got Untyped»).
+ 64. **Радикс текстового asm — свойство диалекта (MCAsmInfo::printInt).**
+     Данные, .zero/.comm/.p2align/.file/.loc/ULEB и .cfi_* печатаются
+     MCAsmStreamer'ом МИМО InstPrinter; чтобы asm-вывод цели с
+     не-десятичным диалектом собирался её же ассемблером, нужен хук в
+     ОБЩЕМ коде (MCExpr::print для констант в выражениях + точки
+     печати целых в MCAsmStreamer), дефолт — десятичный (остальные
+     таргеты не меняются). Целевой подкласс MCAsmStreamer (~20
+     методов-копий) или «гибридный» радикс в парсере — хуже.
+     Побочно меняются собственный asm-вывод llvm-mc и комментарии
+     fixup (--show-fixups: «value: 170000» вместо «61440») — обновить
+     MC-тесты. И проверять `printRegName`: asm-стример зовёт его для
+     .cfi_*, базовый — llvm_unreachable.
 ---
 
 ## 6. Управление сессии
@@ -1438,48 +1645,51 @@ getBranchDestBlock/insertIndirectBranch. Тесты
   e25-relax2.o (round-trip с аннотациями после расширения
   evaluateBranch), pdp11-e25-regression.log (1119, 0 провалов),
   pdp11-e25-build{,2}.log (0 предупреждений MSVC).
-- **Git**: этапы E0–E1.7 закоммичены пользователем поэтапно
-  (8ecca1f9b8bd, 7ff18d995ca6, ab4937f9a2f1, 558038307c35, c2e910206868);
-  **E2.1+E2.2+E2.3+E2.4+E2.5 ожидают коммита пользователем (по одному
-  коммиту на шаг или вместе — на усмотрение):** E2.1 — 13 новых файлов
-  (TargetMachine/Subtarget/SelectionDAGInfo/TTI/AsmPrinter/MCInstLower/
-  PDP11.h/PDP11InstrCodeGen.td + тест CodeGen/PDP11/globals.ll),
-  правки CMakeLists/PDP11.td/MCTargetDesc.h/PDP11MCAsmInfo{.h,.cpp}/
-  PDP11TargetInfo.cpp, удалён PDP11.cpp; E2.2 — +6 новых
-  (PDP11RegisterInfo{.h,.cpp}, PDP11InstrInfo{.h,.cpp},
-  PDP11FrameLowering{.h,.cpp}), правки PDP11RegisterInfo.td/
-  PDP11Subtarget{.h,.cpp}/CMakeLists (в TargetMachine.h — снятие
-  лишнего fwd-decl PassManagerBase, тип приходит из
-  CodeGenTargetMachineImpl.h); E2.3 — +6 новых
-  (PDP11ISelLowering{.h,.cpp}, PDP11ISelDAGToDAG.cpp,
-  PDP11CodeGenPassBuilder.cpp, PDP11AsmPrinter.h, PDP11PassRegistry.def
-  + тесты CodeGen/PDP11/{ret,arith-i16}.ll), правки
-  PDP11InstrCodeGen.td/PDP11InstrFormats.td/PDP11InstrInfo.td (маркеры
-  PDP11MCRel)/PDP11.h/PDP11AsmPrinter.cpp/PDP11InstrInfo{.h,.cpp}/
-  PDP11MCInstLower.cpp/PDP11Subtarget{.h,.cpp}/
-  PDP11TargetMachine{.h,.cpp}/CMakeLists, globals.ll (верификатор);
-  E2.4 — НОВЫХ файлов нет (все правки в существующих):
-  PDP11InstrCodeGen.td (cgmem/addr/MOV_rm,mr,im/SUBSP_i/ADDSP_i),
-  PDP11ISelLowering{.h,.cpp} (действия/Wrapper-продюсеры/
-  ReplaceNodeResults), PDP11ISelDAGToDAG.cpp (SelectAddr),
-  PDP11InstrInfo.cpp (спилы/размеры), PDP11MCInstLower.cpp (GenOp
-  памяти/SP-формы), PDP11FrameLowering.cpp (минимальный пролог),
-  + тесты CodeGen/PDP11/{load-store,globals-access,consts}.ll;
-  плюс фиксации — PDP11-STATE.md, PDP11.md §20, README таргета;
-  E2.5 — правки в существующих (новых ИСХОДНЫХ файлов нет):
-  PDP11InstrCodeGen.td (узлы CMP/BR_CC/SELECT_CC + and_su,
-  паттерны CMP/BIT/TST, 14 Bcc-паттернов, SELECT_cg, JMP_cg),
-  PDP11InstrInfo.td (канонический JMP → PDP11MCRel<"JMP",1>),
-  PDP11ISelLowering{.h,.cpp} (действия BRCOND/BR_CC/SETCC/SELECT/
-  SELECT_CC, EmitCMP, Lower{BR_CC,SETCC,SELECT_CC},
-  EmitInstrWithCustomInserter-ромб), PDP11InstrInfo{.h,.cpp}
-  (isBranchOffsetInRange/getBranchDestBlock/insertIndirectBranch,
-  JMP_cg в analyzeBranch/размерах, учёт байтов insert/removeBranch),
-  PDP11MCInstLower.cpp (JMP_cg → rel 67), PDP11MCTargetDesc.cpp
-  (evaluateBranch: + JMP), PDP11TargetMachine.cpp (addPreEmitPass),
-  PDP11CodeGenPassBuilder.cpp (addPreEmitPass new-PM),
-  + тесты CodeGen/PDP11/{branches,branch-relax}.ll;
-  плюс фиксации — PDP11-STATE.md, PDP11.md §20, README таргета.
-  Пользовательская сборка (CLion) с E2.1
-  содержит LLVMPDP11CodeGen (перегенерация CMake автоматически), llc там
-  не проверялся — по плану E2.7.
+- **Репро E2.6**: `F:\etc\temp\opencode\` — e26-call1.ll/.s (первый
+  рабочий вызов: caller/callee/v/cext/cind — эволюция), e26-data.ll/.s
+  (грабля чисел: данные `.short 8/9/16` НЕ собирались — исходная
+  улика; e26-data-{llc,mc}.o — побайтное совпадение после хука),
+  e26-jsr.s/.o (формы JSR + краш printRegName в .cfi_*),
+  e26-out{,2}.{s,o} (восьмеричный asm-вывод llvm-mc и его повторная
+  сборка: 508 = 508 байт, CIE с def_cfa r6,2), e26-lex.s/e26-lex.s
+  (краш «.short 8» — assert AsmParser.cpp:1942; после фикса —
+  диагностики), e26-survey1.ll (разведка ABI: many/va/byval/sret/
+  id32/id64/sum32), e26-call-ir.ll/.s (call.ll до оформления),
+  e26-frame-ir.ll/.s (frame.ll до оформления), e26-mask.ll (MIR масок
+  csr_pdp11_ret32/ret16: `-stop-after=finalize-isel`), e26-fl.ll/.o
+  (дальняя задняя грань с вызовом: 60 add — blt, 125 — jmp),
+  e26-t.ps1/e26-b-*.txt (построчный прогон одиночных функций: fp/
+  fp2/vla/vla2/ssave/naked/multiret/earlyret/nested/tail/sext8/
+  zext8/faddr/bigret/ret2/constcallee/indarg/fastcc),
+  e26-rt\ (двойная проверка всех 13 модулей на -O0/-O2: объекты
+  байт-в-байт), e26-lit*.log, e26-build{,1..12,final}.log (0
+  предупреждений MSVC), pdp11-e26-regression.log (1126, 0 провалов);
+  скрипты правок: repl.ps1/range-repl.ps1/replines.ps1/e26-patch.ps1
+  (UTF-8-безопасная замена по якорю — edit-инструмент спотыкается на
+  многострочных кириллических фрагментах), e26-lit.ps1/e26-t.ps1.
+- **Git**: этапы E0–E1.7 и E2.1–E2.5 закоммичены пользователем
+  поэтапно (E0: 8ecca1f9b8bd, 7ff18d995ca6, ab4937f9a2f1, 558038307c35,
+  c2e910206868; E2.1 16722db8a3da, E2.2 6c3f989a6ee5, E2.3
+  2f7fca3c9c0f, E2.4 37e9bde6a965, E2.5 c05d87cd85e0).
+  **E2.6 ожидает коммита пользователем.** ВПЕРВЫЕ затронут ОБЩИЙ код
+  LLVM (4 файла, только добавление хука радикса — дефолт десятичный,
+  поведение других таргетов не менялось): llvm/include/llvm/MC/
+  MCAsmInfo.h, llvm/lib/MC/{MCAsmInfo,MCExpr,MCAsmStreamer}.cpp.
+  Цель — новые: PDP11CallingConv.td, PDP11MachineFunctionInfo{.h,.cpp};
+  правки: PDP11.td, CMakeLists.txt, PDP11.h, PDP11InstrCodeGen.td,
+  PDP11InstrInfo.td (JSR → PDP11MCRel), PDP11ISelLowering{.h,.cpp},
+  PDP11ISelDAGToDAG.cpp, PDP11FrameLowering{.h,.cpp},
+  PDP11InstrInfo{.h,.cpp}, PDP11RegisterInfo{.h,.cpp},
+  PDP11MCInstLower.cpp, PDP11Subtarget.cpp, PDP11SelectionDAGInfo.h,
+  PDP11TargetMachine{.h,.cpp}; MC-слой: MCTargetDesc/
+  PDP11MCAsmInfo{.h,.cpp}, PDP11InstPrinter{.h,.cpp},
+  AsmParser/PDP11AsmParser.cpp. Тесты — новые: CodeGen/PDP11/{call,
+  args-first,args-stack,frame,naked,musttail}.ll, MC/PDP11/
+  octal-output.s; обновлены: CodeGen/PDP11/{load-store,globals-access,
+  globals}.ll (PUSH-форма CSR, tst -(SP), восьмеричный `.short`),
+  MC/PDP11/{octal,octal-invalid,rel-const,addr-modes,local-labels}.s
+  (восьмеричный вывод llvm-mc; +4 случая лексической ошибки в
+  директивах); плюс фиксации — PDP11-STATE.md, PDP11.md §20, README
+  таргета. Пользовательская сборка (CLion): добавлен
+  PDP11MachineFunctionInfo.cpp (перегенерация CMake автоматически);
+  общий код MC затронут — пересобираются LLVMMC и все зависимые.

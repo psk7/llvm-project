@@ -10,9 +10,10 @@
 // обычными операндами (GR16Alloc/imm/метка) и их ISD-паттерны; перевод в
 // канонические MC-мнемоники — InstrMapping «CodeGenToMC» (§6.1 п.3),
 // подстановку режимов адресации выполняет PDP11MCInstLower (§6.1 п.3).
-// Наполнение: E2.3 (ret и арифметика), E2.4 (load/store i16, спилы,
+// Наполнение: E2.3 (ret и арифметика), E2.4 (load/store i16, спиллы,
 // пролог SUB/ADD #n,SP), E2.5 (ветвления: BR_CC/SELECT_CC через CMP/
-// BIT/TST + Bcc_cg, SELECT_cg, JMP_cg).
+// BIT/TST + Bcc_cg, SELECT_cg, JMP_cg), E2.6 (вызовы: узел CALL/JSR,
+// SP-формы MOV_rsp/SUBSP_2/ADDSP_2; PUSH/POP — пролог/эпилог с FP и CFI).
 //
 // КАНОНИЧЕСКИЕ def-ы, участвующие в отношении CodeGenToMC, наследуют класс
 // PDP11MCRel<...> (PDP11InstrFormats.td) — он и есть декларативная таблица
@@ -24,7 +25,7 @@
 // ВАЖНО (MSVC): файл обязан содержать хотя бы один SDNode — пустую таблицу
 // описаний (PDP11GenSDNodeInfo.inc, массив нулевого размера) MSVC не
 // компилирует; узлы объявлены: Wrapper (E2.1), RET_GLUE (E2.3),
-// CMP/BR_CC/SELECT_CC (E2.5).
+// CMP/BR_CC/SELECT_CC (E2.5), CALL (E2.6).
 //
 //===----------------------------------------------------------------------===//
 
@@ -43,7 +44,7 @@ def PDP11Wrapper      : SDNode<"PDP11ISD::Wrapper", SDT_PDP11Wrapper>;
 
 // Возврат: цепочка (+ результаты в регистрах как вариадик-операнды,
 // MSP430-канон RET_GLUE). Использует LowerReturn (E2.3, минимальный
-// путь R0 по §7.2; полный — E2.6 с RetCC_PDP11).
+// Использует LowerReturn (RetCC_PDP11: R0..R3 — E2.6).
 def PDP11retglue : SDNode<"PDP11ISD::RET_GLUE", SDTNone,
                           [SDNPHasChain, SDNPOptInGlue, SDNPVariadic]>;
 
@@ -71,6 +72,26 @@ def PDP11brcc     : SDNode<"PDP11ISD::BR_CC", SDT_PDP11BrCC,
 def PDP11selectcc : SDNode<"PDP11ISD::SELECT_CC", SDT_PDP11SelectCC,
                            [SDNPInGlue]>;
 
+// Вызов (E2.6, §7.2/§7.3; канон MSP430ISD::CALL): цепочка + адрес
+// вызываемого (i16: TargetGlobalAddress/TargetExternalSymbol/константа/
+// регистр) + вариадик-операнды (регистры аргументов как неявные uses,
+// маска сохраняемых регистров — по типу результата вызываемого, §7.2);
+// вход/выход glue сшивает CALLSEQ_START/END.
+// Результатов-значений нет (только цепочка и glue: SDNPHasChain/SDNPOutGlue
+// верификатор DAG добавляет к профилю сам); единственный операнд — адрес
+// вызываемого (i16); -1 — вариадик (SDNPVariadic).
+def SDT_PDP11Call : SDTypeProfile<0, -1, [SDTCisVT<0, i16>]>;
+def PDP11call : SDNode<"PDP11ISD::CALL", SDT_PDP11Call,
+                       [SDNPHasChain, SDNPOutGlue, SDNPOptInGlue, SDNPVariadic]>;
+
+// CALLSEQ_START/END — общие ISD-узлы кадра вызова (канон MSP430callseq_*):
+// селектируются в псевдо ADJCALLSTACKDOWN/UP (штатная семантика PEI).
+def PDP11callseq_start :
+                 SDNode<"ISD::CALLSEQ_START", SDCallSeqStart<[SDTCisVT<0, i16>, SDTCisVT<1, i16>]>,
+                        [SDNPHasChain, SDNPOutGlue]>;
+def PDP11callseq_end :
+                 SDNode<"ISD::CALLSEQ_END",   SDCallSeqEnd<[SDTCisVT<0, i16>, SDTCisVT<1, i16>]>,
+                        [SDNPHasChain, SDNPOptInGlue, SDNPOutGlue]>;
 // and с единственным использованием — вход BIT-паттернов «тест битов»
 // (§9.1: CMP(and x,y),0 → BIT — без загрузки в регистр). Без _su
 // multi-use and потребовал бы второй материал (BIC-BIC — E3, §9).
@@ -158,12 +179,27 @@ def andnot : PatFrag<(ops node:$lhs, node:$rhs),
 // генератором скипается). Реальные копии идут штатным путём
 // COPY → expandPostRAPseudo → copyPhysReg (MOV_rr) — он реализован.
 let Defs = [PSW] in {
-def MOV_rr : PDP11CG<(outs GR16Alloc:$dst), (ins GR16Alloc:$src), "#MOV_rr",
+def MOV_rr : PDP11CG<(outs GR16Alloc:$dst), (ins GR16Ptr:$src), "#MOV_rr",
                      []>,
             PDP11MCRel<"MOV">;
 def MOV_ir : PDP11CG<(outs GR16Alloc:$dst), (ins i16imm:$src), "#MOV_ir",
                      [(set GR16Alloc:$dst, imm:$src)]>,
             PDP11MCRel<"MOV">;
+
+
+// Адрес слота кадра как ЗНАЧЕНИЕ (E2.6; аналог MSP430 ADDframe): «dst =
+// FI + disp». На PDP-11 нет LEA — eliminateFrameIndex превращает псевдо в
+// «mov SP|FP,dst» (+ «add #off,dst» при ненулевом смещении). Нужен там, где
+// адрес кадра уходит в регистр: byval-указатель, копия адреса alloca в
+// виртуальный регистр (-O0), адрес для memcpy. Адреса load/store по-прежнему
+// сворачивает SelectAddr (ComplexPattern addr) — пользователь-память
+// поглощает add(fi,disp) раньше. Второй Pat — «голый» FrameIndex
+// (DAGCombiner сворачивает add(fi,0) в fi). Флаги — как у результата
+// раскрытия (MOV_rr: Defs=[PSW]).
+def ADDframe : PDP11CG<(outs GR16Alloc:$dst), (ins GR16:$fi, i16imm:$off),
+                       "#ADDframe",
+                       [(set GR16Alloc:$dst,
+                             (add frameindex:$fi, (i16 imm:$off)))]>;
 
 // Память (E2.4, §6.1 п.2 «m»): load/store i16. Адрес — тройка cgmem
 // (SelectAddr): глобал даёт @#sym (режим 3, non-PIC §7.4), локал —
@@ -278,9 +314,10 @@ def TST_r : PDP11CG<(outs), (ins GR16Alloc:$dst), "#TST_r",
            PDP11MCRel<"TST">;
 
 //===----------------------------------------------------------------------===//
-// PUSH/POP — синтаксические псевдо прологов/эпилогов (E2.6, §7.3):
-//   PUSH_r → «MOV R,-(SP)» (источник Rn, приёмник -(SP), режим 40);
-//   POP_r  → «MOV (SP)+,R» (источник (SP)+, режим 20, приёмник Rn).
+// PUSH/POP — формы пролога/эпилога (E2.6, §7.3): сохранение/восстановление
+// callee-saved и FP через стек (spill/restoreCalleeSavedRegisters):
+//   PUSH_r → «MOV R,-(SP)» (источник Rn, приёмник -(SP), режим 4);
+//   POP_r  → «MOV (SP)+,R» (источник (SP)+, режим 2, приёмник Rn).
 // Операндная форма имитирует каноническую MOV: PDP11MCInstLower подставит
 // режимы через SP (см. комментарий там). Стековая семантика — неявные
 // def/use SP; PSW ставится MOV (N/Z по результату).
@@ -368,7 +405,29 @@ def BCS_cg  : PDP11BccCG<"BCS",  ccbcs>,  PDP11MCRel<"BCS">;
 // потребитель машинного уровня (brind/BR_JT — E3/E4).
 let isBranch = 1, isTerminator = 1, isBarrier = 1 in
 def JMP_cg : PDP11CG<(outs), (ins cgbrtarget:$target), "#JMP_cg", []>,
-             PDP11MCRel<"JMP">;
+              PDP11MCRel<"JMP">;
+
+// Вызов (E2.6, §7.2/§7.3): «JSR PC,<приёмник>» (§1.3: 004RDD — кладёт
+// адрес возврата в стек, флагов не ставит). Приёмник (§9.3 п.2: только
+// формы без _r/_pi/_pii — пункты (г)/(е) модель-зависимых форм):
+//   * символ    — режим 67 (rel; релокация R_PDP11_PC16), 4 байта;
+//   * константа — режим 37 («@#A»), 4 байта;
+//   * регистр   — режим 1 («(Rn)»; НЕ режим 0: «JSR R,Rn» — пункт (е),
+//     аварийное прерывание), 2 байта.
+// Регистры аргументов и МАСКА СОХРАНЯЕМЫХ РЕГИСТРОВ (набор CSR по типу
+// результата вызываемого — §7.2) приходят вариадик-операндами узла и
+// становятся неявными uses/regmask машинной инструкции. PSW — неявный def:
+// после вызова флаги не определены (тело вызываемого), хотя сам JSR их
+// не ставит. SP в Defs нет: вызванная функция возвращает SP на место
+// (стек чистит вызывающий, §0 п.12).
+let isCall = 1, Defs = [PSW] in
+def CALL : PDP11CG<(outs), (ins i16imm:$dest, variable_ops), "#CALL", []>,
+           PDP11MCRel<"JSR">;
+
+def : Pat<(PDP11call tglobaladdr:$dest), (CALL tglobaladdr:$dest)>;
+def : Pat<(PDP11call texternalsym:$dest), (CALL texternalsym:$dest)>;
+def : Pat<(PDP11call (i16 imm:$dest)), (CALL imm:$dest)>;
+def : Pat<(PDP11call GR16Alloc:$dest), (CALL GR16Alloc:$dest)>;
 
 // Селект-псевдо (E2.5, §7.6): материализация setcc как 0/1 и select
 // — через вставку ромба EmitInstrWithCustomInserter (TargetLowering;
@@ -396,21 +455,20 @@ def SELECT_cg : PDP11CG<(outs GR16Alloc:$dst),
 
 let Defs = [R6, PSW], Uses = [R6] in {
 def ADJCALLSTACKDOWN : PDP11CG<(outs), (ins i16imm:$amt1, i16imm:$amt2),
-                               "#ADJCALLSTACKDOWN $amt1 $amt2", []>;
+                               "#ADJCALLSTACKDOWN $amt1 $amt2",
+                                [(PDP11callseq_start timm:$amt1, timm:$amt2)]>;
 def ADJCALLSTACKUP : PDP11CG<(outs), (ins i16imm:$amt1, i16imm:$amt2),
-                             "#ADJCALLSTACKUP $amt1 $amt2", []>;
+                             "#ADJCALLSTACKUP $amt1 $amt2",
+                              [(PDP11callseq_end timm:$amt1, timm:$amt2)]>;
 }
 
 //===----------------------------------------------------------------------===//
-// Подстройка SP пролога/эпилога (E2.4, §7.3): кадр с локалами/слотами
-// CSR обязан выделяться «SUB #n,SP» — иначе X(SP)-смещения (устраняет
-// eliminateFrameIndex: ObjectOffset+2+StackSize) указали бы в кадр
-// вызывающего. Полный пролог/эпилог §7.3 (сохранение CSR через
-// «MOV Rn,-(SP)»/spillCalleeSavedRegisters, TST -(SP) для n=2, CFI,
-// FP=R5) — E2.6; сейчас CSR сохраняет ДЕФОЛТНЫЙ механизм PEI (слоты
-// кадра + MOV_mr/MOV_rm). SP/PSW — только неявные def/use (канон
-// ADJCALLSTACK: MachineVerifier допускает резерв и «dead», §5 п.56
-// STATE) — явного def-слота у форм нет.
+// Подстройка SP пролога/эпилога (E2.4/E2.6, §7.3): часть кадра ниже
+// сохранённых CSR выделяется «SUB #n,SP» — иначе X(SP)-смещения (устраняет
+// eliminateFrameIndex: ObjectOffset+2+StackSize) указывали бы в кадр
+// вызывающего. n = StackSize − CSR-байты − слот FP (PDP11FrameLowering).
+// SP/PSW — только неявные def/use (канон ADJCALLSTACK: MachineVerifier
+// допускает резерв и «dead», §5 п.56 STATE) — явного def-слота у форм нет.
 //===----------------------------------------------------------------------===//
 
 let Defs = [R6, PSW], Uses = [R6] in {
@@ -419,6 +477,35 @@ def SUBSP_i : PDP11CG<(outs), (ins i16imm:$amt), "#SUBSP_i $amt", []>,
 def ADDSP_i : PDP11CG<(outs), (ins i16imm:$amt), "#ADDSP_i $amt", []>,
              PDP11MCRel<"ADD">;
 }
+
+// Выделение ровно 2 байт кадра одной командой без доп. слова:
+// «tst -(SP)» (режим 4 через SP: SP -= 2, затем тест слова — приёмник не
+// пишется; §7.3). Короче «sub #2,SP» на слово. Помимо PUSH/POP это
+// единственные авто±-формы со SP в CodeGen (§9.3: SP в режимах 2/4 — только
+// фреймовая логика). ПАРНЫЕ формы из §7.3 — «CMP -(SP),-(SP)» (n=4) и
+// «CMP (SP)+,(SP)+» (очистка 4) — НЕ используются: база авто±-операнда
+// упомянута в другом операнде той же команды — модель-зависимый класс (а)
+// §1.4 п.3, и CodeGen их не порождает (§0 п.28). Для n=4 остаётся
+// «SUB/ADD #4,SP» (те же 4 байта, что и пара TST). Одиночные TST безопасны:
+// классы (а)/(в) требуют второго операнда (для (в) — SP в роли источника).
+// Решение E2.6 — журнал §20.
+let Defs = [R6, PSW], Uses = [R6] in
+def SUBSP_2 : PDP11CG<(outs), (ins), "#SUBSP_2", []>, PDP11MCRel<"TST">;
+
+// Освобождение ровно 2 байт: «tst (SP)+» (режим 2 через SP: чтение слова,
+// затем SP += 2; приёмник не пишется) — эпилог кадра и раскрытие
+// ADJCALLSTACKUP (см. SUBSP_2 о модельно-зависимых парных формах).
+let Defs = [R6, PSW], Uses = [R6] in
+def ADDSP_2 : PDP11CG<(outs), (ins), "#ADDSP_2", []>, PDP11MCRel<"TST">;
+
+// SP как приёмник: «mov Rn, SP» (SP ← Rn) — эпилог кадра с FP («mov R5,SP»),
+// stackrestore. SP — только неявный def: резервный регистр нельзя
+// определять явно. (Источником SP пользуются обычные MOV_rr — с E2.6 класс
+// источника GR16Ptr включает SP: «mov SP,R5» в прологе с FP, адрес стека
+// для исходящих аргументов.)
+let Defs = [R6, PSW] in
+def MOV_rsp : PDP11CG<(outs), (ins GR16Alloc:$src), "#MOV_rsp", []>,
+              PDP11MCRel<"MOV">;
 
 //===----------------------------------------------------------------------===//
 // Материализация адресов (§7.4): узел Wrapper создаёт ISelLowering
@@ -434,8 +521,7 @@ def : Pat<(i16 (PDP11Wrapper tblockaddress:$src)), (MOV_ir tblockaddress:$src)>;
 
 //===----------------------------------------------------------------------===//
 // Далее по плану E2 (PDP11-STATE.md §4):
-//   E2.6 — JSR/CALL, полный пролог/эпилог §7.3 (PUSH-CSR, CFI, FP),
-//          PDP11CallingConv.td;
+//   E2.7 — финализация: полный набор тестов, регрессия, фиксация;
 //   E3/E4 — байтовые формы (§7.5), сдвиги (§8), цепочки ADC (§7.4),
 //          RMW/память как операнд арифметики (§9), фолды (INC/DEC/CLR),
 //          быстрые случаи setcc §7.6 (SXT / CLR;CMP;ADC);

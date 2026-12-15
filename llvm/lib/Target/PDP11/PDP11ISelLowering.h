@@ -8,24 +8,28 @@
 //
 // TargetLowering цели PDP-11 (PDP11.md §7). Каркас создан на E2.3
 // (раньше плана: ExpandIRInstsPass разыменовывает getTargetLowering()
-// ещё ДО селекции на любой функции), наполнен на E2.4/E2.5:
+// ещё ДО селекции на любой функции), наполнен на E2.4/E2.5/E2.6:
 //   * регистровый класс i16 — GR16Alloc (§7.4);
 //   * i1/i8 → Promote к i16 (действие по умолчанию), i32/i64 →
 //     Custom-диагностики «до E3» (§7.4: цепочки ADC/пословные CMP);
 //   * bool — 0/1 (§7.6, ZeroOrOneBooleanContent);
 //   * адреса — PDP11ISD::Wrapper (§7.4, паттерны MOV_ir «#sym» +
 //     SelectAddr в режимы 37/6);
-//   * load/store i16 — паттерны MOV_rm/mr/im + спилы MOV_mr/rm.
+//   * load/store i16 — паттерны MOV_rm/mr/im + спиллы MOV_mr/rm.
 //   * ветвления (E2.5, §12/§7.6): BRCOND → Expand (генерик строит
 //     BR_CC из setcc), BR_CC i16 → Custom → EmitCMP (флаги CMP +
 //     TargetCC=опкод Bcc_cg) + PDP11ISD::BR_CC; SETCC вне ветвления
 //     и SELECT_CC → Custom → PDP11ISD::SELECT_CC → псевдо SELECT_cg
 //     (ромб — EmitInstrWithCustomInserter); SELECT i16 → Expand.
-//   * формальные аргументы/возврат — только минимальные пути §7.2
-//     (единственный аргумент i16 в R0; возврат void / одиночного i16
-//     в R0), остальное — честный fatal с указанием этапа-владельца;
-//   * LowerCall — fatal (вызовы — E2.6).
-// Полные CC-таблицы/вызовы — E2.6 (план PDP11-STATE.md §4).
+//   * вызовы/возвраты/кадр (E2.6, §7.2/§7.3): CC-таблицы
+//     PDP11CallingConv.td (CC_PDP11/RetCC_PDP11); LowerFormalArguments —
+//     первый i16-аргумент в R0 (не vararg, не split/byval), остальное —
+//     стек 2(SP),4(SP)…; LowerCall — CALLSEQ + запись аргументов в область
+//     исходящих + PDP11ISD::CALL («JSR PC,f»; маска callee-saved — по типу
+//     результата вызываемого); LowerReturn — RetCC → R0..R3, sret-указатель
+//     возвращается в R0; хвостовые вызовы/varargs — E5.
+//   * FRAMEADDR/RETURNADDR(depth 0)/STACKSAVE/STACKRESTORE/
+//     DYNAMIC_STACKALLOC — Custom (§7.3, §7.4): кадр с FP (R5).
 //
 //===----------------------------------------------------------------------===//
 
@@ -44,7 +48,7 @@ public:
   explicit PDP11TargetLowering(const TargetMachine &TM,
                                const PDP11Subtarget &STI);
 
-  /// Custom-легализация (§7.4, этапы E2.4/E2.5):
+  /// Custom-легализация (§7.4, этапы E2.4/E2.5/E2.6):
   ///   * GlobalAddress/ExternalSymbol/BlockAddress — продюсеры
   ///     PDP11ISD::Wrapper (материал «#sym» — MOV_ir; сворачивание в
   ///     режимы адресации — SelectAddr);
@@ -52,7 +56,9 @@ public:
   ///     PDP11ISD::CMP + TargetCC, ветви/селект — целевые узлы;
   ///   * ADD/SUB/SETCC/BR_CC i32/i64 — фатальная диагностика «до E3»:
   ///     генерик-расщепление даёт нецелевые цепочки (SETCC/zext вместо
-  ///     ADC/SBC §7.4; select_cc-деревья вместо пословных CMP).
+  ///     ADC/SBC §7.4; select_cc-деревья вместо пословных CMP);
+  ///   * FRAMEADDR/RETURNADDR/STACKSAVE/STACKRESTORE/DYNAMIC_STACKALLOC
+  ///     (E2.6) — кадровые узлы; VASTART — честный отказ (varargs — E5).
   /// Незарегистрированные узлы → пустой результат (генерик, канон
   /// MSP430).
   SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
@@ -71,31 +77,69 @@ public:
   SDValue LowerSETCC(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerSELECT_CC(SDValue Op, SelectionDAG &DAG) const;
 
+  /// Кадровые узлы (E2.6, §7.3/§7.4): FRAMEADDR — копия FP/SP;
+  /// RETURNADDR — только depth 0 (адрес возврата — слово в кадре);
+  /// STACKSAVE/STACKRESTORE — SP; DYNAMIC_STACKALLOC — «SP − size» с
+  /// выравниванием (VLA: функция получает FP, hasFP по hasVarSizedObjects).
+  SDValue LowerFRAMEADDR(SDValue Op, SelectionDAG &DAG) const;
+  SDValue LowerRETURNADDR(SDValue Op, SelectionDAG &DAG) const;
+  SDValue LowerSTACKSAVE(SDValue Op, SelectionDAG &DAG) const;
+  SDValue LowerSTACKRESTORE(SDValue Op, SelectionDAG &DAG) const;
+  SDValue LowerDYNAMIC_STACKALLOC(SDValue Op, SelectionDAG &DAG) const;
+
   /// SELECT_cg → ромб CFG (MSP430-канон Select16): B<cc> → блок
   /// «истина», fallthrough — «ложь», слияние PHI. Вызывается
   /// FinalizeISel сразу после ISel (до RA — vreg/PHI допустимы).
   MachineBasicBlock *EmitInstrWithCustomInserter(MachineInstr &MI,
                                                  MachineBasicBlock *BB) const override;
 
-  /// Вход в функцию: минимальный путь §7.2 (одиночный i16 в R0);
-  /// остальное — fatal (CC-таблицы §7.2 — этап E2.6).
+  /// Вход в функцию (E2.6, §7.2): CC_PDP11 — первый i16-аргумент (ValNo 0,
+  /// не vararg, не split, не byval) в R0, остальные — слова стека
+  /// 2(SP), 4(SP)…; byval — адрес копии в кадре; sret-указатель — в R0,
+  /// копия запоминается для возврата.
   SDValue
   LowerFormalArguments(SDValue Chain, CallingConv::ID CallConv, bool isVarArg,
                        const SmallVectorImpl<ISD::InputArg> &Ins,
                        const SDLoc &dl, SelectionDAG &DAG,
                        SmallVectorImpl<SDValue> &InVals) const override;
+  SDValue
+  LowerCCCArguments(SDValue Chain, CallingConv::ID CallConv, bool isVarArg,
+                    const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &dl,
+                    SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const;
 
-  /// Вызовы — этап E2.6 (JSR, CallingConv.td).
+  /// Вызов (E2.6, §7.2/§7.3): CALLSEQ_START/END (Фаза 1 — hasReservedCallFrame:
+  /// область исходящих аргументов резервируется в прологе), аргументы —
+  /// CopyToReg R0 / store в область исходящих; хвостовые вызовы — E5
+  /// (isTailCall сбрасывается; musttail без выполнения общий код
+  /// диагностирует сам).
   SDValue LowerCall(TargetLowering::CallLoweringInfo &CLI,
                     SmallVectorImpl<SDValue> &InVals) const override;
 
-  /// Возврат: void — цепочка; одиночный i16 — CopyToReg в R0 (§7.2);
-  /// остальное — fatal (RetCC/составные — этап E2.6).
+  /// Возврат: RetCC_PDP11 (R0..R3 от младшего слова); void — только RTS;
+  /// sret-указатель возвращается в R0 (канон MSP430).
   SDValue
   LowerReturn(SDValue Chain, CallingConv::ID CallConv, bool isVarArg,
               const SmallVectorImpl<ISD::OutputArg> &Outs,
               const SmallVectorImpl<SDValue> &OutVals, const SDLoc &dl,
               SelectionDAG &DAG) const override;
+
+  /// Возвратимые только в регистрах (RetCC): всё, что не помещается в
+  /// R0..R3, общий код демотирует к sret (§7.2: > 8 байт — через память).
+  bool CanLowerReturn(CallingConv::ID CallConv, MachineFunction &MF,
+                      bool IsVarArg, const SmallVectorImpl<ISD::OutputArg> &Outs,
+                      LLVMContext &Context, const Type *RetTy) const override;
+
+private:
+  /// Результат вызова: RetCC → CopyFromReg R0.. (канон MSP430 LowerCallResult).
+  SDValue LowerCallResult(SDValue Chain, SDValue InGlue,
+                          CallingConv::ID CallConv, bool isVarArg,
+                          const SmallVectorImpl<ISD::InputArg> &Ins,
+                          const SDLoc &dl, SelectionDAG &DAG,
+                          SmallVectorImpl<SDValue> &InVals) const;
+
+  /// Слот адреса возврата в кадре (RETURNADDR depth 0, §7.4): слово, на
+  /// которое указывает SP при входе.
+  SDValue getReturnAddressFrameIndex(SelectionDAG &DAG) const;
 };
 
 } // end namespace llvm

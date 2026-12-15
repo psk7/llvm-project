@@ -34,6 +34,13 @@ public:
   void printInstruction(const MCInst *MI, uint64_t Address, raw_ostream &O);
   static const char *getRegisterName(MCRegister Reg);
 
+  /// Имя регистра для текстового ассемблера вне инструкции (E2.6): так
+  /// MCAsmStreamer печатает регистры в .cfi_*-директивах («.cfi_offset
+  /// R1, -2»); наш парсер .cfi_* разбирает регистр по имени (канон
+  /// MSP430InstPrinter::printRegName). Без переопределения базовый
+  /// printRegName — llvm_unreachable («Target should implement this»).
+  void printRegName(raw_ostream &OS, MCRegister Reg) override;
+
   // Методы печати операндов (вызываются из сгенерированного кода).
   void printGenOpSrc(const MCInst *MI, unsigned OpNo, raw_ostream &O);
   void printGenOpDst(const MCInst *MI, unsigned OpNo, raw_ostream &O);

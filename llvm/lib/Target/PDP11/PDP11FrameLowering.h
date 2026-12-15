@@ -6,25 +6,31 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Кадр стека PDP-11 (PDP11.md §7.3, этап E2.2 — ОБОЛОЧКА):
+// Кадр стека PDP-11 (PDP11.md §7.3; этап E2.6 — полный пролог/эпилог,
+// каркас — E2.2/E2.4). Раскладка (адреса растут вверх):
 //
-//   ... входные стековые аргументы ...        <- 2(SP при входе)
-//   адрес возврата                             <- 0(SP при входе)
-//   [R5 старый, если FP]                       <- FP указывает сюда
-//   сохранённые callee-saved (MOV Rn,-(SP))
-//   локальные переменные / spill
-//   область исходящих аргументов (reserved call frame, Фаза 1)
+//    ... входные стековые аргументы ...        <- 2(SP при входе)
+//    адрес возврата                             <- 0(SP при входе) = CFA
+//    [R5 старый, если FP]                       <- FP (R5) указывает сюда
+//    сохранённые callee-saved (push «MOV Rn,-(SP)»)
+//    локальные переменные / spill
+//    область исходящих аргументов (reserved call frame, Фаза 1)
 // SP ->
 //
-// Оболочка E2.2 существует по требованию сгенерированного кода:
-// PDP11GenRegisterInfo.inc (GET_REGINFO_TARGET_DESC) содержит
-// static_cast<const PDP11FrameLowering*>(...) — «devirtualized» хелпер
-// LLVM 23, требующий ПОЛНЫЙ тип в единственном TU, включающем секцию;
-// кроме того, PEI разыменовывает getFrameLowering() на любой функции.
-// Здесь: параметры кадра (§7.3), правило hasFP и hasReservedCallFrame
-// (Фаза 1). Полный пролог/эпилог (сохранение CSR, SUB #n,SP, CFI) —
-// этап E2.6 по плану (PDP11-STATE.md §4); до этого emitPrologue/
-// emitEpilogue поддерживают ТОЛЬКО пустой кадр (см. .cpp).
+//   * FP нет по умолчанию: кадр адресуется X(SP) (eliminateFrameIndex
+//     учитывает SPAdj); R5 = FP только при VLA/динамической alloca или
+//     frame-pointer=all (hasFPImpl).
+//   * callee-saved — PUSH/POP-формой (spill/restoreCalleeSavedRegisters):
+//     слоты кадра для них PEI выделяет (они участвуют в StackSize), но
+//     код их не адресует.
+//   * CFI (§7.3): .cfi_def_cfa SP,2 — начальное правило CIE
+//     (PDP11MCAsmInfo); пролог/эпилог ведут .cfi_def_cfa_offset и
+//     .cfi_offset/.cfi_restore для сохранённых регистров, с FP —
+//     .cfi_def_cfa_register R5.
+//   * Исходящие аргументы — Фаза 1: hasReservedCallFrame, область
+//     резервируется в прологе, ADJCALLSTACK* стирает PEI. При VLA кадр
+//     вызова не резервируется — eliminateCallFramePseudoInstr раскрывает
+//     ADJCALLSTACKDOWN/UP в SUB/ADD #n,SP (стек чистит вызывающий, §0 п.12).
 //
 //===----------------------------------------------------------------------===//
 
@@ -37,6 +43,7 @@ namespace llvm {
 
 class MachineBasicBlock;
 class MachineFunction;
+class MCCFIInstruction;
 class PDP11Subtarget;
 
 class PDP11FrameLowering : public TargetFrameLowering {
@@ -52,10 +59,44 @@ public:
   /// (фиксированные смещения X(SP)), если нет динамических объектов.
   bool hasReservedCallFrame(const MachineFunction &MF) const override;
 
-  /// Каркас E2.2: пустой кадр (нет CSR,StackSize==0, без FP) проходит
-  /// насквозь; всё остальное — честный отказ до этапа E2.6 (см. .cpp).
+  /// Пролог/эпилог (E2.6): PUSH-форма CSR, FP=R5, SUB #n,SP (n=2 —
+  /// TST -(SP)), CFI; naked (§7.9) — пустые.
   void emitPrologue(MachineFunction &MF, MachineBasicBlock &MBB) const override;
   void emitEpilogue(MachineFunction &MF, MachineBasicBlock &MBB) const override;
+
+  /// Слот FP в раскладке PEI (fixed object сразу под адресом возврата),
+  /// если функция с FP.
+  void processFunctionBeforeFrameFinalized(MachineFunction &MF,
+                                           RegScavenger *RS = nullptr) const override;
+
+  /// CSR — «MOV Rn,-(SP)» / «MOV (SP)+,Rn» (§7.3), а не слоты кадра.
+  bool spillCalleeSavedRegisters(MachineBasicBlock &MBB,
+                                 MachineBasicBlock::iterator MI,
+                                 ArrayRef<CalleeSavedInfo> CSI,
+                                 const TargetRegisterInfo *TRI) const override;
+  bool
+  restoreCalleeSavedRegisters(MachineBasicBlock &MBB,
+                              MachineBasicBlock::iterator MI,
+                              MutableArrayRef<CalleeSavedInfo> CSI,
+                              const TargetRegisterInfo *TRI) const override;
+
+  /// ADJCALLSTACKDOWN/UP: при reserved call frame стираются; иначе
+  /// (VLA) раскрываются в SUB/ADD #amt,SP.
+  MachineBasicBlock::iterator
+  eliminateCallFramePseudoInstr(MachineFunction &MF, MachineBasicBlock &MBB,
+                                MachineBasicBlock::iterator I) const override;
+
+  /// Завести CFI-инструкцию в MachineFunction и вставить MachineInstr
+  /// CFI_INSTRUCTION (флаг — FrameSetup/FrameDestroy, чтобы пролог/
+  /// эпилог распознавали свои CFI).
+  void BuildCFI(MachineBasicBlock &MBB, MachineBasicBlock::iterator MBBI,
+                const DebugLoc &DL, const MCCFIInstruction &CFIInst,
+                MachineInstr::MIFlag Flag = MachineInstr::NoFlags) const;
+
+  /// .cfi_offset (пролог) / .cfi_restore (эпилог) для callee-saved.
+  void emitCalleeSavedFrameMoves(MachineBasicBlock &MBB,
+                                 MachineBasicBlock::iterator MBBI,
+                                 const DebugLoc &DL, bool IsPrologue) const;
 };
 
 } // end namespace llvm

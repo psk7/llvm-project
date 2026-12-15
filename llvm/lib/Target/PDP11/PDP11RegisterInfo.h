@@ -34,6 +34,14 @@ public:
   /// CallingConv::PDP11_INTR, этап E5.
   const MCPhysReg *getCalleeSavedRegs(const MachineFunction *MF) const override;
 
+  /// Маска сохраняемых регистров для УЗЛА ВЫЗОВА (§7.2, E2.6): набор CSR
+  /// выбирается по числу регистров результата ВЫЗЫВАЕМОЙ функции
+  /// (0..1 → Ret16, 2 → Ret32, 3..4 → Ret64) — callee не сохраняет
+  /// регистры, занятые её результатом. Дефолтная getCallPreservedMask
+  /// смотрит на СВОЮ функцию и для вызовов с другим типом результата
+  /// неверна; LowerCall прикрепляет к каждому вызову эту маску.
+  const uint32_t *getCallPreservedMaskForRetRegs(unsigned NumRetRegs) const;
+
   /// Зарезервированы SP/PC/PSW (§5.2); R5 — если он FP (§7.3), вместе с
   /// содержащей его парой R4_R5 (суперрегистр зарезервированного
   /// резервируется тоже — иначе аллокатор GR32Pair мог бы разрушить FP).

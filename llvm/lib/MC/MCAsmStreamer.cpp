@@ -733,7 +733,11 @@ void MCAsmStreamer::emitLOHDirective(MCLOHType Kind, const MCLOHArgs &Args) {
 }
 
 void MCAsmStreamer::emitGNUAttribute(unsigned Tag, unsigned Value) {
-  OS << "\t.gnu_attribute " << Tag << ", " << Value << "\n";
+  OS << "\t.gnu_attribute ";
+  MAI->printInt(OS, Tag);
+  OS << ", ";
+  MAI->printInt(OS, Value);
+  OS << "\n";
 }
 
 void MCAsmStreamer::emitSubsectionsViaSymbols() {
@@ -1198,12 +1202,16 @@ void MCAsmStreamer::emitCommonSymbol(MCSymbol *Symbol, uint64_t Size,
                                      Align ByteAlignment) {
   OS << "\t.comm\t";
   Symbol->print(OS, MAI);
-  OS << ',' << Size;
+  OS << ',';
+  MAI->printInt(OS, Size);
 
-  if (MAI->getCOMMDirectiveAlignmentIsInBytes())
-    OS << ',' << ByteAlignment.value();
-  else
-    OS << ',' << Log2(ByteAlignment);
+  if (MAI->getCOMMDirectiveAlignmentIsInBytes()) {
+    OS << ',';
+    MAI->printInt(OS, ByteAlignment.value());
+  } else {
+    OS << ',';
+    MAI->printInt(OS, Log2(ByteAlignment));
+  }
   EmitEOL();
 
   // Print symbol's rename (original name contains invalid character(s)) if
@@ -1219,17 +1227,20 @@ void MCAsmStreamer::emitLocalCommonSymbol(MCSymbol *Symbol, uint64_t Size,
                                           Align ByteAlign) {
   OS << "\t.lcomm\t";
   Symbol->print(OS, MAI);
-  OS << ',' << Size;
+  OS << ',';
+  MAI->printInt(OS, Size);
 
   if (ByteAlign > 1) {
     switch (MAI->getLCOMMDirectiveAlignmentType()) {
     case LCOMM::NoAlignment:
       llvm_unreachable("alignment not supported on .lcomm!");
     case LCOMM::ByteAlignment:
-      OS << ',' << ByteAlign.value();
+      OS << ',';
+      MAI->printInt(OS, ByteAlign.value());
       break;
     case LCOMM::Log2Alignment:
-      OS << ',' << Log2(ByteAlign);
+      OS << ',';
+      MAI->printInt(OS, Log2(ByteAlign));
       break;
     }
   }
@@ -1441,7 +1452,8 @@ void MCAsmStreamer::emitBytes(StringRef Data) {
   }
   const char *Directive = MAI->getData8bitsDirective();
   for (const unsigned char C : Data.bytes()) {
-    OS << Directive << (unsigned)C;
+    OS << Directive;
+    MAI->printInt(OS, C);
     EmitEOL();
   }
 }
@@ -1565,15 +1577,18 @@ void MCAsmStreamer::emitFill(const MCExpr &NumBytes, uint64_t FillValue,
       // FIXME: Emit location directives
       OS << ZeroDirective;
       MAI->printExpr(OS, NumBytes);
-      if (FillValue != 0)
-        OS << ',' << (int)FillValue;
+      if (FillValue != 0) {
+        OS << ',';
+        MAI->printInt(OS, (int)FillValue);
+      }
       EmitEOL();
     } else {
       if (!IsAbsolute)
         report_fatal_error(
             "Cannot emit non-absolute expression lengths of fill.");
       for (int i = 0; i < IntNumBytes; ++i) {
-        OS << MAI->getData8bitsDirective() << (int)FillValue;
+        OS << MAI->getData8bitsDirective();
+        MAI->printInt(OS, (int)FillValue);
         EmitEOL();
       }
     }
@@ -1588,7 +1603,9 @@ void MCAsmStreamer::emitFill(const MCExpr &NumValues, int64_t Size,
   // FIXME: Emit location directives
   OS << "\t.fill\t";
   MAI->printExpr(OS, NumValues);
-  OS << ", " << Size << ", 0x";
+  OS << ", ";
+  MAI->printInt(OS, Size);
+  OS << ", 0x";
   OS.write_hex(truncateToSize(Expr, 4));
   EmitEOL();
 }
@@ -1626,7 +1643,7 @@ void MCAsmStreamer::emitAlignmentDirective(uint64_t ByteAlignment,
       llvm_unreachable("Unsupported alignment size!");
     }
 
-    OS << Log2_64(ByteAlignment);
+    MAI->printInt(OS, Log2_64(ByteAlignment));
 
     if (Value.has_value() || MaxBytesToEmit) {
       if (Value.has_value()) {
@@ -1636,8 +1653,10 @@ void MCAsmStreamer::emitAlignmentDirective(uint64_t ByteAlignment,
         OS << ", ";
       }
 
-      if (MaxBytesToEmit)
-        OS << ", " << MaxBytesToEmit;
+      if (MaxBytesToEmit) {
+        OS << ", ";
+        MAI->printInt(OS, MaxBytesToEmit);
+      }
     }
     EmitEOL();
     return;
@@ -1653,13 +1672,17 @@ void MCAsmStreamer::emitAlignmentDirective(uint64_t ByteAlignment,
   case 8: llvm_unreachable("Unsupported alignment size!");
   }
 
-  OS << ' ' << ByteAlignment;
-  if (Value.has_value())
-    OS << ", " << truncateToSize(*Value, ValueSize);
-  else if (MaxBytesToEmit)
+  OS << ' ';
+  MAI->printInt(OS, ByteAlignment);
+  if (Value.has_value()) {
     OS << ", ";
-  if (MaxBytesToEmit)
-    OS << ", " << MaxBytesToEmit;
+    MAI->printInt(OS, truncateToSize(*Value, ValueSize));
+  } else if (MaxBytesToEmit)
+    OS << ", ";
+  if (MaxBytesToEmit) {
+    OS << ", ";
+    MAI->printInt(OS, MaxBytesToEmit);
+  }
   EmitEOL();
 }
 
@@ -1753,7 +1776,9 @@ void MCAsmStreamer::printDwarfFileDirective(
     }
   }
 
-  OS << "\t.file\t" << FileNo << ' ';
+  OS << "\t.file\t";
+  MAI->printInt(OS, FileNo);
+  OS << ' ';
   if (!Directory.empty()) {
     PrintQuotedString(Directory, OS);
     OS << ' ';
@@ -1846,10 +1871,14 @@ void MCAsmStreamer::emitDwarfLocDirectiveFlags(unsigned Flags, unsigned Isa,
     OS << ((Flags & DWARF2_FLAG_IS_STMT) ? "1" : "0");
   }
 
-  if (Isa)
-    OS << " isa " << Isa;
-  if (Discriminator)
-    OS << " discriminator " << Discriminator;
+  if (Isa) {
+    OS << " isa ";
+    MAI->printInt(OS, Isa);
+  }
+  if (Discriminator) {
+    OS << " discriminator ";
+    MAI->printInt(OS, Discriminator);
+  }
 }
 
 /// Helper to emit the common suffix of .loc directives.
@@ -1895,7 +1924,12 @@ void MCAsmStreamer::emitDwarfLocDirective(unsigned FileNo, unsigned Line,
   }
 
   // Emit the basic .loc directive.
-  OS << "\t.loc\t" << FileNo << " " << Line << " " << Column;
+  OS << "\t.loc\t";
+  MAI->printInt(OS, FileNo);
+  OS << ' ';
+  MAI->printInt(OS, Line);
+  OS << ' ';
+  MAI->printInt(OS, Column);
 
   // Emit common suffix (flags, comment, EOL, parent call).
   emitDwarfLocDirectiveSuffix(FileNo, Line, Column, Flags, Isa, Discriminator,
@@ -1910,9 +1944,19 @@ void MCAsmStreamer::emitDwarfLocDirectiveWithInlinedAt(
     unsigned Isa, unsigned Discriminator, StringRef FileName,
     StringRef Comment) {
   // Emit the basic .loc directive with NVPTX-specific extensions.
-  OS << "\t.loc\t" << FileNo << " " << Line << " " << Column;
+  OS << "\t.loc\t";
+  MAI->printInt(OS, FileNo);
+  OS << ' ';
+  MAI->printInt(OS, Line);
+  OS << ' ';
+  MAI->printInt(OS, Column);
   OS << ", function_name " << *Sym;
-  OS << ", inlined_at " << FileIA << " " << LineIA << " " << ColIA;
+  OS << ", inlined_at ";
+  MAI->printInt(OS, FileIA);
+  OS << ' ';
+  MAI->printInt(OS, LineIA);
+  OS << ' ';
+  MAI->printInt(OS, ColIA);
 
   // Emit common suffix (flags, comment, EOL, parent call).
   emitDwarfLocDirectiveSuffix(FileNo, Line, Column, Flags, Isa, Discriminator,
@@ -2154,20 +2198,22 @@ void MCAsmStreamer::EmitRegisterName(int64_t Register) {
       return;
     }
   }
-  OS << Register;
+  MAI->printInt(OS, Register);
 }
 
 void MCAsmStreamer::emitCFIDefCfa(int64_t Register, int64_t Offset, SMLoc Loc) {
   MCStreamer::emitCFIDefCfa(Register, Offset, Loc);
   OS << "\t.cfi_def_cfa ";
   EmitRegisterName(Register);
-  OS << ", " << Offset;
+  OS << ", ";
+  MAI->printInt(OS, Offset);
   EmitEOL();
 }
 
 void MCAsmStreamer::emitCFIDefCfaOffset(int64_t Offset, SMLoc Loc) {
   MCStreamer::emitCFIDefCfaOffset(Offset, Loc);
-  OS << "\t.cfi_def_cfa_offset " << Offset;
+  OS << "\t.cfi_def_cfa_offset ";
+  MAI->printInt(OS, Offset);
   EmitEOL();
 }
 
@@ -2176,8 +2222,10 @@ void MCAsmStreamer::emitCFILLVMDefAspaceCfa(int64_t Register, int64_t Offset,
   MCStreamer::emitCFILLVMDefAspaceCfa(Register, Offset, AddressSpace, Loc);
   OS << "\t.cfi_llvm_def_aspace_cfa ";
   EmitRegisterName(Register);
-  OS << ", " << Offset;
-  OS << ", " << AddressSpace;
+  OS << ", ";
+  MAI->printInt(OS, Offset);
+  OS << ", ";
+  MAI->printInt(OS, AddressSpace);
   EmitEOL();
 }
 
@@ -2218,21 +2266,26 @@ void MCAsmStreamer::emitCFIOffset(int64_t Register, int64_t Offset, SMLoc Loc) {
   MCStreamer::emitCFIOffset(Register, Offset, Loc);
   OS << "\t.cfi_offset ";
   EmitRegisterName(Register);
-  OS << ", " << Offset;
+  OS << ", ";
+  MAI->printInt(OS, Offset);
   EmitEOL();
 }
 
 void MCAsmStreamer::emitCFIPersonality(const MCSymbol *Sym,
                                        unsigned Encoding) {
   MCStreamer::emitCFIPersonality(Sym, Encoding);
-  OS << "\t.cfi_personality " << Encoding << ", ";
+  OS << "\t.cfi_personality ";
+  MAI->printInt(OS, Encoding);
+  OS << ", ";
   Sym->print(OS, MAI);
   EmitEOL();
 }
 
 void MCAsmStreamer::emitCFILsda(const MCSymbol *Sym, unsigned Encoding) {
   MCStreamer::emitCFILsda(Sym, Encoding);
-  OS << "\t.cfi_lsda " << Encoding << ", ";
+  OS << "\t.cfi_lsda ";
+  MAI->printInt(OS, Encoding);
+  OS << ", ";
   Sym->print(OS, MAI);
   EmitEOL();
 }
@@ -2268,13 +2321,15 @@ void MCAsmStreamer::emitCFIRelOffset(int64_t Register, int64_t Offset,
   MCStreamer::emitCFIRelOffset(Register, Offset, Loc);
   OS << "\t.cfi_rel_offset ";
   EmitRegisterName(Register);
-  OS << ", " << Offset;
+  OS << ", ";
+  MAI->printInt(OS, Offset);
   EmitEOL();
 }
 
 void MCAsmStreamer::emitCFIAdjustCfaOffset(int64_t Adjustment, SMLoc Loc) {
   MCStreamer::emitCFIAdjustCfaOffset(Adjustment, Loc);
-  OS << "\t.cfi_adjust_cfa_offset " << Adjustment;
+  OS << "\t.cfi_adjust_cfa_offset ";
+  MAI->printInt(OS, Adjustment);
   EmitEOL();
 }
 
@@ -2310,9 +2365,12 @@ void MCAsmStreamer::emitCFILLVMRegisterPair(int64_t Register, int64_t R1,
   EmitRegisterName(Register);
   OS << ", ";
   EmitRegisterName(R1);
-  OS << ", " << R1Size << ", ";
+  OS << ", ";
+  MAI->printInt(OS, R1Size);
+  OS << ", ";
   EmitRegisterName(R2);
-  OS << ", " << R2Size;
+  OS << ", ";
+  MAI->printInt(OS, R2Size);
   EmitEOL();
 }
 
@@ -2323,8 +2381,14 @@ void MCAsmStreamer::emitCFILLVMVectorRegisters(
 
   OS << "\t.cfi_llvm_vector_registers ";
   EmitRegisterName(Register);
-  for (auto [Reg, Lane, Size] : VRs)
-    OS << ", " << Reg << ", " << Lane << ", " << Size;
+  for (auto [Reg, Lane, Size] : VRs) {
+    OS << ", ";
+    MAI->printInt(OS, Reg);
+    OS << ", ";
+    MAI->printInt(OS, Lane);
+    OS << ", ";
+    MAI->printInt(OS, Size);
+  }
   EmitEOL();
 }
 
@@ -2338,9 +2402,14 @@ void MCAsmStreamer::emitCFILLVMVectorOffset(int64_t Register,
 
   OS << "\t.cfi_llvm_vector_offset ";
   EmitRegisterName(Register);
-  OS << ", " << RegisterSize << ", ";
+  OS << ", ";
+  MAI->printInt(OS, RegisterSize);
+  OS << ", ";
   EmitRegisterName(MaskRegister);
-  OS << ", " << MaskRegisterSize << ", " << Offset;
+  OS << ", ";
+  MAI->printInt(OS, MaskRegisterSize);
+  OS << ", ";
+  MAI->printInt(OS, Offset);
   EmitEOL();
 }
 
@@ -2356,9 +2425,12 @@ void MCAsmStreamer::emitCFILLVMVectorRegisterMask(
   EmitRegisterName(Register);
   OS << ", ";
   EmitRegisterName(SpillRegister);
-  OS << ", " << SpillRegisterLaneSizeInBits << ", ";
+  OS << ", ";
+  MAI->printInt(OS, SpillRegisterLaneSizeInBits);
+  OS << ", ";
   EmitRegisterName(MaskRegister);
-  OS << ", " << MaskRegisterSizeInBits;
+  OS << ", ";
+  MAI->printInt(OS, MaskRegisterSizeInBits);
   EmitEOL();
 }
 
@@ -2410,7 +2482,8 @@ void MCAsmStreamer::emitCFIValOffset(int64_t Register, int64_t Offset,
   MCStreamer::emitCFIValOffset(Register, Offset, Loc);
   OS << "\t.cfi_val_offset ";
   EmitRegisterName(Register);
-  OS << ", " << Offset;
+  OS << ", ";
+  MAI->printInt(OS, Offset);
   EmitEOL();
 }
 

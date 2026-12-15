@@ -330,6 +330,19 @@ class PDP11AsmParser : public MCTargetAsmParser {
   /// проверяются — их значения вычисляет фиксация/линкер.
   bool checkExtWordRange(const MCExpr *E, SMLoc Loc);
 
+  /// Неудача разбора целевой директивы → ParseStatus::Failure с
+  /// ГАРАНТИРОВАННЫМ pending error (E2.6). Контракт AsmParser::
+  /// parseStatement: «Failure ⇔ hasPendingError()» (assert в отладочной
+  /// сборке). Лексическая ошибка — токет Error в лексере (например, цифры
+  /// 8/9 в восьмеричном режиме) — сама по себе pending error НЕ создаёт:
+  /// parsePrimaryExpr на ней просто возвращает true, рассчитывая, что токен
+  /// дойдёт до главного цикла parseStatement; для целевой директивы это
+  /// нарушало контракт (краш на «.short 8» — пойман двойной проверкой
+  /// синтаксиса вывода llc). Лексическая ошибка превращается в pending
+  /// штатным способом (MCAsmParser::addErrorSuffix); если ошибки нет
+  /// вовсе — выдаётся Msg.
+  ParseStatus directiveFailure(const Twine &Msg);
+
   MCAsmParser &getParser() const { return Parser; }
   AsmLexer &getLexer() const { return Parser.getLexer(); }
 
@@ -1452,7 +1465,7 @@ ParseStatus PDP11AsmParser::parseDirective(AsmToken DirectiveID) {
     }
     int64_t Count;
     if (getParser().parseAbsoluteExpression(Count))
-      return ParseStatus::Failure;
+      return directiveFailure("ожидался размер блока");
     if (Count < 0) {
       getParser().Error(DirLoc, "размер блока не может быть отрицательным");
       return ParseStatus::Failure;
@@ -1487,7 +1500,7 @@ ParseStatus PDP11AsmParser::parseDirective(AsmToken DirectiveID) {
       return false;
     };
     if (getParser().parseMany(parseOne))
-      return ParseStatus::Failure;
+      return directiveFailure("ожидалось выражение — значение элемента данных");
     return ParseStatus::Success;
   }
 
@@ -1525,6 +1538,20 @@ ParseStatus PDP11AsmParser::parseDirective(AsmToken DirectiveID) {
   }
 
   return ParseStatus::NoMatch; // прочие директивы — общему парсеру
+}
+
+ParseStatus PDP11AsmParser::directiveFailure(const Twine &Msg) {
+  if (!getParser().hasPendingError()) {
+    if (getLexer().is(AsmToken::Error)) {
+      // Ошибка лексера ещё не дошла до парсера: AsmParser::Lex превращает
+      // токет Error в pending error с текстом лексера и снимает токет
+      // (иначе главный цикл напечатал бы её второй раз).
+      getParser().addErrorSuffix("");
+    } else {
+      getParser().TokError(Msg);
+    }
+  }
+  return ParseStatus::Failure;
 }
 
 } // namespace

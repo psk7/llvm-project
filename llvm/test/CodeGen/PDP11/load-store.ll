@@ -49,19 +49,23 @@ define void @ps(i16 %p) {
   ret void
 }
 
+; Кадр ровно в 2 байта (E2.6): «tst -(SP)» / «tst (SP)+» (§7.3) — короче
+; «sub/add #2,SP»; CFI: CFA уходит на слово и возвращается.
 ; CHECK: l0:
-; CHECK: sub #2, SP
+; CHECK: tst -(SP)
+; CHECK-NEXT: .cfi_def_cfa_offset 4
 ; CHECK: mov #7, 0(SP)
 ; CHECK: mov 0(SP), R0
-; CHECK: add #2, SP
+; CHECK: tst (SP)+
+; CHECK-NEXT: .cfi_def_cfa_offset 2
 ; CHECK: rts PC
 
 ; CHECK: l1:
-; CHECK: sub #2, SP
+; CHECK: tst -(SP)
 ; CHECK: mov R0, 0(SP)
 ; CHECK: mov 0(SP), R0
 ; CHECK: add #3, R0
-; CHECK: add #2, SP
+; CHECK: tst (SP)+
 ; CHECK: rts PC
 
 ; CHECK: pl:
@@ -78,16 +82,16 @@ define void @ps(i16 %p) {
 ;   mov R0,0(SP) = 0o010066 → 36 10 00 00;  add #3,R0 = c0 65 03 00;
 ;   add #2,SP = c6 65 02 00;  mov @R0,R0 = 00 12;  mov #7,@R0 → c8 15 07 00;
 ;   rts PC = 87 00.
-; OBJ: c6 e5 02 00
+; OBJ: e6 0b
 ; OBJ: f6 15 07 00 00 00
 ; OBJ: 80 1d 00 00
-; OBJ: c6 65 02 00
+; OBJ: d6 0b
 ; OBJ: 87 00
-; OBJ: c6 e5 02 00
+; OBJ: e6 0b
 ; OBJ: 36 10 00 00
 ; OBJ: 80 1d 00 00
 ; OBJ: c0 65 03 00
-; OBJ: c6 65 02 00
+; OBJ: d6 0b
 ; OBJ: 87 00
 ; OBJ: 00 12
 ; OBJ: 87 00
