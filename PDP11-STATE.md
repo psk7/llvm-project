@@ -4,16 +4,21 @@
 > или в новом чате. ТЗ и проектные решения — в `PDP11.md` (единый источник истины,
 > журнал решений §20). Исходная постановка — `PDPTASK.md`.
 >
-> Контрольная точка обновлена: **2026-12-15 — ЭТАП E2 ЗАВЕРШЁН И ЗАКОММИЧЕН
-> (PDP11 E2.1–E2.7, последний коммит 88a2c92d6110). ЭТАП E3 СПЛАНИРОВАН, ВЫПОЛНЕНИЕ
-> НЕ НАЧАТО — следующий шаг E3.1 (план — §4).**
+> Контрольная точка обновлена: **2026-12-16 — ШАГ E3.1 ВЫПОЛНЕН (имена libcall'ов
+> и fallback-пути через libcall; код и тесты в рабочем дереве, ждут коммита
+> пользователя «PDP11 E3.1»). ЭТАП E2 ЗАВЕРШЁН И ЗАКОММИЧЕН (последний коммит
+> 88a2c92d6110); следующий шаг E3.2 — только по явному указанию пользователя.**
 >
 > Состояние: закрыты E0 (регистрация архитектуры), E1 (MC-слой) и E2 (минимальный
-> CodeGen: i16, вызовы, кадр, load/store, ветвления — оба пайплайна llc, -O0…-O2).
-> CodeGen/PDP11 — 24 теста; регрессия 9 стандартных путей — 1136 тестов, 0 провалов.
-> Что построено и как устроено — §3; план E3 с шагами и граблями — §4; уроки API — §5;
-> среда и скрипты — §1 и §6. Пошаговая история E2 сжата в §3.5–§3.7 и §4.6 (полная —
-> `git show 88a2c92d6110:PDP11-STATE.md`, решения — PDP11.md §20).
+> CodeGen: i16, вызовы, кадр, load/store, ветвления — оба пайплайна llc, -O0…-O2);
+> E3.1 — libcall'ы для операций без инструкций (mul/div/rem i16/i32/i64, сдвиги,
+> подсчёт битов, soft-float f32/f64). CodeGen/PDP11 — 25 тестов; регрессия 9
+> стандартных путей — 1137 тестов, 0 провалов; расширенный прогон — 5652, 0 провалов.
+> Что построено и как устроено — §3 (E3.1 — §3.8); план E3 с шагами и граблями — §4
+> (статус и решения E3.1 — в начале E3.1); уроки API — §5 (п.81–90 — E3.1); среда и
+> скрипты — §1 и §6 (контроль пересобран на R: после аварии F:). Пошаговая история
+> E2 сжата в §3.5–§3.7 и §4.6 (полная — `git show 88a2c92d6110:PDP11-STATE.md`,
+> решения — PDP11.md §20, строка E3.1).
 >
 > **Рабочее правило: один шаг за сессию — реализация → контрольные lit → регрессия →
 > фиксация (этот файл, README таргета, PDP11.md §20) → остановка; следующий шаг/этап —
@@ -25,6 +30,21 @@
 
 **Рабочее дерево:** `D:\dev\llvm\llvm-aipdp-11` (LLVM 23.1.7, монорепо, git; коммиты
 делает пользователь, сообщения вида `PDP11 E2.7`).
+
+> **Авария 2026-12-16 (ЗАКРЫТА): том F: повреждён (NTFS — индексы каталогов),
+> отремонтирован пользователем в тот же день.** Рабочий каталог и контроль
+> перенесены на **R:** (`R:\etc\temp\opencode`); TEMP/TMP сессии — там же.
+> Старая контрольная сборка на `F:\etc\temp\opencode\pdp11-cmake-check`
+> получила реальные повреждения (`build.ninja`, `CMakeFiles\rules.ninja`,
+> `.ninja_deps`, `bin\llvm-readelf.exe` — 0 байт; `not.cmd`/`count.cmd`
+> отсутствуют; `cfg-check.cmd` — чужие данные) — НЕ использовать.
+> `F:\etc\temp\opencode` оставлен как архив после ремонта (листинг работает,
+> файлы читаются по имени; только чтение). Страховочная копия небольших
+> файлов (справочник скриптов §6 + файлы E3.1 `e31-*`) —
+> `C:\Users\psk\AppData\Local\Temp\opencode\e31-backup-20261216\`.
+> Причина аварии не установлена; наблюдение для пользователя: F: («NRAID») —
+> раздел физического диска 4 (WDC WD40EFRX), который виден и как член «Intel
+> Raid 1 Volume» (R:, диск 3). Уроки — §5 п.80, 81.
 
 **Основная сборка (пользователя, CLion):** `D:\dev\llvm\llvm-aipdp11-debug`
 - тулчейн msys2 clang64 (`E:\etc\msys2\clang64\bin\c++.exe`), `BUILD_SHARED_LIBS=ON`,
@@ -41,27 +61,55 @@ $env:PATH = "E:\etc\msys2\clang64\bin;D:\dev\llvm\llvm-aipdp11-debug\bin;$env:PA
 - запуск инструментов — ТОЛЬКО полными путями из `D:\dev\llvm\llvm-aipdp11-debug\bin`
   (в PATH msys2 есть СВОИ llvm-mc/llvm-readobj — задавят наши)
 
-**Контрольная сборка для lit/юнит-тестов:** `F:\etc\temp\opencode\pdp11-cmake-check`
-- MSVC+Ninja, Release, тесты ВКЛ, python = miniconda env `llvm-pdp11` (питон CLion-lldb
-  НЕ годится для lit)
-- сборка: `cmd /c "F:\etc\temp\opencode\fbuild.cmd <цели>"` (vcvars64 + cmake;
-  для правок цели — `LLVMPDP11CodeGen llc`; переконфигурация — `cfg-check.cmd`)
-- lit: `F:\etc\temp\opencode\pdp11-cmake-check\bin\llvm-lit.cmd -sv <пути>`
-- в bin есть: llc, opt, llvm-dis, llvm-profdata, llvm-ml64, FileCheck/not/split-file/count
+**Контрольная сборка для lit/юнит-тестов:** `R:\etc\temp\opencode\pdp11-cmake-check`
+(пересобрана с нуля 2026-12-16 после аварии F:)
+- MSVC+Ninja, Release **с assertions** (`LLVM_ENABLE_ASSERTIONS=ON`), тесты ВКЛ,
+  python = miniconda env `llvm-pdp11` (питон CLion-lldb НЕ годится для lit);
+  `LLVM_TARGETS_TO_BUILD=X86;MSP430` + `LLVM_EXPERIMENTAL_TARGETS_TO_BUILD=PDP11`,
+  `LLVM_ENABLE_PROJECTS=lld` (цели lld не собираются), `LLVM_LIT_ARGS=-sv`
+- конфигурация — командная строка в `R:\etc\temp\opencode\cfg-check.cmd` (старый
+  файл потерян в аварии; восстановлен по `CMakeCache.txt`): `cmake -G Ninja -S
+  <llvm> -B <build> -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_ASSERTIONS=ON
+  "-DLLVM_TARGETS_TO_BUILD=X86;MSP430" -DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=PDP11
+  -DLLVM_ENABLE_PROJECTS=lld -DLLVM_BUILD_TESTS=ON -DLLVM_LIT_ARGS=-sv
+  -DCMAKE_MAKE_PROGRAM=<ninja CLion> -DPython3_EXECUTABLE=E:/etc/miniconda3/envs/
+  llvm-pdp11/python.exe` (после `vcvars64.bat`; cmake — `E:\etc\cmake\4.4.3`)
+- ВАЖНО (урок §5 п.81): прежний контроль (E0–E2.7) был «Release» только по имени —
+  из-за пустых `CMAKE_*_FLAGS*` в старом кэше он собирался БЕЗ `/O2` и БЕЗ
+  `/DNDEBUG`, т.е. с включёнными assert'ами; тесты PDP11 неявно на это опираются
+  (`unsupported.ll`: имена узлов `tNN` печатает только assert-код). Новый контроль
+  даёт ту же линию регрессии (1136 → 1137 после E3.1), но собирает и гоняет быстрее
+- сборка: `cmd /c "R:\etc\temp\opencode\fbuild.cmd <цели>"` (vcvars64 + cmake;
+  без аргументов — стандартный набор целей; для правок цели — `LLVMPDP11CodeGen
+  llc` (~1.5 мин); полная пересборка после общего td — 2199 шагов, ~4–5 мин);
+  переконфигурация — `cfg-check.cmd`
+- lit: `R:\etc\temp\opencode\pdp11-cmake-check\bin\llvm-lit.cmd -sv <пути>`
+- в bin есть: llc, opt, llvm-dis, llvm-profdata, llvm-ml/llvm-ml64, llvm-mc,
+  FileCheck/not/split-file/count, llvm-{readobj,readelf,objdump,nm,size,objcopy,
+  strip,ar,dwarfdump,symbolizer}, obj2yaml/yaml2obj
 
-**Обязательная регрессия каждого шага — 9 стандартных путей** (на E2.7: 1136 тестов =
-1080 PASS + 55 Unsupported + 1 XFAIL; Unsupported/XFAIL — таргет-независимые, прежние):
+**Обязательная регрессия каждого шага — 9 стандартных путей** (на E3.1: 1137 тестов =
+1081 PASS + 55 Unsupported + 1 XFAIL; на E2.7 было 1136 = 1080 + 55 + 1 — прибавился
+`libcalls.ll`; Unsupported/XFAIL — таргет-независимые, прежние; поимённый список
+Unsupported — в логе с `--show-unsupported`, эталон `R:\etc\temp\opencode\e31-reg-base.log`):
 ```powershell
 $t = "D:\dev\llvm\llvm-aipdp-11\llvm\test"
 $paths = @("$t\CodeGen\PDP11", "$t\MC\PDP11", "$t\MC\Disassembler\PDP11", "$t\MC\AsmParser",
            "$t\MC\X86", "$t\MC\MSP430", "$t\MC\Disassembler\MSP430", "$t\tools\llvm-readobj\ELF", "$t\tools\llvm-ml")
-cmd /c "F:\etc\temp\opencode\pdp11-cmake-check\bin\llvm-lit.cmd -sv $($paths | ForEach-Object { '"' + $_ + '"' }) > <лог> 2>&1"
+cmd /c "R:\etc\temp\opencode\pdp11-cmake-check\bin\llvm-lit.cmd -sv $($paths | ForEach-Object { '"' + $_ + '"' }) > <лог> 2>&1"
 ```
 Расширенный прогон (финализация этапа и шаги с общим кодом): + PDP11-тесты инструментов
-(`llvm\test\tools\...\*pdp11*`), `CodeGen\MSP430`, `CodeGen\X86` — на E2.7: 6789 тестов,
-0 провалов. При 24 воркерах нестабилен
+(`llvm\test\tools\...\*pdp11*` — 10 файлов), `CodeGen\MSP430`, `CodeGen\X86`
+(список путей — `R:\etc\temp\opencode\e31-ext-paths.txt`, `-j 20`): на E3.1 — 5652
+теста = 5634 PASS + 3 Unsupported + 15 XFAIL, 0 провалов (~160 с); вместе с 9 путями
+— 6789 = 6715 + 58 + 16 — ровно линия E2.7 +1. При правке `RuntimeLibcalls.td` —
+также `llvm\test\TableGen\RuntimeLibcallEmitter*.td` (5/5). При 24 воркерах нестабилен
 `tools/llvm-readobj/ELF/file-header-machine-types.test` — гонять отдельно.
 `TargetParserTests` (TripleTest 29/29) — только при правке Triple.
+Перед фиксацией шага — sweep всех позитивных тестов CodeGen/PDP11 с верификатором
+на -O0/-O1/-O2 × оба пайплайна + «двойная проверка синтаксиса» на -O2:
+`powershell -File R:\etc\temp\opencode\e31-sweep.ps1` (на E3.1: 120/120 прогонов,
+40/40 round-trip).
 
 **Шаблон RUN-строк CodeGen-теста** (обязателен с E2.7: оба пайплайна × -O0/-O2,
 MachineVerifier, двойная проверка синтаксиса; для EIS-путей — дополнительные RUN-строки
@@ -443,6 +491,50 @@ TargetParserTests 29/29; сборка контроля — 0 предупреж�
 11. Общий код LLVM правится только при необходимости; каждый файл — в §6 с
     обоснованием и пометкой «кандидат в upstream».
 
+### 3.8 Итоги E3.1 — имена libcall'ов и fallback-пути (что построено)
+
+- **Общий код (один заход):** `PDP11SystemLibrary` в
+  `llvm/include/llvm/IR/RuntimeLibcalls.td` —
+  `(add (sub DefaultRuntimeLibcallImpls, PDP11DefaultOptOut,
+  PDP11DefaultOptOutInt128, PDP11AtomicOptOut,
+  DefaultRuntimeLibcallImpls_f128))`: **196 имён** (сверено декодированием
+  `SystemAvailableImpls` блока pdp11 в `RuntimeLibcalls.inc`:
+  `e31-decode-bitset.ps1 -Arch pdp11 -Names`, эталон `e31-pdp11-set.txt`):
+  целые i16/i32/i64 — 28 (`__{mul,div,mod,udiv,umod}{hi,si,di}3`,
+  `__{ashl,ashr,lshr}{hi,si,di}3`, `__clz{si,di}2`, `__popcount{si,di}2`);
+  soft-float f32/f64 — 42 (`__{add,sub,mul,div}{sf,df}3`,
+  `__{eq,ne,ge,lt,le,gt,unord}{sf,df}2`, `__powi{sf,df}2`, `__extendsfdf2`,
+  `__truncdfsf2`, `__fix{,uns}{sf,df}{si,di}`, `__float{,un}{si,di}{sf,df}`);
+  libm f32/f64 — 114; memcpy/memmove/memset; malloc/calloc/free; fenv (4);
+  `__clear_cache`, `__llvm_deoptimize`. Opt-out: i8 (5), i128 (22 — фильтр по
+  `Provides`), `__mulosi4`/`__negsi2`/`__negdi2`, f16/bf16 без f128 (17), f128
+  (81 — готовый фильтр `_F128`), `_chk` (3), атомики (129 — `!foreach` по
+  `LibCalls__sync`/`LibCalls__atomic`/размерам 1..16), EH `_Unwind_Resume`/
+  `__cxa_end_cleanup`.
+- **`PDP11TargetLowering` (действия сгруппированы и прокомментированы):**
+  mul/div/rem i16 — LibCall (генерик сам строит вызовы); сдвиги i16/i32/i64 —
+  Custom (`LowerShiftLibCall`; i32/i64 — в `ReplaceNodeResults` один вызов,
+  кроме сдвига на константу, кратную 16, — тот генерик раскладывает
+  пересылками слов); CTPOP/CTLZ/CTTZ i16/i32/i64 — Custom (`LowerBitCounting`,
+  `lowerCTTZ16`, `lowerCTTZWide`, `makeBitCountingLibCall` + хук
+  `splitValueIntoRegisterParts`); SDIVREM/UDIVREM i16 — Custom → sdiv + srem
+  (`LowerDIVREM`); MULHS/MULHU/SMUL_LOHI/UMUL_LOHI i16 — Expand; UMULO/SMULO
+  i16/i32/i64 — Custom → честная диагностика `reportFatalMulOverflow`
+  (E3.8/E3.14); `isCheapToSpeculateCttz/Ctlz` → true. Soft-float f32/f64 —
+  без целевого кода (генерик, SofterFloat; CC-таблицы не менялись).
+- **Исправлен дефект E2.4** (`PDP11InstrInfo::storeRegToStackSlot`/
+  `loadRegFromStackSlot`): проверка шла по `GR16AllocRegClass.contains(Reg)`,
+  а `contains` не понимает виртуальные регистры — явный спилл на -O2 (Greedy)
+  был бы фатальным (скрывалось свёрнутыми спиллами RegAllocFast); теперь по
+  классу (`GR16AllocRegClass.hasSubClassEq(RC)`).
+- Тесты: `libcalls.ll` (новый: mul/div/rem i16/i32/i64, sdivrem/udivrem,
+  сдвиги, подсчёт битов, soft-float — арифметика, сравнения как значение,
+  преобразования, память, аргументы/возврат; CHECK на ровно один вызов на
+  операцию), `unsupported.ll` (переработан), `libcalls-mem.ll` (шапка).
+  Проверка: CodeGen/PDP11 25/25; 9 наборов — 1137; расширенный — 5652;
+  TableGen 5/5; sweep 120/120 + 40 round-trip; сборка пользователя и стенд
+  повтора — §6.
+
 ---
 
 ## 4. ПЛАН ЭТАПА E3 — типы i1/i8/i32/i64, сдвиги, умножение/деление, многословные сравнения
@@ -451,8 +543,9 @@ TargetParserTests 29/29; сборка контроля — 0 предупреж�
 > (EIS/libcall), сравнения многословных значений»; критерий готовности — **тесты по
 > типам** (ТЗ §17). Ориентиры ТЗ: §7.4 (легализация типов и операций), §7.5 (байтовые
 > операции), §8 (сдвиги, умножение/деление), §11 (libcall'ы, EIS/FIS-контроль), §12
-> (переходы, SOB), §1.4 (флаги, модель-зависимые формы). **Выполнение не начато;
-> начинать с E3.1 и только по указанию пользователя.**
+> (переходы, SOB), §1.4 (флаги, модель-зависимые формы). **Выполнение: E3.1
+> завершён 2026-12-16 (итог — §3.8, статус и отступления — в начале E3.1);
+> следующий шаг E3.2 — только по явному указанию пользователя.**
 
 ### 4.1 Правила выполнения этапа
 
@@ -565,6 +658,117 @@ E3.9, E3.12 (ASHC); E3.10 → E3.11 → E3.12; E3.10 → E3.13 (индекс×2)
 - Критерий: libcalls.ll PASS по шаблону RUN; ни одного «Cannot select»/«unsupported
   library call» на перечисленных операциях; регрессия зелёная; сборка пользователя
   пересобрана с инструментами (общий td) и проверена стендом повтора (§6).
+
+   **СТАТУС (2026-12-16): ВЫПОЛНЕН; код и тесты в рабочем дереве, ждут коммита
+   пользователя («PDP11 E3.1»). Критерии шага выполнены:** `libcalls.ll` PASS
+   по шаблону RUN (оба пайплайна × -O0/-O2, верификатор, obj/objdump, двойная
+   проверка синтаксиса); ни одного «Cannot select»/«unsupported library call»
+   на перечисленных операциях (79 проб-файлов, -O0/-O2, оба пайплайна);
+   регрессия зелёная (9 наборов — 1137, расширенный — 5652, TableGen — 5/5,
+   sweep — 120/120); сборка пользователя пересобрана с инструментами (632
+   шага, 0 предупреждений) и проверена стендом повтора (224/224 RUN-строк;
+   байт-в-байт 78 из 80 — расхождения только прежние, `call.ll` -O2 farloop).
+   Что построено — §3.8; решения — PDP11.md §20 (строка E3.1); уроки — §5
+   п.81–90.
+   **Отступления от буквы плана шага выше** (по разведке, подтверждённой
+   прогонами): (1) сдвиги и подсчёт битов — Custom → libcall, а не действие
+   LibCall (для скалярного сдвига и для CTLZ/CTTZ генерик его не реализует; для
+   CTPOP i32/i64 LibCall работал бы, но строил бы SETCC/SRL-обвязку); сдвиг
+   i32/i64 на константу, кратную 16, — генерику (пересылка слов); (2) cttz:
+   слово — ctpop((x−1) & ~x) (BIC + `__popcountsi2`), i32/i64 — по словам с
+   select (для 0 — ширина типа); тождество целиком — после E3.3; (3) i16
+   MULHS/MULHU/SMUL_LOHI/UMUL_LOHI — Expand (узлы mulh при этом недостижимы:
+   создатели проверяют isOperationLegalOrCustom), SDIVREM/UDIVREM i16 —
+   Custom → sdiv + srem; (4) `isCheapToSpeculateCttz/Ctlz` = true — иначе на
+   -O1+ CodeGenPrepare превращает `llvm.ctlz/cttz(x, i1 false)` в «icmp eq» +
+   ветвление (сравнение i32/i64); (5) `llvm.{s,u}mul.with.overflow` i16/i32/
+   i64 — честная диагностика (E3.8/E3.14), ветвление по fcmp — владелец E3.4
+   (int-результат libcall'а сравнения), fneg/fabs — E3.2 (and/xor); (6) libm
+   f32/f64 и fenv оставлены в Default (в §15 не описаны — вопрос к E7: нет
+   libm в runtime → добавить в opt-out). **Приём с `setLibcallImpl` не
+   понадобился:** после восстановления контроля полная пересборка занимает
+   ~5 минут, td правился сразу, сверка KEEP — до правки lowering.
+   **Осталось владельцам:** E3.2 — fneg/fabs; E3.4/E3.5 — ветвление по fcmp;
+   E3.8/E3.14 — умножение с переполнением; E3.10 — `sext i16 → i32` (сейчас
+   `__ashrhi3(x, 15)`); E3.10–E3.12 — сдвиги командами/циклами (CHECK-строки
+   `libcalls.ll` обновить); E4 — кандидаты: fpext/fptrunc (generic-раскладка
+   со сдвигами внутри softened-типа), cttz i32/i64 (2/4 вызова).
+   Ниже — разведка шага, сохранённая как обоснование решений; всё, помеченное
+   [чтение], подтверждено прогонами E3.1; реализованы пункты (а), (б), (д),
+   (е); (в) — по словам (см. выше); (г) — Expand + диагностика overflow-
+   интринсиков.
+   - **Состав `DefaultRuntimeLibcallImpls` — 459 имён** (декодировано из битов
+     Lanai контрольного `RuntimeLibcalls.inc`; Lanai = Default +
+     `__stack_chk_{fail,guard}`; урок §5 п.76). Для PDP-11 **остаётся (KEEP,
+     196):** целые i16/i32/i64 — 28: `__{mul,div,mod,udiv,umod}{hi,si,di}3`,
+     `__{ashl,ashr,lshr}{hi,si,di}3`, `__clz{si,di}2`, `__popcount{si,di}2`;
+     soft-float f32/f64 — 42: `__{add,sub,mul,div}{sf,df}3`,
+     `__{eq,ne,ge,lt,le,gt,unord}{sf,df}2`, `__powi{sf,df}2`, `__extendsfdf2`,
+     `__truncdfsf2`, `__fix{,uns}{sf,df}{si,di}`, `__float{,un}{si,di}{sf,df}`;
+     libm f32/f64 — 114 (51 функция × {f32, f64} + 12 `__*_finite`); прочее —
+     `memcpy/memmove/memset`, `malloc/calloc/free`,
+     `fegetenv/fesetenv/fegetmode/fesetmode`, `__clear_cache`,
+     `__llvm_deoptimize`. **Уходит (opt-out, 263):** i8 — 5:
+     `__{mul,div,mod,udiv,umod}qi3`; i128 — 22: `__{div,mod,udiv,umod}ti3`,
+     `__clzti2`, `__popcountti2`, `__fix{,uns}{sf,df,hf}ti`, `__fix{,uns}tfti`,
+     `__floatti{sf,df,hf,tf}`, `__floatunti{sf,df,hf,tf}`; `__mulosi4`,
+     `__negsi2`, `__negdi2` — 3;
+     f16/bf16 — 20: `__extendbfsf2`, `__truncsfbf2`, `__truncdfbf2`,
+     `__float{,un}dibf` (bf16, 5); `__extendhf{sf,df,tf}2`, `__trunc{sf,df}hf2`,
+     `__trunctf{hf,bf}2`, `__fix{,uns}hf{si,di}`, `__float{,un}{si,di}hf` (f16
+     без i128, 15);
+     f128 — 81 (всё с `F128` в `Provides`: `*tf3`, libm `*_l_f128`, `__powitf2`,
+     преобразования) — готовым фильтром `DefaultRuntimeLibcallImpls_f128`
+     (паттерн PPC — RuntimeLibcalls.td:3068); `__memcpy_chk/__memmove_chk/
+     __memset_chk` — 3; атомики — 129 (`__sync_*` 60, `__atomic_*` 54,
+     `__llvm_*_element_unordered_atomic_{1,2,4,8,16}` 15) — до E4; в td — не
+     перечислением, а `!foreach` по `LibCalls__sync`/`LibCalls__atomic`
+     (`"__" # !tolower(!cast<string>(lc))`) и по `[1, 2, 4, 8, 16]`.
+     Формула: `(sub DefaultRuntimeLibcallImpls, PDP11DefaultOptOut,
+     DefaultRuntimeLibcallImpls_f128)`; явных имён в `PDP11DefaultOptOut` — 44
+     (i8, i128 без F128/F16, `__mulosi4`/`__neg*2`, f16/bf16 без i128/F128,
+     `_chk`, плюс EH `_Unwind_Resume/__cxa_end_cleanup`). Отступления от буквы
+     плана выше: libm f32/f64 и fenv остаются из Default (в §15 не описаны —
+     вопрос к E7: нет libm в runtime → добавить в opt-out); `__mulosi4` и
+     `__negsi2/__negdi2` — в opt-out (в §15 нет, generic CodeGen NEG-имена не
+     использует); EH-имена — в opt-out (исключения вне объёма, §14.2).
+   - **Уточнения к формулировке шага [чтение]:**
+     (а) скалярные SHL/SRA/SRL: действие `LibCall` генериком НЕ реализовано —
+     `ConvertNodeToLibCall` (LegalizeDAG.cpp:4757–5480) не имеет case для
+     сдвигов (и для MULHS/SMUL_LOHI): узел остаётся нелегальным → «Cannot
+     select»; `Expand` для скалярного сдвига — assert (:4610). i16-сдвиги —
+     **Custom → `makeLibCall`** (`__ashlhi3`/`__ashrhi3`/`__lshrhi3`; в
+     E3.10/E3.11 тот же хук разберёт константы); i32/i64-сдвиги — **Custom →
+     `ReplaceNodeResults` → один `__ashlsi3`/`__ashldi3`…** вместо
+     generic-цепочки i16-libcall'ов (`ExpandShiftByConstant`,
+     LegalizeIntegerTypes.cpp:3476–3582: 3 вызова на i32-сдвиг, до ~11 на i64;
+     E3.12 заменит циклами) — решение на шаге;
+     (б) `ExpandIntRes_CTLZ/CTTZ` (:4363, :4445) libcall не строят — `LibCall`
+     смотрит только `_CTPOP` (:4419); с Custom-промоцией i16 (как предложено
+     выше для cttz) это бесконечная рекурсия (i32 → i16-узел → Custom → i32).
+     i32/i64 `CTLZ/CTLZ_ZERO_POISON` — **Custom → `__clzsi2/__clzdi2`** (int →
+     i16 → zext → расщепление); `CTPOP` i32/i64 — LibCall (генерик); i16
+     `CTPOP/CTLZ/CTTZ(_ZERO_POISON)` — Custom-промоция к i32 (zext; для CTLZ
+     −16; для CTTZ — бит 16);
+     (в) cttz: тождество `cttz(x) = ctpop((x−1) & ~x)` — `(x−1) & ~x` это
+     `BIC_rr` (andnot селектируется с E2.3), пословно с заёмом (`select(w == 0,
+     borrow, 0)` → SELECT_cg), результат — `__popcountsi2/__popcountdi2`; для
+     x = 0 даёт ширину типа (корректно и для не-poison). Либо честный fatal с
+     владельцем — решение на шаге;
+     (г) i16 `MULHS/MULHU/SMUL_LOHI/UMUL_LOHI` (по умолчанию Legal) → **Expand**
+     (канон MSP430, MSP430ISelLowering.cpp:126–129): иначе
+     `isOperationLegalOrCustom` истинен для i16, `expandMUL` строит i32-MUL из
+     i16-узлов вместо `__mulsi3`, DAGCombiner превращает деление на константу в
+     mulh-цепочки; достижимость Expand для i16 `SMUL_LOHI` (там assert
+     `isTypeLegal(i8)`) закрыть тестом `llvm.{s,u}mul.with.overflow.i16/i32`;
+     (д) int-части libcalls (счётчик сдвига, результаты `__popcount*`/`__clz*`)
+     — i16: `getIntSize()` = 16 на 16-битном triple; ABI runtime обязан
+     соответствовать (E7);
+     (е) float: аргументы f32/f64 режутся на слова i16 (`getCopyToParts`, Split
+     → стек, вне R0), результат собирается из R0.. (`getCopyFromParts`,
+     SelectionDAGBuilder.cpp:11673–11729, 11803–11813): f32 → R0:R1, f64 →
+     R0..R3 от младшего слова — CC-таблицы менять не нужно; при «Cannot select»
+     на float — вынести soft-float в E3.1b (как разрешено выше).
 
 #### E3.2 — Логика i16: and, xor, bswap [M]
 **Доработка:** `and`, `xor`, `bswap` i16 селектируются; i32/i64 and/or/xor приходят
@@ -1416,12 +1620,143 @@ E2 (2026-12-14…15; все «ожидаемые грабли» подтверж
       шага — проход по всем CodeGen/PDP11 с -O1/-O2 в обоих пайплайнах
       (rc + верификатор) и прогон «двойной проверки» на -O2.
 
+73. **Действие `LibCall` работает только для операций, перечисленных в
+     `ConvertNodeToLibCall`** (LegalizeDAG.cpp:4757–5480: MUL, SDIV/UDIV/SREM/
+     UREM, SDIVREM/UDIVREM, CTPOP, CTLZ_ZERO_POISON, FP-набор). Для прочих
+     операций на ЛЕГАЛЬНОМ типе «LibCall» = узел остаётся нелегальным («Cannot
+     select»). Порядок для простого узла (:1357–1406): Custom →
+     `LowerOperation`; пусто → `ExpandNode`; пусто → `ConvertNodeToLibcall`.
+     Скалярные SHL/SRA/SRL: ни libcall (нет case), ни Expand (assert «Unable to
+     legalize non-vector shift», :4610) — только Custom.
+74. **Для Expand-типов диспетчер `ExpandIntegerResult` идёт по опкоду, а не по
+     действию** (LegalizeIntegerTypes.cpp:3232–3381): libcall смотрят только
+     `ExpandIntRes_MUL` (после `expandMUL`; при Unsupported-имени —
+     `forceExpandMultiply`), `_CTPOP` (действие LibCall), `_SDIV/_SREM/_UDIV/
+     _UREM` (напрямую; UDIV/UREM сначала пытаются `expandDIVREMByConstant` —
+     нужен легальный MULHU/UMUL_LOHI в узком типе); CTLZ/CTTZ/сдвиги —
+     пословные раскладки без libcall. Отсюда бесконечная рекурсия «пословная
+     раскладка широкого ↔ Custom-промоция узкого»: широкий узел брать в Custom
+     раньше, чем раскладка породит узкие.
+75. **`isOperationLegalOrCustom(Op, VT)` = `isTypeLegal(VT) && (Legal ∨
+     Custom)`** (TargetLowering.h:1381–1389): действие Legal/Custom на
+     ЛЕГАЛЬНОМ типе управляет generic-раскладками ШИРОКИХ типов (`expandMUL`
+     → SMUL_LOHI/MULHS; `expandDIVREMByConstant` → MULHU/UMUL_LOHI,
+     TargetLowering.cpp:8604; DAGCombiner visitSDIV/UDIV). По умолчанию
+     Legal остаются MULHS/MULHU/SMUL_LOHI/UMUL_LOHI, CTPOP/CTLZ/CTTZ, сдвиги
+     (TargetLoweringBase.cpp:1063–1334: Expand по умолчанию — у
+     CTLZ/CTTZ_ZERO_POISON, overflow-/carry-операций, FLOG/FEXP/…).
+76. **Состав `DefaultRuntimeLibcallImpls` ≠ «без i128/f128»**
+     (RuntimeLibcalls.td:915–1275, 1800–1826): BaseList вычитает только
+     Int128RTLibcalls {`ashlti3`, `lshrti3`, `ashrti3`, `multi3`}, f80 и
+     ppcf128; остаются `__divti3/__udivti3/__modti3/__umodti3/__clzti2/
+     __popcountti2`, все `*tf3` и libm `*_l_f128`, i8 `*qi3`, `__mulosi4`,
+     f16/bf16, `*_chk`, атомики, libm f32/f64, fenv. Полный состав (459 имён)
+     декодируется из битов любого target-блока .inc (`e31-decode-bitset.ps1`,
+     `e31-default-table.ps1`; таблица — `e31-default-table-a.txt` в
+     страховочной копии §1); вычитание готового фильтра — паттерн PPC
+     (`(sub DefaultRuntimeLibcallImpls, memcpy, DefaultRuntimeLibcallImpls_f128)`,
+     :3068).
+77. **`TargetLibraryInfoImpl(Triple)`: `setIntSize(isArch16Bit ? 16 : 32)`**
+     (TargetLibraryInfo.cpp:123) — «int» libcalls для pdp11 = i16 (счётчик
+     сдвига, int-результаты `__popcount*`/`__clz*`: LegalizeIntegerTypes.cpp
+     :4426, :5316).
+78. **`makeLibCall(DAG, RTLIB::Libcall, …)` при Unsupported-имени —
+     `reportFatalInternalError("unsupported library call operation")`**
+     (TargetLowering.cpp:155–160); перегрузка с `LibcallImpl` даёт
+     ExternalSymbol (пустое имя — урок п.65). Enum `RTLIB::LibcallImpl`
+     (`impl_<имя записи td>`, напр. `impl___mulhi3`) существует всегда;
+     доступность — битовая маска `SystemAvailableImpls` по тройке.
+79. **CTTZ без `and`**: `cttz(x) = ctpop((x−1) & ~x)`, причём `(x−1) & ~x` —
+     одна команда `BIC` (andnot); для x = 0 даёт ширину типа. Имён `__ctz*` в
+     libgcc/compiler-rt нет, `CTTZ_I*` в RuntimeLibcalls.td отсутствует —
+     libcall для cttz невозможен в принципе.
+80. **Среда: ошибка ввода-вывода при листинге каталога (DirIOError) — СТОП, в
+     этот каталог не писать.** На E3.1 первый симптом (13:19,
+     `Get-ChildItem F:\etc\temp\opencode`) был проигран, после чего на
+     повреждённый том записано ещё ~20 небольших файлов (`e31-*`). Состояние
+     тома проверяется чтением: `Get-Volume <буква>` (HealthStatus /
+     OperationalStatus), журнал System (Ntfs 55/98). Ошибка ninja «corrupted
+     and unreadable» — не повод переконфигурировать сборку.
+81. **Среда: конфигурация контроля — явная, линия регрессии — поимённая.**
+     Прежний контроль (E0–E2.7) был «Release» только по имени: в его кэше все
+     `CMAKE_*_FLAGS*` были пустыми (сломанная инициализация при первой
+     конфигурации), т.е. БЕЗ `/O2` и БЕЗ `/DNDEBUG` — фактически /Od с
+     включёнными assert'ами, и тесты PDP11 неявно на это опираются
+     (`unsupported.ll`: имена узлов `tNN` печатает только код под
+     `#ifndef NDEBUG`; ещё 2 теста 9 наборов без assert'ов уходят в
+     Unsupported). Восстановление после аварии — fresh configure с
+     `-DLLVM_ENABLE_ASSERTIONS=ON` (+ `/O2`, `LLVM_BUILD_TESTS=ON`): линия
+     совпала точно (1136), полная пересборка — 2199 шагов за ~4 мин. Правила:
+     командную строку конфигурации хранить в файле (`cfg-check.cmd` — старый
+     потерян вместе с томом), эталонный лог 9 наборов — с `--show-unsupported`
+     (`e31-reg-base.log`); отличия линии без объяснения — стоп.
+82. **`SelectionDAGLegalize::LegalizeOp` assert'ит легальность всех типов узла
+     и операндов** («Unexpected illegal type!»). В `LowerOperation` (легализация
+     ОПЕРАЦИЙ — типы уже легальны) нельзя строить узлы i32/i64 — только
+     легальные узлы и готовые вызовы; в `ReplaceNodeResults` (ТИПОВАЯ
+     легализация) — можно (в т.ч. вернуть значение нелегального типа:
+     `makeLibCall().first`, `ZERO_EXTEND` — легализатор разделит сам).
+     Промоция операции к i32 через `setOperationPromotedToType` годится только
+     если промотированный тип легален (X86, Hexagon), иначе assert.
+83. **32-битный аргумент libcall'а из слова без узла i32** — хук
+     `TargetLowering::splitValueIntoRegisterParts` (первая строка
+     `getCopyToParts`) + `MakeLibCallOptions::setOpsTypeOverrides({i32})`:
+     `{x, 0}` для типа IR i32 от узла i16 (генерик построил бы ZERO_EXTEND i32).
+     Хук не получает ExtendKind — только для беззнакового расширения и с точным
+     условием (VT, PartVT, NumParts), иначе false (generic). Так делают ARM,
+     RISCV, SystemZ, PPC.
+84. **`MCRegisterClass::contains()` не понимает виртуальные регистры**
+     («This does not include virtual registers»): проверка
+     `GR16AllocRegClass.contains(SrcReg)` в `storeRegToStackSlot`/
+     `loadRegFromStackSlot` всегда ложна для спилла RA. RegAllocFast
+     сворачивает спиллы в memory-операнды и этих хуков не вызывает — дефект
+     жил с E2.4 до первого явного спилла Greedy (-O2). Проверять по классу:
+     `GR16AllocRegClass.hasSubClassEq(RC)`.
+85. **`SelectionDAG::getNode(EXTRACT_ELEMENT)` для целых = `srl` + `trunc`**
+     (извлечение слова i32/i64 — сдвиг на 16/32/48). Custom-действие для
+     сдвигов i32/i64 обязано пропускать константы, кратные ширине слова,
+     генерику (`ExpandShiftByConstant`: пересылка слов, 0 вызовов) — иначе
+     КАЖДОЕ извлечение слова (старшие слова результата libcall'а при возврате
+     i32/i64) становилось вызовом `__lshrsi3/__lshrdi3` (до 3 лишних вызовов
+     на функцию). Диагностика качества: таблица «функция → список jsr» по asm.
+86. **`CodeGenPrepare::despeculateCountZeros`** (-O1+): `llvm.ctlz/cttz(x, i1
+     false)` → `freeze` + `icmp eq x, 0` + ветвление + phi (`cttz(x, true)` в
+     ветви), если `TLI.isCheapToSpeculateCttz/Ctlz(Ty)` = false. Для целей, где
+     сравнение широкого типа не реализовано, а libcall корректен для нуля —
+     возвращать true (так же это видит `BasicTTIImpl`).
+87. **Создатели «широких» узлов:** `sdiv`+`srem` с общими операндами DAGCombiner
+     объединяет в `SDIVREM` (действие Legal по умолчанию для ВСЕХ типов; для
+     i16 нужен явный Custom/LibCall-путь, узел i32 просто не возникает — тип
+     нелегален). `EXTRACT_ELEMENT` выбирает только половину: для i64 — каскад
+     (иначе assert «Bad EXTRACT_ELEMENT!»). `TargetLowering::expandMUL_LOHI` с
+     `OnlyLegalOrCustom` вернёт false, если у типа-половины нет Legal/Custom
+     mulh → libcall `MUL_I32`; а `Expand` для `SMUL_LOHI` i16 assertит
+     `isTypeLegal(i8)` — создатели таких узлов проверяют только
+     `isOperationLegalOrCustom`, при Expand узлы не возникают.
+88. **FileCheck: `CHECK-COUNT-N` ищет от предыдущего совпадения до следующего
+     `CHECK-LABEL`** — порядок COUNT-ов в блоке важен (cttz64: три «add #20»
+     до четвёртого вызова — `COUNT-4 jsr` и затем `COUNT-3 add` не найдёт);
+     регулярные выражения — только внутри `{{ }}` (`R[0-7]` — литерал);
+     -O0/-O2 и legacy/new-PM различаются layout'ом (`blt`/`bge`) и регистрами
+     — CHECK и OPT задавать по факту обоих прогонов. `COUNT-1: jsr PC, __X`
+     ловит лишние вызовы (урок 85).
+89. **asm-вычитка обязательна для формул:** rc=0 и верификатор не видят
+     неверной арифметики — ошибка cttz i32 («+32» вместо «+16» при нулевом
+     младшем слове; для x = 0 случайно верно) найдена только чтением asm.
+     Для каждой новой формулы — прогон с конкретными словами и ручная сверка,
+     какая ветвь что прибавляет.
+90. **Файлы цели не clang-format-чистые** (clang-format 20/23 с `.clang-format`
+     LLVM даёт ~150–1200 правок на файл — ручные выравнивания E2): не
+     применять целиком, новые фрагменты — в стиле окружающего кода.
+
 ---
 
 ## 6. Управление сессии
 
-- **Справочник скриптов** (`F:\etc\temp\opencode\` — сохранять; репро-файлы шагов
-  `pdp11-e2*`, `e24-*`…`e27-*`, `e27-probes\`, `e3-probe\` — временные, можно чистить):
+- **Справочник скриптов** (`R:\etc\temp\opencode\` — сохранять; страховочная
+  копия — `C:\Users\psk\AppData\Local\Temp\opencode\e31-backup-20261216\`;
+  репро-файлы шагов `e26-*`, `e27-*`, `e31-*` — временные, можно чистить;
+  старый каталог `F:\etc\temp\opencode` — архив после аварии, только чтение):
   - `fbuild.cmd <цели>` — сборка контроля (vcvars64 + cmake); `cfg-check.cmd` —
     переконфигурация; `pdp11-cmake-check\bin\llvm-lit.cmd` — lit.
   - `e27-llc.ps1` (Show-Asm/Show-Err — llc на IR-тексте, функция dot-source),
@@ -1436,10 +1771,27 @@ E2 (2026-12-14…15; все «ожидаемые грабли» подтверж
     lit-каталог. Стенд сканирует RUN-строки динамически — новые тесты подхватывает.
   - `headings.ps1 -Path <md>` — нумерованные заголовки md-файла (консоль портит
     кириллицу — этот скрипт для ориентации, текст читать инструментом).
+  - `e31-sweep.ps1 [-Dir <dir>] [-Skip a.ll,b.ll]` — все позитивные тесты
+    каталога × {-O0,-O1,-O2} × {legacy,new-PM} с верификатором + «двойная
+    проверка синтаксиса» на -O2 (asm → llvm-mc → объект; дизассемблер против
+    прямого объекта). `e31-user-build.cmd` — сборка пользователя с полным
+    набором целей и инструментов после правки общего кода (632 шага на E3.1).
+  - Разведка E3.1 (2026-12-16; живут в `R:\etc\temp\opencode` и в страховочной
+    копии §1): `e31-classify.ps1 [-Mode classify|cpp|verify -SetFile <f>]` —
+    классификация `DefaultRuntimeLibcallImpls` в KEEP/opt-out по правилам E3.1
+    (вход — `e31-default-table-a.txt`); `e31-default-table.ps1` — таблица
+    «запись td / имя функции / RTLIB::Libcall» из контрольного
+    `RuntimeLibcalls.inc` (Lanai = Default); `e31-decode-bitset.ps1 -Arch <arch>
+    [-Names]` — декодирование `SystemAvailableImpls` target-блока .inc (проверка
+    td-правки: `-Arch pdp11` после генерации); `e31-gen.ps1 -Spec <спек>
+    -OutDir <каталог>` — на секцию `;;; имя` спека один .ll; `e31-run.ps1 -Dir
+    <каталог> [-Opt O2] [-NewPm] [-Asm] [-Only <часть имени>]` — прогон llc
+    контроля по каталогу (rc + свёрнутая ошибка / тело asm).
 - **Проверка пользовательской сборки** (Debug + assertions, clang64, общие
   библиотеки): `llc -version` → pdp11; повтор RUN-строк её бинарниками стендом выше;
-  байт-в-байт с контролем обещать только для -O0: на E2.7 совпали 74 из 76 asm/объектов
-  — расхождение лишь в call.ll на -O2 (farloop: цепочка независимых «add»), общий
+  байт-в-байт с контролем обещать только для -O0: на E2.7 совпали 74 из 76 asm/объектов,
+  на E3.1 — 78 из 80 (RUN-строки — 224/224): расхождение лишь в call.ll на -O2
+  (farloop: цепочка независимых «add» — тот же набор строк), общий
   планировщик даёт разный порядок в Debug/clang64 и Release/MSVC; внутри каждой сборки
   детерминировано, оба порядка корректны. Ни один assert пользовательской сборки в
   прогонах E2 не сработал.
@@ -1447,20 +1799,26 @@ E2 (2026-12-14…15; все «ожидаемые грабли» подтверж
   -- llc …`, `frame select N`, `frame variable` (`expression` падает по DEP);
   временная инструментация общего кода — только с возвратом через `git checkout`.
 - **Git.** Коммиты: E0 — 8ecca1f9b8bd, 7ff18d995ca6, ab4937f9a2f1, 558038307c35,
-  c2e910206868; E1 — 27b1479eca6e; E2.1–E2.7 — §4.6. Текущее рабочее дерево после
-  планирования E3: изменены только PDP11-STATE.md и README.md таргета (документация).
-- **Общий код LLVM, затронутый на E2 (6 файлов — учитывать при обновлении baseline и
-  как кандидатов в upstream):**
+  c2e910206868; E1 — 27b1479eca6e; E2.1–E2.7 — §4.6; E3 — планирование
+  3fe6ad857b4a. Рабочее дерево после E3.1 (2026-12-16, ждёт коммита «PDP11
+  E3.1»): `llvm/include/llvm/IR/RuntimeLibcalls.td`;
+  `llvm/lib/Target/PDP11/{PDP11ISelLowering.h, PDP11ISelLowering.cpp,
+  PDP11InstrInfo.cpp}`; `llvm/test/CodeGen/PDP11/{libcalls.ll (новый),
+  unsupported.ll, libcalls-mem.ll}`; `PDP11-STATE.md`;
+  `llvm/lib/Target/PDP11/README.md`; `PDP11.md` (§20).
+- **Общий код LLVM, затронутый на E2 и E3 (те же 6 файлов — учитывать при
+  обновлении baseline и как кандидатов в upstream):**
   - `llvm/lib/CodeGen/UnreachableBlockElim.cpp` — исправление общего бага
     (RenumberBlocks без инвалидации SlotIndexes; воспроизводится на MSP430) —
     **кандидат в upstream №1**;
   - `llvm/include/llvm/IR/RuntimeLibcalls.td` — запись `PDP11SystemLibrary` (сама
     таблица — часть таргета; попутно выявлено: реализация libcall'а без имени даёт
-    nullptr, а не Unsupported — **кандидат в upstream №2**, защита целиком в LowerCall);
+    nullptr, а не Unsupported — **кандидат в upstream №2**, защита целиком в LowerCall;
+  E3.1: полный состав `PDP11SystemLibrary` — 196 имён, §3.8);
   - `llvm/include/llvm/MC/MCAsmInfo.h`, `llvm/lib/MC/MCAsmInfo.cpp`,
     `llvm/lib/MC/MCExpr.cpp`, `llvm/lib/MC/MCAsmStreamer.cpp` — новый хук
     `MCAsmInfo::printInt` (радикс текстового asm — свойство диалекта; дефолт
     десятичный, прочие таргеты не изменились) — **кандидат в upstream №3**.
 - **Документы:** этот файл (статус/план/уроки), `llvm/lib/Target/PDP11/README.md`
-  (краткое состояние и указатели), `PDP11.md` §20 (журнал: строки E1.4–E1.7, E2.1–E2.7;
-  с E3 — по строке на шаг).
+  (краткое состояние и указатели), `PDP11.md` §20 (журнал: строки E1.4–E1.7, E2.1–E2.7,
+  E3.1; далее — по строке на шаг).

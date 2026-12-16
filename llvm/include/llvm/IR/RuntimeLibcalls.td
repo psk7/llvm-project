@@ -2975,14 +2975,65 @@ def NVPTXSystemLibrary : SystemRuntimeLibrary<isNVPTX, (add)>;
 
 def isPDP11 : RuntimeLibcallPredicate<"TT.getArch() == Triple::pdp11">;
 
-// Only the memory functions so far: even the minimal CodeGen needs them
-// (copying an aggregate larger than the inline threshold becomes a call to
-// memcpy/memmove/memset, and a memory intrinsic with a non-constant size
-// is either a libcall or an inline loop). Without this entry the generic
-// code would see no implementation for them at all. The integer, shift and
-// soft-float names are added together with their lowering (PDP11.md, §11).
+// The PDP-11 runtime provides the libgcc-style helpers for the types the
+// target has (i16/i32/i64 arithmetic, shifts, clz and popcount), the
+// soft-float f32/f64 helpers and the memory functions. The rest of the
+// default set is opted out below: what has no runtime at all, and what has
+// no lowering to instructions yet.
+
+// 128-bit integers have no runtime. This covers the div/rem/clz/popcount
+// helpers and the int <-> float conversions (the four Int128RTLibcalls are
+// already absent from the default set).
+defvar PDP11DefaultOptOutInt128 =
+    !filter(entry, DefaultRuntimeLibcallImplsBaseList,
+            !match(!cast<string>(entry.Provides), "I128"));
+
+defvar PDP11DefaultOptOut = [
+  // 8-bit integer arithmetic: i8 values are promoted to i16.
+  __mulqi3, __divqi3, __udivqi3, __modqi3, __umodqi3,
+
+  // Overflow and negation helpers the generic code does not ask for here.
+  __mulosi4, __negsi2, __negdi2,
+
+  // half and bfloat16. The three f16/bf16 <-> f128 names are removed by
+  // DefaultRuntimeLibcallImpls_f128.
+  __extendhfsf2, __extendhfdf2, __truncsfhf2, __truncdfhf2,
+  __fixhfsi, __fixunshfsi, __fixhfdi, __fixunshfdi,
+  __floatsihf, __floatunsihf, __floatdihf, __floatundihf,
+  __extendbfsf2, __truncsfbf2, __truncdfbf2,
+  __floatdibf, __floatundibf,
+
+  // Bounds-checked memory functions.
+  __memcpy_chk, __memmove_chk, __memset_chk,
+
+  // Exception handling is out of scope for this target.
+  _Unwind_Resume, __cxa_end_cleanup
+];
+
+// Out-of-line atomics (__sync_*, __atomic_* and the element-wise
+// unordered-atomic memory functions) are not supported yet. The record
+// names are built exactly as in their definitions above.
+defvar PDP11AtomicOptOut =
+  !listconcat(
+    !foreach(lc, LibCalls__sync,
+             !cast<RuntimeLibcallImpl>("__" # !tolower(!cast<string>(lc)))),
+    !foreach(lc, LibCalls__atomic,
+             !cast<RuntimeLibcallImpl>("__" # !tolower(!cast<string>(lc)))),
+    !foreach(N, [1, 2, 4, 8, 16],
+             !cast<RuntimeLibcallImpl>(
+                 "__llvm_memcpy_element_unordered_atomic_" # N)),
+    !foreach(N, [1, 2, 4, 8, 16],
+             !cast<RuntimeLibcallImpl>(
+                 "__llvm_memmove_element_unordered_atomic_" # N)),
+    !foreach(N, [1, 2, 4, 8, 16],
+             !cast<RuntimeLibcallImpl>(
+                 "__llvm_memset_element_unordered_atomic_" # N)));
+
 def PDP11SystemLibrary
-    : SystemRuntimeLibrary<isPDP11, (add memcpy, memmove, memset)>;
+    : SystemRuntimeLibrary<isPDP11,
+      (add (sub DefaultRuntimeLibcallImpls, PDP11DefaultOptOut,
+                PDP11DefaultOptOutInt128, PDP11AtomicOptOut,
+                DefaultRuntimeLibcallImpls_f128))>;
 
 //===----------------------------------------------------------------------===//
 // PPC Runtime Libcalls

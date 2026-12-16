@@ -126,9 +126,12 @@ void PDP11InstrInfo::storeRegToStackSlot(
   // MSP430 (MOV16mr + addFrameIndex/addImm). CSR сохраняет PUSH-форма
   // (PDP11FrameLowering::spillCalleeSavedRegisters, E2.6, §7.3) — сюда
   // попадают только спилы регаллокатора.
-  // Проверка — по РЕГИСТРУ, а не по RC: регистр обязан входить в
-  // операндный класс MOV_mr (RA передаёт GR16Alloc).
-  if (!PDP11::GR16AllocRegClass.contains(SrcReg))
+  // Проверка — по КЛАССУ регистра: сюда регаллокатор передаёт виртуальный
+  // регистр и его класс (физические не приходят: CSR — push-форма,
+  // PDP11FrameLowering::spillCalleeSavedRegisters), а contains() понимает
+  // только физические регистры. Класс обязан быть GR16Alloc или его
+  // подклассом — операндный класс MOV_mr.
+  if (!PDP11::GR16AllocRegClass.hasSubClassEq(RC))
     report_fatal_error("PDP11: storeRegToStackSlot — только GR16Alloc "
                        "(спилы GR32Pair — этап E3, §5.2)");
 
@@ -156,9 +159,9 @@ void PDP11InstrInfo::loadRegFromStackSlot(
     MachineBasicBlock &MBB, MachineBasicBlock::iterator MI, Register DestReg,
     int FrameIdx, const TargetRegisterClass *RC, Register VReg, unsigned SubReg,
     MachineInstr::MIFlag Flags) const {
-  // См. storeRegToStackSlot: MOV_rm, X(SP) через FI-базу; проверка
-  // регистра — по операндному классу MOV_rm (аналогично storeRegToStackSlot).
-  if (!PDP11::GR16AllocRegClass.contains(DestReg))
+  // См. storeRegToStackSlot: MOV_rm, X(SP) через FI-базу; проверка — по
+  // классу регистра (GR16Alloc или подкласс — операндный класс MOV_rm).
+  if (!PDP11::GR16AllocRegClass.hasSubClassEq(RC))
     report_fatal_error("PDP11: loadRegFromStackSlot — только GR16Alloc "
                        "(спилы GR32Pair — этап E3, §5.2)");
   if (SubReg)

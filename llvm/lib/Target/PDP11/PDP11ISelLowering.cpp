@@ -30,6 +30,11 @@
 // реализации (пустое имя) — честный отказ вместо разыменования nullptr;
 // сужение загрузки до байта запрещено (shouldReduceLoadWidth): байтовых
 // команд нет (E3), а стековый i8/i1-аргумент обязан читаться словом.
+// Операции без инструкций — libcall'ы (E3.1, §11): имена описывает
+// PDP11SystemLibrary (llvm/include/llvm/IR/RuntimeLibcalls.td), здесь —
+// только действия легализации: mul/div/rem i16 — LibCall (генерик), сдвиги,
+// sdivrem и подсчёт битов — Custom → makeLibCall; i32/i64 mul/div/rem и
+// soft-float f32/f64 генерик раскрывает в libcall'ы сам.
 //
 //===----------------------------------------------------------------------===//
 
@@ -43,9 +48,12 @@
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/RuntimeLibcallUtil.h"
 #include "llvm/CodeGen/SelectionDAG.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/RuntimeLibcalls.h"
+#include "llvm/IR/Type.h"
 #include "llvm/Support/ErrorHandling.h"
 
 // Регистры PDP11 (PDP11::R0..R7): GET_REGINFO_HEADER (объявления классов)
@@ -62,6 +70,18 @@
 using namespace llvm;
 
 #define DEBUG_TYPE "pdp11-lower"
+
+// llvm.{s,u}mul.with.overflow: generic-раскладки для этой цели не работают
+// (для i16 они идут по i8-половинам — нелегальный тип; для i32/i64 — через
+// ADD/SETCC/UMULO-цепочки). Честный отказ с владельцем: полное произведение
+// i16 — E3.8, цепочки переноса и generic-сравнения — E3.3–E3.5/E3.14.
+[[noreturn]] static void reportFatalMulOverflow(bool IsSigned, EVT VT) {
+  report_fatal_error(
+      Twine("PDP11: llvm.") + (IsSigned ? "s" : "u") + "mul.with.overflow.i" +
+      Twine(VT.getSizeInBits()) +
+      " будет реализован на этапах E3.8/E3.14 (полное произведение и "
+      "цепочки переноса); см. PDP11-STATE.md §4");
+}
 
 // CC-таблицы PDP11CallingConv.td: CC_PDP11, RetCC_PDP11 (после
 // using namespace llvm — .inc использует имена MVT::/ISD:: напрямую,
@@ -130,6 +150,55 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
     setOperationAction(ISD::SETCC, VT, Custom);
     setOperationAction(ISD::BR_CC, VT, Custom);
   }
+
+  // Операции без инструкций — libcall'ы (E3.1, §11; имена —
+  // PDP11SystemLibrary в llvm/include/llvm/IR/RuntimeLibcalls.td).
+  //   * mul/div/rem i16 — LibCall: генерик сам строит вызовы (__mulhi3,
+  //     __divhi3, __modhi3, __udivhi3, __umodhi3). Команды, которые их
+  //     заменят: MUL при +mul — E3.7, SDIV/SREM при +eis — E3.9.
+  //   * mul/div/rem i32/i64 — без изменений: тип Expand, генерик сам
+  //     строит вызовы (__mulsi3, __divdi3…), когда имена описаны.
+  setOperationAction(ISD::MUL,  MVT::i16, LibCall);
+  setOperationAction(ISD::SDIV, MVT::i16, LibCall);
+  setOperationAction(ISD::SREM, MVT::i16, LibCall);
+  setOperationAction(ISD::UDIV, MVT::i16, LibCall);
+  setOperationAction(ISD::UREM, MVT::i16, LibCall);
+  // Полное произведение i16 — Expand, а не Legal (умолчание): иначе
+  // generic-раскладка i32-MUL собирает mulhs-узлы вместо __mulsi3, и
+  // DAGCombiner строит mulh-цепочки для деления на константу (оба
+  // проверяют isOperationLegalOrCustom). Команды MUL парой — E3.8.
+  setOperationAction({ISD::MULHS, ISD::MULHU, ISD::SMUL_LOHI, ISD::UMUL_LOHI},
+                     MVT::i16, Expand);
+  // Сдвиги: у скалярных SHL/SRA/SRL нет generic-libcall'а (действие
+  // LibCall оставляет узел нелегальным, Expand — assert), поэтому Custom →
+  // makeLibCall: i16 — __ashlhi3…; i32/i64 (ReplaceNodeResults) — один
+  // вызов __ashlsi3/__ashldi3… вместо цепочки пословной раскладки.
+  // Команды и циклы SOB — E3.10–E3.12.
+  setOperationAction({ISD::SHL, ISD::SRA, ISD::SRL}, MVT::i16, Custom);
+  setOperationAction({ISD::SHL, ISD::SRA, ISD::SRL}, {MVT::i32, MVT::i64},
+                     Custom);
+  // Подсчёт битов: имён для i16 и для cttz нет (есть только __clzsi2/
+  // __clzdi2 и __popcountsi2/__popcountdi2), а generic-раскладка i32/i64
+  // строит ADD/SETCC-цепочки (сравнения i32 — E3.4/E3.5). Custom: ctpop/
+  // ctlz — libcall с результатом int; cttz — ctpop((x − 1) & ~x).
+  setOperationAction(
+      {ISD::CTPOP, ISD::CTLZ, ISD::CTLZ_ZERO_POISON, ISD::CTTZ,
+       ISD::CTTZ_ZERO_POISON},
+      MVT::i16, Custom);
+  setOperationAction(
+      {ISD::CTPOP, ISD::CTLZ, ISD::CTLZ_ZERO_POISON, ISD::CTTZ,
+       ISD::CTTZ_ZERO_POISON},
+      {MVT::i32, MVT::i64}, Custom);
+  // sdivrem/udivrem i16 — Custom → sdiv + srem (два вызова; один DIV при
+  // +eis — E3.9): с умолчанием Legal DAGCombiner объединяет sdiv+srem в
+  // узел, который нечем раскрыть.
+  setOperationAction({ISD::SDIVREM, ISD::UDIVREM}, MVT::i16, Custom);
+  // Умножение с переполнением (llvm.{s,u}mul.with.overflow): generic для
+  // i16 раскладывает по нелегальным i8-половинам, для i32/i64 — через
+  // ADD/SETCC/UMULO-цепочки; честная диагностика вместо этого (полное
+  // произведение — E3.8, generic-цепочки — E3.14).
+  setOperationAction({ISD::UMULO, ISD::SMULO}, {MVT::i16, MVT::i32, MVT::i64},
+                     Custom);
 
   // Кадровые узлы (E2.6, §7.3/§7.4): FRAMEADDR/RETURNADDR (только depth 0),
   // STACKSAVE/STACKRESTORE, DYNAMIC_STACKALLOC (VLA: функция получает
@@ -502,6 +571,15 @@ bool PDP11TargetLowering::shouldReduceLoadWidth(
                                                     ByteOffset);
 }
 
+// llvm.ctlz/cttz (см. объявление): целые типы, для которых есть libcall.
+bool PDP11TargetLowering::isCheapToSpeculateCttz(Type *Ty) const {
+  return Ty->isIntegerTy() && Ty->getIntegerBitWidth() <= 64;
+}
+
+bool PDP11TargetLowering::isCheapToSpeculateCtlz(Type *Ty) const {
+  return Ty->isIntegerTy() && Ty->getIntegerBitWidth() <= 64;
+}
+
 /// LowerCCCArguments - transform physical registers into virtual registers and
 /// generate load operations for arguments places on the stack.
 SDValue PDP11TargetLowering::LowerCCCArguments(
@@ -687,6 +765,31 @@ SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
         "генерик select_cc-дерево нецелево; см. PDP11-STATE.md §4");
   case ISD::SELECT_CC:
     return LowerSELECT_CC(Op, DAG);
+  case ISD::SHL:
+  case ISD::SRA:
+  case ISD::SRL:
+    // i16 — libcall __ashlhi3…; сдвиги i32/i64 раскрываются раньше, на
+    // типовой легализации (ReplaceNodeResults).
+    if (Op.getOperand(0).getValueType() == MVT::i16)
+      return LowerShiftLibCall(Op, DAG);
+    return SDValue();
+  case ISD::SDIVREM:
+  case ISD::UDIVREM:
+    if (Op.getOperand(0).getValueType() == MVT::i16)
+      return LowerDIVREM(Op, DAG);
+    return SDValue();
+  case ISD::CTPOP:
+  case ISD::CTLZ:
+  case ISD::CTLZ_ZERO_POISON:
+  case ISD::CTTZ:
+  case ISD::CTTZ_ZERO_POISON:
+    if (Op.getOperand(0).getValueType() == MVT::i16)
+      return LowerBitCounting(Op, DAG);
+    return SDValue();
+  case ISD::UMULO:
+  case ISD::SMULO:
+    reportFatalMulOverflow(Op.getOpcode() == ISD::SMULO,
+                           Op.getOperand(0).getValueType());
   case ISD::FRAMEADDR:
     return LowerFRAMEADDR(Op, DAG);
   case ISD::RETURNADDR:
@@ -710,7 +813,68 @@ SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
 // llvm_unreachable, поэтому переопределяем с честными диагностиками.
 void PDP11TargetLowering::ReplaceNodeResults(
     SDNode *N, SmallVectorImpl<SDValue> &Results, SelectionDAG &DAG) const {
+  EVT VT = N->getValueType(0);
   switch (N->getOpcode()) {
+  case ISD::SHL:
+  case ISD::SRA:
+  case ISD::SRL: {
+    // Счётчик — i16 (getShiftAmountTy) = int, как ждёт runtime.
+    //
+    // Сдвиг на константу, кратную ширине слова, — генерику (пустой
+    // результат): ExpandShiftByConstant просто перекладывает слова, а
+    // libcall превращал бы бесплатную пересылку в вызов. Именно так
+    // SelectionDAG извлекает слова i32/i64 (EXTRACT_ELEMENT → srl+trunc)
+    // — например, старшие слова результата libcall'а при возврате.
+    // Прочие сдвиги — один вызов __ashlsi3/__ashrdi3… на весь сдвиг:
+    // результат приходит словами R0, R1…, легализатор разделит его сам.
+    // Цепочка пословной раскладки была бы длиннее (до 3 вызовов для i32,
+    // 11 для i64). Команды и циклы SOB — E3.10–E3.12.
+    if (auto *Amt = dyn_cast<ConstantSDNode>(N->getOperand(1)))
+      if (Amt->getAPIntValue().urem(16) == 0)
+        return;
+    RTLIB::Libcall LC;
+    switch (N->getOpcode()) {
+    default:
+      llvm_unreachable("PDP11: unexpected shift node");
+    case ISD::SHL:
+      LC = RTLIB::getSHL(VT);
+      break;
+    case ISD::SRA:
+      LC = RTLIB::getSRA(VT);
+      break;
+    case ISD::SRL:
+      LC = RTLIB::getSRL(VT);
+      break;
+    }
+    SDValue Ops[2] = {N->getOperand(0), N->getOperand(1)};
+    Results.push_back(
+        makeLibCall(DAG, LC, VT, Ops, MakeLibCallOptions(), SDLoc(N)).first);
+    return;
+  }
+  case ISD::CTPOP:
+  case ISD::CTLZ:
+  case ISD::CTLZ_ZERO_POISON: {
+    // __popcountsi2/__popcountdi2, __clzsi2/__clzdi2: результат int (i16),
+    // старшие слова нулевые.
+    RTLIB::Libcall LC;
+    if (N->getOpcode() == ISD::CTPOP)
+      LC = RTLIB::getCTPOP(VT);
+    else
+      LC = VT == MVT::i64 ? RTLIB::CTLZ_I64 : RTLIB::CTLZ_I32;
+    SDValue Ops[1] = {N->getOperand(0)};
+    SDValue Res =
+        makeLibCall(DAG, LC, MVT::i16, Ops, MakeLibCallOptions(), SDLoc(N))
+            .first;
+    Results.push_back(DAG.getNode(ISD::ZERO_EXTEND, SDLoc(N), VT, Res));
+    return;
+  }
+  case ISD::CTTZ:
+  case ISD::CTTZ_ZERO_POISON:
+    Results.push_back(lowerCTTZWide(SDValue(N, 0), DAG));
+    return;
+  case ISD::UMULO:
+  case ISD::SMULO:
+    reportFatalMulOverflow(N->getOpcode() == ISD::SMULO, VT);
   case ISD::ADD:
   case ISD::SUB:
     report_fatal_error(
@@ -994,4 +1158,153 @@ MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
 
   MI.eraseFromParent();
   return mergeMBB;
+}
+
+//===----------------------------------------------------------------------===//
+// Libcall'ы для операций без инструкций (E3.1, §11)
+//===----------------------------------------------------------------------===//
+
+// Сдвиг i16: один вызов __ashlhi3/__ashrhi3/__lshrhi3 (значение и счётчик —
+// слова, результат — R0). Возвращается только значение вызова: цепочка
+// начинается от входного узла функции и упорядочивается легализатором
+// (как у generic-libcall'ов ExpandLibCall). Команды и циклы SOB — E3.10/11.
+SDValue PDP11TargetLowering::LowerShiftLibCall(SDValue Op,
+                                                SelectionDAG &DAG) const {
+  RTLIB::Libcall LC;
+  switch (Op.getOpcode()) {
+  default:
+    llvm_unreachable("PDP11: unexpected shift node");
+  case ISD::SHL:
+    LC = RTLIB::getSHL(MVT::i16);
+    break;
+  case ISD::SRA:
+    LC = RTLIB::getSRA(MVT::i16);
+    break;
+  case ISD::SRL:
+    LC = RTLIB::getSRL(MVT::i16);
+    break;
+  }
+  SDValue Ops[2] = {Op.getOperand(0), Op.getOperand(1)};
+  return makeLibCall(DAG, LC, MVT::i16, Ops, MakeLibCallOptions(), SDLoc(Op))
+      .first;
+}
+
+// sdivrem/udivrem i16 — узел с двумя результатами (DAGCombiner объединяет
+// sdiv и srem с общими операндами): MERGE_VALUES(sdiv, srem), каждый
+// легализуется действием LibCall. Один DIV при +eis — E3.9.
+SDValue
+PDP11TargetLowering::LowerDIVREM(SDValue Op, SelectionDAG &DAG) const {
+  bool IsSigned = Op.getOpcode() == ISD::SDIVREM;
+  SDValue Ops[2] = {Op.getOperand(0), Op.getOperand(1)};
+  SDValue Div = DAG.getNode(IsSigned ? ISD::SDIV : ISD::UDIV, SDLoc(Op),
+                            MVT::i16, Ops);
+  SDValue Rem = DAG.getNode(IsSigned ? ISD::SREM : ISD::UREM, SDLoc(Op),
+                            MVT::i16, Ops);
+  SDLoc dl(Op);
+  return DAG.getMergeValues({Div, Rem}, dl);
+}
+
+// Подсчёт битов i16: имён для 16-битного типа нет, аргумент libcall'а —
+// 32-битный (makeBitCountingLibCall):
+//   ctpop16(x) = ctpop32(zext x);
+//   ctlz16(x)  = ctlz32(zext x) − 16;
+//   cttz16(x)  = ctpop32((x − 1) & ~x) — lowerCTTZ16.
+SDValue PDP11TargetLowering::LowerBitCounting(SDValue Op,
+                                              SelectionDAG &DAG) const {
+  SDLoc dl(Op);
+  SDValue X = Op.getOperand(0);
+  switch (Op.getOpcode()) {
+  default:
+    llvm_unreachable("PDP11: unexpected bit-counting node");
+  case ISD::CTPOP:
+    return makeBitCountingLibCall(RTLIB::CTPOP_I32, X, DAG);
+  case ISD::CTLZ:
+  case ISD::CTLZ_ZERO_POISON:
+    return DAG.getNode(ISD::SUB, dl, MVT::i16,
+                       makeBitCountingLibCall(RTLIB::CTLZ_I32, X, DAG),
+                       DAG.getConstant(16, dl, MVT::i16));
+  case ISD::CTTZ:
+  case ISD::CTTZ_ZERO_POISON:
+    return lowerCTTZ16(X, DAG);
+  }
+}
+
+// Расширение нулями i16 → {x, 0}: 32-битный аргумент libcall'а подсчёта
+// битов без узла i32 (generic построил бы ZERO_EXTEND i32 — нелегальный
+// тип на этапе легализации операций). Хук не получает ExtendKind, поэтому
+// годится только для беззнакового расширения; прочие разбиения — generic.
+bool PDP11TargetLowering::splitValueIntoRegisterParts(
+    SelectionDAG &DAG, const SDLoc &DL, SDValue Val, SDValue *Parts,
+    unsigned NumParts, MVT PartVT, std::optional<CallingConv::ID>) const {
+  if (Val.getValueType() == MVT::i16 && PartVT == MVT::i16 && NumParts == 2) {
+    Parts[0] = Val;
+    Parts[1] = DAG.getConstant(0, DL, MVT::i16);
+    return true;
+  }
+  return false;
+}
+
+// Вызов __popcountsi2/__clzsi2: единственный аргумент — 32-битный (хук
+// splitValueIntoRegisterParts расширяет слово нулями), результат — int.
+SDValue PDP11TargetLowering::makeBitCountingLibCall(RTLIB::Libcall LC,
+                                                    SDValue X,
+                                                    SelectionDAG &DAG) const {
+  Type *ArgTys[1] = {Type::getInt32Ty(*DAG.getContext())};
+  MakeLibCallOptions Opts;
+  Opts.setOpsTypeOverrides(ArgTys);
+  SDValue Ops[1] = {X};
+  return makeLibCall(DAG, LC, MVT::i16, Ops, Opts, SDLoc(X)).first;
+}
+
+// cttz(x) = ctpop((x − 1) & ~x): изолируются биты младшей единицы и ниже.
+// «(x − 1) & ~x» — andnot, одна команда BIC (E2.3). Для x = 0 даёт 16 —
+// ширина типа, как ждёт llvm.cttz без poison.
+SDValue PDP11TargetLowering::lowerCTTZ16(SDValue X, SelectionDAG &DAG) const {
+  SDLoc dl(X);
+  SDValue Dec = DAG.getNode(ISD::SUB, dl, MVT::i16, X,
+                            DAG.getConstant(1, dl, MVT::i16));
+  SDValue LowBits = DAG.getNode(ISD::AND, dl, MVT::i16, Dec,
+                                DAG.getNOT(dl, X, MVT::i16));
+  return makeBitCountingLibCall(RTLIB::CTPOP_I32, LowBits, DAG);
+}
+
+// cttz i32/i64 по словам (типовая легализация — здесь можно строить узлы
+// нелегального типа):
+//   cttz(x) = w0 ≠ 0 ? cttz(w0) : 16 + (w1 ≠ 0 ? cttz(w1) : 16 + (…))
+// Для x = 0 получается 16·n — ширина типа. Тождество с одним вызовом
+// (ctpop((x − 1) & ~x) целиком) требует вычитания с заёмом — E3.3.
+// Результат — слово в младшей половине, старшие слова нулевые.
+SDValue
+PDP11TargetLowering::lowerCTTZWide(SDValue Op, SelectionDAG &DAG) const {
+  SDLoc dl(Op);
+  EVT VT = Op.getValueType();
+  SDValue X = Op.getOperand(0);
+  unsigned NumWords = VT.getSizeInBits() / 16;
+
+  auto Word = [&](unsigned I) {
+    // EXTRACT_ELEMENT выбирает только половину значения: для i64 — каскад
+    // (сначала старшая/младшая i32-половина, затем слово в ней).
+    SDValue Res = X;
+    for (unsigned Half = NumWords / 2; Half > 0; Half /= 2)
+      Res = DAG.getNode(
+          ISD::EXTRACT_ELEMENT, dl,
+          EVT::getIntegerVT(*DAG.getContext(), Res.getValueSizeInBits() / 2),
+          Res, DAG.getConstant((I / Half) & 1, dl, MVT::i16));
+    return Res;
+  };
+  SDValue Sixteen = DAG.getConstant(16, dl, MVT::i16);
+
+  // Самое старшее слово: cttz(w[n−1]) (16, если и оно нулевое).
+  SDValue Res = lowerCTTZ16(Word(NumWords - 1), DAG);
+  // Младшие слова: ненулевое слово даёт свой cttz, иначе к старшему
+  // результату прибавляется ещё 16.
+  for (unsigned I = NumWords - 1; I-- > 0;) {
+    SDValue Else = DAG.getNode(ISD::ADD, dl, MVT::i16, Res, Sixteen);
+    SDValue NonZero =
+        DAG.getSetCC(dl, MVT::i16, Word(I), DAG.getConstant(0, dl, MVT::i16),
+                     ISD::SETNE);
+    Res = DAG.getSelect(dl, MVT::i16, NonZero, lowerCTTZ16(Word(I), DAG),
+                        Else);
+  }
+  return DAG.getNode(ISD::ZERO_EXTEND, dl, VT, Res);
 }

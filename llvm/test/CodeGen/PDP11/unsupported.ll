@@ -1,17 +1,19 @@
-; ЭТАП E2.7 (PDP11-STATE.md §4): ИЗВЕСТНО НЕСДЕЛАННОЕ НА E2 — честные отказы.
+; ЭТАПЫ E2.7/E3.1 (PDP11-STATE.md §4): ИЗВЕСТНО НЕСДЕЛАННОЕ — честные отказы.
 ;
-; Всё, что выходит за рамки E2 (i16, вызовы, кадр, load/store, ветвления;
-; §2 ТЗ), обязано заканчиваться диагностикой, а НЕ молчаливым неверным
-; кодом. Здесь — операции, у которых пока нет селекции: общий код LLVM
-; останавливается с «LLVM ERROR: Cannot select: …» (для i32/i64 вместо
-; этого — целевые диагностики, i32-diag.ll; для EH — eh-diag.ll).
+; Всё, что выходит за рамки сделанного (E2: i16, вызовы, кадр, load/store,
+; ветвления — §2 ТЗ; E3.1: mul/div/rem, сдвиги, подсчёт битов и soft-float —
+; libcall'ы, libcalls.ll), обязано заканчиваться диагностикой, а НЕ молчаливым
+; неверным кодом. Здесь — операции, у которых пока нет селекции: общий код LLVM
+; останавливается с «LLVM ERROR: Cannot select: …» (для i32/i64 ADD/SUB и
+; сравнений — целевые диагностики, i32-diag.ll; для EH — eh-diag.ll).
 ;
 ; Исполняемый перечень для следующих этапов — реализуя пункт, этап убирает
 ; его строку отсюда и добавляет позитивный тест:
-;   * E3 — типы i1/i8/i32/i64, сдвиги, умножение/деление, многословные
-;     сравнения (ТЗ §2): and (BIC-BIC, §9), xor (XOR-EIS, §9), mul/div/rem,
-;     shl/srl/sra (§8), trunc/zext/sext между i1/i8 и i16, байтовые
-;     load/store (§7.5), gep с переменным индексом (сдвиг на 1);
+;   * E3 — типы i1/i8/i32/i64 (ТЗ §2): and (BIC-BIC, §9), xor (XOR-EIS, §9),
+;     trunc/zext/sext между i1/i8 и i16, байтовые load/store (§7.5);
+;     ветвление по fcmp — это сравнение int-результата libcall'а сравнения,
+;     т.е. сравнение i32/i64 (E3.4/E3.5); llvm.{s,u}mul.with.overflow —
+;     полное произведение и цепочки переноса (E3.8, E3.14);
 ;   * E3+ — таблица переходов (br_jt: нужны продюсеры JumpTable/
 ;     ConstantPool), indirectbr (brind);
 ;   * E4 — атомики (AtomicLoad/AtomicStore, §7.4);
@@ -23,12 +25,7 @@
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/and.ll 2>&1 | FileCheck %s --check-prefix=AND
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -enable-new-pm -o - %t/and.ll 2>&1 | FileCheck %s --check-prefix=AND
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/xor.ll 2>&1 | FileCheck %s --check-prefix=XOR
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/mul.ll 2>&1 | FileCheck %s --check-prefix=MUL
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/div.ll 2>&1 | FileCheck %s --check-prefix=DIV
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/shl.ll 2>&1 | FileCheck %s --check-prefix=SHL
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/gepvar.ll 2>&1 | FileCheck %s --check-prefix=SHL
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/bswap.ll 2>&1 | FileCheck %s --check-prefix=BSWAP
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/ctpop.ll 2>&1 | FileCheck %s --check-prefix=CTPOP
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/sext.ll 2>&1 | FileCheck %s --check-prefix=SEXT
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/zext.ll 2>&1 | FileCheck %s --check-prefix=AND
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/i8load.ll 2>&1 | FileCheck %s --check-prefix=BYTE
@@ -38,25 +35,26 @@
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/indirectbr.ll 2>&1 | FileCheck %s --check-prefix=BRIND
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/atomicload.ll 2>&1 | FileCheck %s --check-prefix=ATOMIC
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/atomicstore.ll 2>&1 | FileCheck %s --check-prefix=ATOMIC
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/float.ll 2>&1 | FileCheck %s --check-prefix=FLOAT
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/fcmpbr.ll 2>&1 | FileCheck %s --check-prefix=FCMPBR
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -enable-new-pm -o - %t/fcmpbr.ll 2>&1 | FileCheck %s --check-prefix=FCMPBR
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/fabs.ll 2>&1 | FileCheck %s --check-prefix=AND
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/fneg.ll 2>&1 | FileCheck %s --check-prefix=XOR
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/smulo.ll 2>&1 | FileCheck %s --check-prefix=SMULO
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -enable-new-pm -o - %t/smulo.ll 2>&1 | FileCheck %s --check-prefix=SMULO
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/umulo32.ll 2>&1 | FileCheck %s --check-prefix=UMULO32
 ; RUN: not llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/asmreg.ll 2>&1 | FileCheck %s --check-prefix=ASMREG
 
 ; AND: LLVM ERROR: Cannot select: {{t[0-9]+: i16 = and}}
 ; XOR: LLVM ERROR: Cannot select: {{t[0-9]+: i16 = xor}}
-; MUL: LLVM ERROR: Cannot select: {{t[0-9]+: i16 = mul}}
-; DIV: LLVM ERROR: Cannot select: {{t[0-9]+: i16 = sra}}
-; SHL: LLVM ERROR: Cannot select: {{t[0-9]+: i16 = shl}}
 ; BSWAP: LLVM ERROR: Cannot select: {{t[0-9]+: i16 = bswap}}
-; CTPOP: LLVM ERROR: Cannot select: {{t[0-9]+: i16 = ctpop}}
 ; SEXT: LLVM ERROR: Cannot select: {{t[0-9]+: i16 = sign_extend_inreg}}
 ; BYTE: LLVM ERROR: Cannot select: {{t[0-9]+: .*(load|store).*\(s8\)}}
 ; JT: LLVM ERROR: Cannot select: {{t[0-9]+: ch = br_jt}}
 ; BRIND: LLVM ERROR: Cannot select: {{t[0-9]+: ch = brind}}
-; ATOMIC: LLVM ERROR: Cannot select: {{t[0-9]+: .*Atomic(Load|Store)}}
-; FLOAT: LLVM ERROR: unsupported library call operation
-; (вещественная арифметика: общий код опускает её в soft-float libcall, а
-; реализация для цели ещё не описана — имена вместе с FIS, этапы E3/E6,
-; PDP11.md §11; это диагностическое сообщение makeLibCall, не падение)
+; ATOMIC: LLVM ERROR: Cannot select: {{t[0-9]+: .*(AtomicLoad|AtomicStore)}}
+; FCMPBR: LLVM ERROR: PDP11: {{сравнения i32/i64}} {{.*}}E3
+; SMULO: LLVM ERROR: PDP11: llvm.smul.with.overflow.i16 {{.*}}E3.8/E3.14
+; UMULO32: LLVM ERROR: PDP11: llvm.umul.with.overflow.i32 {{.*}}E3.8/E3.14
 ; ASMREG: could not allocate output register for constraint 'r'
 
 ;--- and.ll
@@ -71,44 +69,10 @@ define i16 @f(i16 %a, i16 %b) nounwind {
   ret i16 %r
 }
 
-;--- mul.ll
-define i16 @f(i16 %a, i16 %b) nounwind {
-  %r = mul i16 %a, %b
-  ret i16 %r
-}
-
-;--- div.ll
-define i16 @f(i16 %a) nounwind {
-  %r = sdiv i16 %a, 2
-  ret i16 %r
-}
-
-;--- shl.ll
-define i16 @f(i16 %a) nounwind {
-  %r = shl i16 %a, 2
-  ret i16 %r
-}
-
-; gep с переменным индексом: масштаб элемента 2 — это shl.
-;--- gepvar.ll
-@g = global [16 x i16] zeroinitializer
-define i16 @f(i16 %i) nounwind {
-  %p = getelementptr inbounds [16 x i16], ptr @g, i16 0, i16 %i
-  %v = load i16, ptr %p
-  ret i16 %v
-}
-
 ;--- bswap.ll
 declare i16 @llvm.bswap.i16(i16)
 define i16 @f(i16 %a) nounwind {
   %r = call i16 @llvm.bswap.i16(i16 %a)
-  ret i16 %r
-}
-
-;--- ctpop.ll
-declare i16 @llvm.ctpop.i16(i16)
-define i16 @f(i16 %a) nounwind {
-  %r = call i16 @llvm.ctpop.i16(i16 %a)
   ret i16 %r
 }
 
@@ -205,10 +169,50 @@ define void @f(ptr %p, i16 %v) nounwind {
   ret void
 }
 
-;--- float.ll
-define float @f(float %a, float %b) nounwind {
-  %r = fadd float %a, %b
+; Ветвление по fcmp: libcall сравнения (__ltsf2) возвращает int расширенного
+; (softened) типа, и условие ветви — сравнение i32/i64 (E3.4/E3.5). Значение
+; fcmp (select) и float-арифметика — libcalls.ll.
+;--- fcmpbr.ll
+define i16 @f(float %a, float %b) nounwind {
+  %c = fcmp olt float %a, %b
+  br i1 %c, label %t, label %e
+t:
+  ret i16 1
+e:
+  ret i16 0
+}
+
+; fneg/fabs без инструкции — общий код строит xor/and со знаковым битом
+; (E3.2: and/xor i16), а не libcall.
+;--- fabs.ll
+declare float @llvm.fabs.f32(float)
+define float @f(float %a) nounwind {
+  %r = call float @llvm.fabs.f32(float %a)
   ret float %r
+}
+
+;--- fneg.ll
+define float @f(float %a) nounwind {
+  %r = fneg float %a
+  ret float %r
+}
+
+; Умножение с переполнением: generic-раскладки для этой цели не работают
+; (i8-половины; ADD/SETCC/UMULO-цепочки) — целевая диагностика.
+;--- smulo.ll
+declare { i16, i1 } @llvm.smul.with.overflow.i16(i16, i16)
+define i16 @f(i16 %a, i16 %b) nounwind {
+  %r = call { i16, i1 } @llvm.smul.with.overflow.i16(i16 %a, i16 %b)
+  %v = extractvalue { i16, i1 } %r, 0
+  ret i16 %v
+}
+
+;--- umulo32.ll
+declare { i32, i1 } @llvm.umul.with.overflow.i32(i32, i32)
+define i32 @f(i32 %a, i32 %b) nounwind {
+  %r = call { i32, i1 } @llvm.umul.with.overflow.i32(i32 %a, i32 %b)
+  %v = extractvalue { i32, i1 } %r, 0
+  ret i32 %v
 }
 
 ;--- asmreg.ll

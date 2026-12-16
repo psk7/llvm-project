@@ -34,6 +34,13 @@
 //     §11); libcall без описанной реализации — честный отказ (E2.7);
 //   * сужение загрузки до байта запрещено — shouldReduceLoadWidth (E2.7):
 //     байтовых команд нет (E3), стековый i8/i1-аргумент читается словом.
+//   * операции без инструкций — libcall'ы (E3.1, §11; имена описывает
+//     PDP11SystemLibrary в llvm/include/llvm/IR/RuntimeLibcalls.td):
+//     mul/div/rem i16 — действие LibCall (генерик строит вызовы сам),
+//     i32/i64 mul/div/rem — генерик по Expand-типу; сдвиги, sdivrem,
+//     подсчёт битов — Custom → makeLibCall; soft-float f32/f64 —
+//     генерик (SoftenFloat) без целевого кода; умножение с переполнением —
+//     честный отказ (E3.8/E3.14).
 //
 //===----------------------------------------------------------------------===//
 
@@ -91,6 +98,27 @@ public:
   SDValue LowerSTACKRESTORE(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerDYNAMIC_STACKALLOC(SDValue Op, SelectionDAG &DAG) const;
 
+  /// Libcall'ы для операций без инструкций (E3.1, §11).
+  ///   * LowerShiftLibCall — SHL/SRA/SRL i16: один вызов __ashlhi3/
+  ///     __ashrhi3/__lshrhi3 (для i32/i64 тот же вызов строится в
+  ///     ReplaceNodeResults — один __ashlsi3/__ashldi3… вместо цепочки
+  ///     пословной раскладки);
+  ///   * LowerDIVREM — SDIVREM/UDIVREM i16: sdiv + srem (два вызова);
+  ///   * LowerBitCounting — CTPOP/CTLZ/CTTZ i16: __popcountsi2/__clzsi2;
+  ///     cttz — через тождество cttz(x) = ctpop((x − 1) & ~x).
+  SDValue LowerShiftLibCall(SDValue Op, SelectionDAG &DAG) const;
+  SDValue LowerDIVREM(SDValue Op, SelectionDAG &DAG) const;
+  SDValue LowerBitCounting(SDValue Op, SelectionDAG &DAG) const;
+
+  /// Хук getCopyToParts: расширение нулями i16 → {x, 0} для 32-битного
+  /// аргумента libcall'а подсчёта битов без узла i32 (на этапе легализации
+  /// операций все типы обязаны быть легальными). Прочие разбиения — generic.
+  bool splitValueIntoRegisterParts(SelectionDAG &DAG, const SDLoc &DL,
+                                   SDValue Val, SDValue *Parts,
+                                   unsigned NumParts, MVT PartVT,
+                                   std::optional<CallingConv::ID> CC)
+      const override;
+
   /// SELECT_cg → ромб CFG (MSP430-канон Select16): B<cc> → блок
   /// «истина», fallthrough — «ложь», слияние PHI. Вызывается
   /// FinalizeISel сразу после ISel (до RA — vreg/PHI допустимы).
@@ -145,6 +173,13 @@ public:
       SDNode *Load, ISD::LoadExtType ExtTy, EVT NewVT,
       std::optional<unsigned> ByteOffset = std::nullopt) const override;
 
+  /// llvm.ctlz/cttz(x, i1 false) дешевле спекулировать, чем ветвиться:
+  /// libcall подсчёта нулей даёт ширину типа для нулевого аргумента, а
+  /// CodeGenPrepare (despeculateCountZeros) иначе превращает вызов в
+  /// «icmp eq x, 0» + ветвление + phi — сравнение i32/i64 (E3.4/E3.5).
+  bool isCheapToSpeculateCttz(Type *Ty) const override;
+  bool isCheapToSpeculateCtlz(Type *Ty) const override;
+
 private:
   /// Результат вызова: RetCC → CopyFromReg R0.. (канон MSP430 LowerCallResult).
   SDValue LowerCallResult(SDValue Chain, SDValue InGlue,
@@ -155,6 +190,21 @@ private:
 
   /// Слот адреса возврата в кадре (RETURNADDR depth 0, §7.4): слово, на
   /// которое указывает SP при входе.
+  /// Libcall подсчёта битов с одним 32-битным аргументом и результатом int
+  /// (__popcountsi2/__clzsi2): слово X расширяется нулями хуком
+  /// splitValueIntoRegisterParts.
+  SDValue makeBitCountingLibCall(RTLIB::Libcall LC, SDValue X,
+                                 SelectionDAG &DAG) const;
+
+  /// cttz слова: ctpop((x − 1) & ~x) — одна команда BIC + libcall; для
+  /// x = 0 даёт 16 (корректно и для llvm.cttz без poison).
+  SDValue lowerCTTZ16(SDValue X, SelectionDAG &DAG) const;
+
+  /// cttz i32/i64 по словам: cttz(x) = cttz(w0), если w0 ≠ 0, иначе
+  /// 16 + cttz старшей части (иначе требуется i32-вычитание с заёмом —
+  /// E3.3). Результат — младшее слово, старшие нулевые.
+  SDValue lowerCTTZWide(SDValue Op, SelectionDAG &DAG) const;
+
   SDValue getReturnAddressFrameIndex(SelectionDAG &DAG) const;
 };
 
