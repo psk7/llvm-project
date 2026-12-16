@@ -130,9 +130,11 @@ def JSR : F3<0b0000100, (outs), (ins PDP11RegOp:$opnd_reg, PDP11OpDst:$opnd),
              PDP11MCRel<"JSR", 1>;
 
 let Defs = [PSW] in {
-// XOR 074RDD: ставит N Z C.
+// XOR 074RDD: ставит N Z C. Каноническая строка отношения CodeGenToMC
+// для CodeGen-формы XOR_rr (E3.2: «dst ^= src» — «xor Rsrc, Rdst»).
 def XOR : F3<0b0111100, (outs), (ins PDP11RegOp:$opnd_reg, PDP11OpDst:$opnd),
-             "xor $opnd_reg, $opnd", FXORF>;
+             "xor $opnd_reg, $opnd", FXORF>,
+             PDP11MCRel<"XOR", 1>;
 }
 
 //===----------------------------------------------------------------------===//

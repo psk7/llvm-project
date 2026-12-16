@@ -257,6 +257,10 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case PDP11::SUB_rr:
   case PDP11::BIS_rr:
   case PDP11::BIC_rr:
+  // XOR_rr — «xor Rsrc, Rdst»: регистр-источник + приёмник-регистр, без
+  // доп. слов (E3.2). Псевдо AND_rr/XOR_ir до сюда не доходят — их
+  // раскрывает FinalizeISel.
+  case PDP11::XOR_rr:
   case PDP11::CMP_rr:
   case PDP11::BIT_rr:
     return 2;

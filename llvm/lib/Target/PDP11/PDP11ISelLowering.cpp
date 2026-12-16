@@ -35,6 +35,9 @@
 // только действия легализации: mul/div/rem i16 — LibCall (генерик), сдвиги,
 // sdivrem и подсчёт битов — Custom → makeLibCall; i32/i64 mul/div/rem и
 // soft-float f32/f64 генерик раскрывает в libcall'ы сам.
+// Логика i16 (E3.2, §9): and/xor/not/bswap — паттерны (без действий
+// легализации); псевдо AND_rr («COPY; COM; BIC») и XOR_ir («MOV #imm;
+// XOR») раскрывает EmitInstrWithCustomInserter.
 //
 //===----------------------------------------------------------------------===//
 
@@ -211,10 +214,11 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::DYNAMIC_STACKALLOC, MVT::i16, Custom);
   setOperationAction(ISD::VASTART,           MVT::Other, Custom);
 
-  // Прочие целевые отклонения (владельцы):
-  //   * and/xor (§9: BIC-BIC, XOR-EIS) — E3: многоинструкционная
-  //     селекция через целевые узлы/псевдо, не single-Pat;
-  //   * сдвиги (§8) — E3; атомики (§7.4) — E4.
+  // Логика i16 (E3.2, §9): and/xor/not/bswap селектируются паттернами
+  // PDP11InstrCodeGen.td без целевых действий — BIC_ir (инверсия маски),
+  // псевдо AND_rr/XOR_ir (EmitInstrWithCustomInserter), XOR_rr, COM_r,
+  // SWAB_r; i32/i64 and/or/xor — генерик-расщепление пословно.
+  // Прочие целевые отклонения (владельцы): атомики (§7.4) — E4.
 }
 
 //===----------------------------------------------------------------------===//
@@ -959,9 +963,9 @@ SDValue PDP11TargetLowering::LowerSTACKRESTORE(SDValue Op,
 // Возвращается НОВЫЙ SP — адрес выделенного блока (стек растёт вниз).
 // Размер обязан быть чётным (слова): если младший бит размера не известен
 // как нулевой, размер округляется вверх «(size + 1) & −2» — узел AND с
-// константой-маской селектируется на этапе E3 (сейчас честное «Cannot
-// select AND»); для типичных VLA из i16-элементов (size = n·2) DAGCombiner
-// доказывает чётность и узел AND не возникает.
+// константой-маской селектируется в «bic #1,Rn» (E3.2: and с константой —
+// BIC_ir с инверсией маски); для типичных VLA из i16-элементов (size =
+// n·2) DAGCombiner доказывает чётность и узел AND не возникает.
 SDValue PDP11TargetLowering::LowerDYNAMIC_STACKALLOC(SDValue Op,
                                                      SelectionDAG &DAG) const {
   SDLoc dl(Op);
@@ -1108,13 +1112,51 @@ SDValue PDP11TargetLowering::LowerSELECT_CC(SDValue Op,
 //   copyT:   (phi-копия истинного значения); BR → merge
 // Ветвь — ОПКОДОМ из $cc (TargetCC = опкод Bcc_cg, конвенция
 // Cond[0]), без инверсии. Вызывается FinalizeISel — до RA.
+//
+// Двухинструкционные формы логики i16 (E3.2, §9) раскрываются здесь же, на
+// месте, без новых блоков. ВАЖНО: функция ещё в SSA (PHIElimination и
+// TwoAddressInstructionPass идут позже), поэтому двухадресные формы
+// эмитятся с РАЗНЫМИ vreg dst/src — как обычный выход ISel: связка
+// «%t = COPY %y; %t = COM_r %t» даёт два определения %t в SSA форме
+// (MachineVerifier: «Multiple virtual register defs in SSA form»).
+// Копии «t = COPY y», «dst = COPY x» вставит TwoAddressInstructionPass
+// после выхода из SSA; убирают их коалесцер (-O2) и RegAllocFast по
+// dead-копии (-O0) — в asm получается «com Rn; bic Rn, Rm».
 MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
     MachineInstr &MI, MachineBasicBlock *BB) const {
-  assert(MI.getOpcode() == PDP11::SELECT_cg &&
-         "PDP11: неожиданный псевдо для кастом-вставки");
-
   const TargetInstrInfo &TII = *BB->getParent()->getSubtarget().getInstrInfo();
   const DebugLoc dl = MI.getDebugLoc();
+  MachineRegisterInfo &MRI = BB->getParent()->getRegInfo();
+
+  switch (MI.getOpcode()) {
+  case PDP11::AND_rr: {
+    // %dst = AND_rr %src1, %src2  →  x & y = x & ~(~y):
+    //   %t = COM_r %src2 ; %dst = BIC_rr %src1, %t    (dst = x & ~t = x & y)
+    Register Tmp = MRI.createVirtualRegister(&PDP11::GR16AllocRegClass);
+    BuildMI(*BB, MI, dl, TII.get(PDP11::COM_r), Tmp)
+        .addReg(MI.getOperand(2).getReg());
+    BuildMI(*BB, MI, dl, TII.get(PDP11::BIC_rr), MI.getOperand(0).getReg())
+        .addReg(MI.getOperand(1).getReg())
+        .addReg(Tmp);
+    MI.eraseFromParent();
+    return BB;
+  }
+  case PDP11::XOR_ir: {
+    // %dst = XOR_ir %src1, imm  →  первый операнд XOR — только регистр:
+    //   %t = MOV_ir imm ; %dst = XOR_rr %src1, %t
+    Register Tmp = MRI.createVirtualRegister(&PDP11::GR16AllocRegClass);
+    BuildMI(*BB, MI, dl, TII.get(PDP11::MOV_ir), Tmp).add(MI.getOperand(2));
+    BuildMI(*BB, MI, dl, TII.get(PDP11::XOR_rr), MI.getOperand(0).getReg())
+        .addReg(MI.getOperand(1).getReg())
+        .addReg(Tmp);
+    MI.eraseFromParent();
+    return BB;
+  }
+  case PDP11::SELECT_cg:
+    break; // ромб CFG — ниже
+  default:
+    llvm_unreachable("PDP11: неожиданный псевдо для кастом-вставки");
+  }
 
   const BasicBlock *LLVM_BB = BB->getBasicBlock();
   MachineFunction::iterator I = ++BB->getIterator();

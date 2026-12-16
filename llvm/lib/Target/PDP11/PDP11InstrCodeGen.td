@@ -13,7 +13,9 @@
 // Наполнение: E2.3 (ret и арифметика), E2.4 (load/store i16, спиллы,
 // пролог SUB/ADD #n,SP), E2.5 (ветвления: BR_CC/SELECT_CC через CMP/
 // BIT/TST + Bcc_cg, SELECT_cg, JMP_cg), E2.6 (вызовы: узел CALL/JSR,
-// SP-формы MOV_rsp/SUBSP_2/ADDSP_2; PUSH/POP — пролог/эпилог с FP и CFI).
+// SP-формы MOV_rsp/SUBSP_2/ADDSP_2; PUSH/POP — пролог/эпилог с FP и CFI),
+// E3.2 (логика i16: BIC_ir с инверсией маски, псевдо AND_rr/XOR_ir —
+// «COM; BIC» и «MOV #imm; XOR», XOR_rr, паттерны COM_r/SWAB_r).
 //
 // КАНОНИЧЕСКИЕ def-ы, участвующие в отношении CodeGenToMC, наследуют класс
 // PDP11MCRel<...> (PDP11InstrFormats.td) — он и есть декларативная таблица
@@ -93,10 +95,16 @@ def PDP11callseq_end :
                  SDNode<"ISD::CALLSEQ_END",   SDCallSeqEnd<[SDTCisVT<0, i16>, SDTCisVT<1, i16>]>,
                         [SDNPHasChain, SDNPOptInGlue, SDNPOutGlue]>;
 // and с единственным использованием — вход BIT-паттернов «тест битов»
-// (§9.1: CMP(and x,y),0 → BIT — без загрузки в регистр). Без _su
-// multi-use and потребовал бы второй материал (BIC-BIC — E3, §9).
+// (§9.1: CMP(and x,y),0 → BIT — без загрузки в регистр; предикат
+// hasOneUse обязателен). Многоразовое and BIT не поглощает: узел
+// селектируется сам (псевдо AND_rr, E3.2 — «COM; BIC» — значение
+// считается один раз), а CMP читает его результат регистром (TST).
+// Без предиката BIT матчит и многоразовое and — тогда флаги ставит BIT,
+// а значение всё равно считается заново (com; bic) — верно, но
+// «com; bic; tst» короче после optimizeCompareInstr (E4: tst убирается).
 def and_su : PatFrag<(ops node:$lhs, node:$rhs),
-                     (and node:$lhs, node:$rhs)>;
+                     (and node:$lhs, node:$rhs),
+                     [{ return N->hasOneUse(); }]>;
 
 //===----------------------------------------------------------------------===//
 // Декларативная таблица соответствия «CodeGen → каноническая MC»
@@ -252,6 +260,70 @@ def BIS_ir : PDP11BinRmwImm<"BIS", or>, PDP11MCRel<"BIS">;
 def BIC_rr : PDP11BinRmw<"BIC", andnot>, PDP11MCRel<"BIC">;
 def BIC_ir : PDP11BinRmwImm<"BIC", andnot>, PDP11MCRel<"BIC">;
 
+//===----------------------------------------------------------------------===//
+// Логика i16 (E3.2, §9): and / xor / not / bswap
+//===----------------------------------------------------------------------===//
+//
+// Команды AND в наборе нет: «x & y» = «x & ~(~y)» — второй операнд
+// инвертируется COM, затем BIC (dst &= ~src). Константа инвертируется ещё
+// на уровне DAG — отдельная команда не нужна.
+//
+// «and x, c» = «bic #~c, x»: маску инвертирует преобразование узла
+// (ARM-канон so_imm_not: XForm стоит и в левой, и в правой части Pat —
+// слева отбирает константу, справа даёт инвертированное слово). Инверсия
+// 16-битного значения — беззнаковая (0..177777): диапазон непосредственного
+// операнда (−32768..65535, §3.7 п.8) сохраняется, маски печатаются как в
+// ТЗ (§7.4: «BIC #177400,R»). Формы BIC_ir выше — «and x, not c» (PatFrag
+// andnot), эта — для «голой» константы (DAGCombiner сворачивает not(c)).
+//
+// Тип константы — i32, а не i16: InstrEmitter берёт у константы
+// getSExtValue(), и 16-битное значение 0177400 превратилось бы в −256
+// («bic #-400»); в 32 битах оно остаётся беззнаковым («bic #177400» —
+// маска читается как в ТЗ). На диапазон операнда (−32768..65535) не влияет.
+def inv16imm_XFORM : SDNodeXForm<imm, [{
+  return CurDAG->getTargetConstant(~N->getZExtValue() & 0xFFFF, SDLoc(N),
+                                   MVT::i32);
+}]>;
+def inv16imm : PatLeaf<(imm), [{ return true; }], inv16imm_XFORM>;
+
+def : Pat<(and GR16Alloc:$src1, inv16imm:$src2),
+          (BIC_ir GR16Alloc:$src1, inv16imm:$src2)>;
+
+// «and x, y» (регистр, регистр) = «COM t; BIC t, x» (t — копия y):
+// двухинструкционная селекция — псевдо с usesCustomInserter (раскрытие —
+// PDP11TargetLowering::EmitInstrWithCustomInserter, как SELECT_cg).
+//   * НЕ выражать обычными узлами «and(a, not(not(b)))» — DAGCombiner
+//     свернёт двойной not;
+//   * НЕ делать Custom-легализацию AND — она разрушила бы BIT-паттерны
+//     «cmp (and x,y), 0» (branches.ll): они матчатся на узле CMP и
+//     поглощают одноразовое «and» раньше, чем до него дойдёт селекция
+//     (пользователи выбираются раньше операндов).
+// Многоразовое «and» (и любое «and» с ещё не материализованными
+// операндами) селектируется этим псевдо, а CMP читает его результат
+// регистром (TST) — vreg узла создаётся при эмите CMP, узел выбирается
+// позже, планировщик ставит его перед CMP.
+let usesCustomInserter = 1 in
+def AND_rr : PDP11CG<(outs GR16Alloc:$dst),
+                     (ins GR16Alloc:$src1, GR16Alloc:$src2),
+                     "#AND_rr",
+                     [(set GR16Alloc:$dst,
+                           (and GR16Alloc:$src1, GR16Alloc:$src2))]> {
+  let Defs = [PSW];
+  let Constraints = "$src1 = $dst";
+}
+
+// XOR 074RDD (база 11/40): «xor Rsrc, Rdst» — Rdst ^= Rsrc. ВНИМАНИЕ: в
+// аппаратной форме первый операнд — ТОЛЬКО регистр (формат F3: RegOp +
+// GenOp), поэтому двухадресная форма «dst ^= src» — XOR_rr; источник-
+// константа требует регистра: псевдо XOR_ir (custom inserter:
+// «MOV #imm, t; XOR t, x»). «xor x, −1» — это узел not: паттерн COM_r
+// ниже (PatFrag специфичнее общих xor-паттернов). Паттерны INC/DEC/CLR
+// (фолды add/sub) НЕ добавлять — E4.
+def XOR_rr : PDP11BinRmw<"XOR", xor, /*commutes*/ true>, PDP11MCRel<"XOR">;
+
+let usesCustomInserter = 1 in
+def XOR_ir : PDP11BinRmwImm<"XOR", xor>;
+
 // Тестовые формы (приёмник НЕ пишется): CMP/BIT. Паттерны E2.5 — узел
 // PDP11cmp (продюсер EmitCMP в LowerBR_CC/LowerSET_CC/LowerSELECT_CC);
 // операнды MI уже в аппаратном порядке «источник, приёмник» (флаги
@@ -285,21 +357,35 @@ def BIT_ir : PDP11BinTestIr<"BIT",
 
 //===----------------------------------------------------------------------===//
 // Однооперандные формы (r): пишут приёмник (кроме TST — только читает).
+// Читающие формы (COM/INC/DEC/NEG/SWAB) — двухадресные: tied $src = $dst
+// (инвариант §3.7 п.2/п.6) — чтение приёмника должно быть видно аллокатору
+// и коалесцеру, иначе «t = COPY y; COM t» выглядело бы как мёртвая копия.
+// CLR приёмник не читает — только def. В MC уходит операнд 0 (приёмник).
 // Паттерны-фолды (add x,1 → INC и т.п.) — на E4 (optimizeCompareInstr/
 // DAGCombine-эпоха), пока селекция идёт через rr/ir.
 //===----------------------------------------------------------------------===//
 
-class PDP11OneRmw<string mc>
-  : PDP11CG<(outs GR16Alloc:$dst), (ins), !strconcat("#", mc, "_r"), []> {
+class PDP11OneRmw<string mc, list<dag> pattern>
+  : PDP11CG<(outs GR16Alloc:$dst), (ins GR16Alloc:$src),
+            !strconcat("#", mc, "_r"), pattern> {
   let Defs = [PSW];
+  let Constraints = "$src = $dst";
 }
 
-def CLR_r : PDP11OneRmw<"CLR">, PDP11MCRel<"CLR">;
-def COM_r : PDP11OneRmw<"COM">, PDP11MCRel<"COM">;
-def INC_r : PDP11OneRmw<"INC">, PDP11MCRel<"INC">;
-def DEC_r : PDP11OneRmw<"DEC">, PDP11MCRel<"DEC">;
-def NEG_r : PDP11OneRmw<"NEG">, PDP11MCRel<"NEG">;
-def SWAB_r : PDP11OneRmw<"SWAB">, PDP11MCRel<"SWAB">;
+let Defs = [PSW] in
+def CLR_r : PDP11CG<(outs GR16Alloc:$dst), (ins), "#CLR_r", []>,
+            PDP11MCRel<"CLR">;
+
+// «not x» (= «xor x, −1») → COM_r; «llvm.bswap.i16» → SWAB_r (E3.2, §7.4).
+def COM_r  : PDP11OneRmw<"COM",
+                         [(set GR16Alloc:$dst, (not GR16Alloc:$src))]>,
+            PDP11MCRel<"COM">;
+def INC_r  : PDP11OneRmw<"INC",  []>, PDP11MCRel<"INC">;
+def DEC_r  : PDP11OneRmw<"DEC",  []>, PDP11MCRel<"DEC">;
+def NEG_r  : PDP11OneRmw<"NEG",  []>, PDP11MCRel<"NEG">;
+def SWAB_r : PDP11OneRmw<"SWAB",
+                         [(set GR16Alloc:$dst, (bswap GR16Alloc:$src))]>,
+            PDP11MCRel<"SWAB">;
 
 // TST читает приёмник и ставит N/Z (приёмник НЕ пишется). Паттерн —
 // «cmp(x,0)» (§7.6: BR_CC → CMP/TST + Bcc): специфичнее CMP_rr/ir,
@@ -520,9 +606,9 @@ def : Pat<(i16 (PDP11Wrapper texternalsym:$src)), (MOV_ir texternalsym:$src)>;
 def : Pat<(i16 (PDP11Wrapper tblockaddress:$src)), (MOV_ir tblockaddress:$src)>;
 
 //===----------------------------------------------------------------------===//
-// Далее по плану E2 (PDP11-STATE.md §4):
-//   E2.7 — финализация: полный набор тестов, регрессия, фиксация;
-//   E3/E4 — байтовые формы (§7.5), сдвиги (§8), цепочки ADC (§7.4),
+// Далее по плану (PDP11-STATE.md §4):
+//   E3.3–E3.14 — многословные ADD/SUB (цепочки ADC/SBC, §7.4), сравнения
+//          i32/i64, байтовые формы (§7.5), сдвиги командами (§8, E3.10–12),
 //          RMW/память как операнд арифметики (§9), фолды (INC/DEC/CLR),
 //          быстрые случаи setcc §7.6 (SXT / CLR;CMP;ADC);
 //   E4+ — SelectAddrDeferred (@-косвенность §9.1), автоинк/автодек (§10),

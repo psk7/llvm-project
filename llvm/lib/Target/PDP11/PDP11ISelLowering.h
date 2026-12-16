@@ -40,7 +40,11 @@
 //     i32/i64 mul/div/rem — генерик по Expand-типу; сдвиги, sdivrem,
 //     подсчёт битов — Custom → makeLibCall; soft-float f32/f64 —
 //     генерик (SoftenFloat) без целевого кода; умножение с переполнением —
-//     честный отказ (E3.8/E3.14).
+//     честный отказ (E3.8/E3.14);
+//   * логика i16 (E3.2, §9): and/xor/not/bswap селектируются паттернами
+//     (BIC_ir с инверсией маски, XOR_rr, COM_r, SWAB_r); двухинструкционные
+//     AND_rr («COM; BIC») и XOR_ir («MOV #imm; XOR») — псевдо с
+//     EmitInstrWithCustomInserter; действий легализации не требуют.
 //
 //===----------------------------------------------------------------------===//
 
@@ -119,9 +123,13 @@ public:
                                    std::optional<CallingConv::ID> CC)
       const override;
 
-  /// SELECT_cg → ромб CFG (MSP430-канон Select16): B<cc> → блок
-  /// «истина», fallthrough — «ложь», слияние PHI. Вызывается
-  /// FinalizeISel сразу после ISel (до RA — vreg/PHI допустимы).
+  /// Кастом-вставка (FinalizeISel сразу после ISel — функция ещё в SSA,
+  /// vreg/PHI допустимы; двухадресные формы — с разными vreg dst/src,
+  /// копии вставит TwoAddressInstructionPass):
+  ///   * AND_rr → «COM; BIC» (x & y = x & ~(~y), E3.2);
+  ///   * XOR_ir → «MOV #imm; XOR» (источник XOR — только регистр, E3.2);
+  ///   * SELECT_cg → ромб CFG (MSP430-канон Select16): B<cc> → блок
+  ///     «истина», fallthrough — «ложь», слияние PHI.
   MachineBasicBlock *EmitInstrWithCustomInserter(MachineInstr &MI,
                                                  MachineBasicBlock *BB) const override;
 

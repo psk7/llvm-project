@@ -50,7 +50,6 @@ using namespace llvm;
 namespace {
 
 class PDP11MCCodeEmitter : public MCCodeEmitter {
-  MCContext &Ctx;
   const MCInstrInfo &MCII;
 
   /// Текущее смещение (в байтах) следующего доп. слова относительно
@@ -63,8 +62,10 @@ class PDP11MCCodeEmitter : public MCCodeEmitter {
                                   const MCSubtargetInfo &STI) const;
 
 public:
-  PDP11MCCodeEmitter(MCContext &Ctx, const MCInstrInfo &MCII)
-      : Ctx(Ctx), MCII(MCII) {}
+  // MCContext эмиттеру не нужен (доп. слова пишутся вручную, выражений нет),
+  // потому контекст и не хранится — clang предупреждал о неиспользуемом
+  // приватном поле (-Wunused-private-field).
+  PDP11MCCodeEmitter(const MCInstrInfo &MCII) : MCII(MCII) {}
 
   void encodeInstruction(const MCInst &MI, SmallVectorImpl<char> &CB,
                          SmallVectorImpl<MCFixup> &Fixups,
@@ -227,8 +228,8 @@ void PDP11MCCodeEmitter::encodeInstruction(
 } // namespace
 
 MCCodeEmitter *llvm::createPDP11MCCodeEmitter(const MCInstrInfo &II,
-                                              MCContext &Ctx) {
-  return new PDP11MCCodeEmitter(Ctx, II);
+                                              MCContext &) {
+  return new PDP11MCCodeEmitter(II);
 }
 
 // Автогенерируемая часть: getBinaryCodeForInstr + вызовы EncoderMethod'ов.

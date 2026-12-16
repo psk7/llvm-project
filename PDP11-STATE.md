@@ -4,21 +4,23 @@
 > или в новом чате. ТЗ и проектные решения — в `PDP11.md` (единый источник истины,
 > журнал решений §20). Исходная постановка — `PDPTASK.md`.
 >
-> Контрольная точка обновлена: **2026-12-16 — ШАГ E3.1 ВЫПОЛНЕН (имена libcall'ов
-> и fallback-пути через libcall; код и тесты в рабочем дереве, ждут коммита
-> пользователя «PDP11 E3.1»). ЭТАП E2 ЗАВЕРШЁН И ЗАКОММИЧЕН (последний коммит
-> 88a2c92d6110); следующий шаг E3.2 — только по явному указанию пользователя.**
+> Контрольная точка обновлена: **2026-12-16 — ШАГ E3.2 ВЫПОЛНЕН (логика i16: and,
+> xor, not, bswap; код и тесты в рабочем дереве, ждут коммита пользователя
+> «PDP11 E3.2»). E3.1 ЗАКОММИЧЕН (47bbdb45fbf2), ЭТАП E2 ЗАВЕРШЁН И ЗАКОММИЧЕН
+> (88a2c92d6110); следующий шаг E3.3 — только по явному указанию пользователя.**
 >
 > Состояние: закрыты E0 (регистрация архитектуры), E1 (MC-слой) и E2 (минимальный
 > CodeGen: i16, вызовы, кадр, load/store, ветвления — оба пайплайна llc, -O0…-O2);
 > E3.1 — libcall'ы для операций без инструкций (mul/div/rem i16/i32/i64, сдвиги,
-> подсчёт битов, soft-float f32/f64). CodeGen/PDP11 — 25 тестов; регрессия 9
-> стандартных путей — 1137 тестов, 0 провалов; расширенный прогон — 5652, 0 провалов.
-> Что построено и как устроено — §3 (E3.1 — §3.8); план E3 с шагами и граблями — §4
-> (статус и решения E3.1 — в начале E3.1); уроки API — §5 (п.81–90 — E3.1); среда и
+> подсчёт битов, soft-float f32/f64); E3.2 — логика i16 (and/xor/not/bswap;
+> побочно zext i8, маски i1, fneg/fabs, VLA нечётного размера). CodeGen/PDP11 —
+> 26 тестов; регрессия 9 стандартных путей — 1138 тестов, 0 провалов; расширенный
+> прогон — 5652, 0 провалов. Что построено и как устроено — §3 (E3.1 — §3.8, E3.2 —
+> §3.9); план E3 с шагами и граблями — §4 (статус и отступления — в начале
+> соответствующего шага); уроки API — §5 (п.81–90 — E3.1, п.91–99 — E3.2); среда и
 > скрипты — §1 и §6 (контроль пересобран на R: после аварии F:). Пошаговая история
 > E2 сжата в §3.5–§3.7 и §4.6 (полная — `git show 88a2c92d6110:PDP11-STATE.md`,
-> решения — PDP11.md §20, строка E3.1).
+> решения — PDP11.md §20, строки E3.1, E3.2).
 >
 > **Рабочее правило: один шаг за сессию — реализация → контрольные lit → регрессия →
 > фиксация (этот файл, README таргета, PDP11.md §20) → остановка; следующий шаг/этап —
@@ -88,10 +90,13 @@ $env:PATH = "E:\etc\msys2\clang64\bin;D:\dev\llvm\llvm-aipdp11-debug\bin;$env:PA
   FileCheck/not/split-file/count, llvm-{readobj,readelf,objdump,nm,size,objcopy,
   strip,ar,dwarfdump,symbolizer}, obj2yaml/yaml2obj
 
-**Обязательная регрессия каждого шага — 9 стандартных путей** (на E3.1: 1137 тестов =
-1081 PASS + 55 Unsupported + 1 XFAIL; на E2.7 было 1136 = 1080 + 55 + 1 — прибавился
-`libcalls.ll`; Unsupported/XFAIL — таргет-независимые, прежние; поимённый список
-Unsupported — в логе с `--show-unsupported`, эталон `R:\etc\temp\opencode\e31-reg-base.log`):
+**Обязательная регрессия каждого шага — 9 стандартных путей** (на E3.2: 1138 тестов =
+1082 PASS + 55 Unsupported + 1 XFAIL; на E3.1 было 1137 = 1081 + 55 + 1, на E2.7 —
+1136 = 1080 + 55 + 1 — прибавлялись `libcalls.ll`, `and-or-xor.ll`;
+Unsupported/XFAIL — таргет-независимые, прежние; поимённый список Unsupported — в
+логе с `--show-unsupported`, эталон `R:\etc\temp\opencode\e32-reg-base.log`;
+запуск со сверкой списка Unsupported — `powershell -File
+R:\etc\temp\opencode\e32-reg9.ps1 -Tag <имя лога>`):
 ```powershell
 $t = "D:\dev\llvm\llvm-aipdp-11\llvm\test"
 $paths = @("$t\CodeGen\PDP11", "$t\MC\PDP11", "$t\MC\Disassembler\PDP11", "$t\MC\AsmParser",
@@ -100,16 +105,20 @@ cmd /c "R:\etc\temp\opencode\pdp11-cmake-check\bin\llvm-lit.cmd -sv $($paths | F
 ```
 Расширенный прогон (финализация этапа и шаги с общим кодом): + PDP11-тесты инструментов
 (`llvm\test\tools\...\*pdp11*` — 10 файлов), `CodeGen\MSP430`, `CodeGen\X86`
-(список путей — `R:\etc\temp\opencode\e31-ext-paths.txt`, `-j 20`): на E3.1 — 5652
-теста = 5634 PASS + 3 Unsupported + 15 XFAIL, 0 провалов (~160 с); вместе с 9 путями
-— 6789 = 6715 + 58 + 16 — ровно линия E2.7 +1. При правке `RuntimeLibcalls.td` —
-также `llvm\test\TableGen\RuntimeLibcallEmitter*.td` (5/5). При 24 воркерах нестабилен
-`tools/llvm-readobj/ELF/file-header-machine-types.test` — гонять отдельно.
-`TargetParserTests` (TripleTest 29/29) — только при правке Triple.
+(список путей — `R:\etc\temp\opencode\e31-ext-paths.txt`, `-j 20`): на E3.2 — те же
+5652 тестов = 5634 PASS + 3 Unsupported + 15 XFAIL, 0 провалов (~160 с); вместе с
+9 путями — 6790 = 6716 + 58 + 16 — линия E3.1 +1 (E3.1: 6789, E2.7: 6788). При
+правке `RuntimeLibcalls.td` — также
+`llvm\test\TableGen\RuntimeLibcallEmitter*.td` (5/5). При правке скриптов
+`llvm/utils/UpdateTestChecks` — набор `llvm\test\tools\UpdateTestChecks` на
+Windows-хосте целиком Unsupported (114/114: `lit.local.cfg` ищет `llc` без
+`.exe`) — инструмент проверять прямым запуском (§5 п.97, §6). При 24 воркерах
+нестабилен `tools/llvm-readobj/ELF/file-header-machine-types.test` — гонять
+отдельно. `TargetParserTests` (TripleTest 29/29) — только при правке Triple.
 Перед фиксацией шага — sweep всех позитивных тестов CodeGen/PDP11 с верификатором
 на -O0/-O1/-O2 × оба пайплайна + «двойная проверка синтаксиса» на -O2:
-`powershell -File R:\etc\temp\opencode\e31-sweep.ps1` (на E3.1: 120/120 прогонов,
-40/40 round-trip).
+`powershell -File R:\etc\temp\opencode\e31-sweep.ps1` (на E3.2: 126/126 прогонов,
+42/42 round-trip).
 
 **Шаблон RUN-строк CodeGen-теста** (обязателен с E2.7: оба пайплайна × -O0/-O2,
 MachineVerifier, двойная проверка синтаксиса; для EIS-путей — дополнительные RUN-строки
@@ -470,8 +479,15 @@ TargetParserTests 29/29; сборка контроля — 0 предупреж�
 1. **Паттерн-«копия» `(set RC:$dst, RC:$src)` НЕ объявлять** — TableGen генерирует
    всесъедающую ветку матчера без проверки opcode (наш `or` сморфился в замкнутый
    `MOV_rr t5(t5)`). Копии — только COPY → expandPostRAPseudo → copyPhysReg (§5 п.54).
-2. **Tied-операнды в custom inserter — через COPY**; никогда не связывать разные vreg
-   в двухадресной форме (MachineVerifier «tied operands are not identical»).
+2. **Двухадресные формы в custom inserter (SSA-фаза, §5 п.91): dst и tied-src —
+   РАЗНЫЕ vreg**, как в выходе ISel; копии «dst = COPY src» вставит
+   TwoAddressInstructionPass после PHIElim (выход из SSA). Явная связка
+   «%t = COPY %y; %t = COM_r %t» в inserter даёт два определения %t в SSA-форме
+   (MachineVerifier: «Multiple virtual register defs in SSA form»). Проверка
+   совпадения tied-операндов («Two-address instruction operands must be
+   identical») включается только после TwoAddressInstructionPass. (Правка E3.2:
+   прежняя формулировка «через COPY в inserter» опиралась на несуществующее
+   сообщение верификатора и на практике нарушала SSA.)
 3. **CopyFromReg аргумента — от VIRTUAL регистра + `MRI.addLiveIn`** (§5 п.55).
 4. **analyzeBranch: терминатор-не-ветвь (RET) → «не analyzable»** (§5 п.56).
 5. **Флаги:** каждая форма, ставящая флаги, — `Defs = [PSW]`; читающая флаги —
@@ -535,6 +551,50 @@ TargetParserTests 29/29; сборка контроля — 0 предупреж�
   TableGen 5/5; sweep 120/120 + 40 round-trip; сборка пользователя и стенд
   повтора — §6.
 
+### 3.9 Итоги E3.2 — логика i16: and / xor / not / bswap (что построено)
+
+- **Только код цели** (`llvm/lib/Target/PDP11/`), действий легализации нет —
+  всё паттернами `PDP11InstrCodeGen.td`:
+  - `and x, c` → `bic #~c, x`: Pat на `BIC_ir` с `SDNodeXForm inv16imm`
+    (инверсия маски; тип константы i32, чтобы `InstrEmitter` не расширил её
+    знаком до отрицательной: маски печатаются беззнаково — `#177400`,
+    `#177776`, `#100000` — как в ТЗ §7.4);
+  - `and x, y` → `com t; bic t, x`: псевдо `AND_rr` (usesCustomInserter,
+    раскрытие в `EmitInstrWithCustomInserter`: `%t = COM_r %src2;
+    %dst = BIC_rr %src1, %t`, у tied-пар разные vreg — §3.7 п.2);
+  - `xor x, y` → `xor Rsrc, Rdst`: `XOR_rr` (RMW-класс; канонический `XOR`
+    получил `PDP11MCRel<"XOR", 1>`; в MCInstLower ведущий регистр — ОДИН
+    MCOperand, не GenOp); `xor x, c` → псевдо `XOR_ir` (inserter:
+    `%t = MOV_ir c; %dst = XOR_rr %src1, %t`); `xor x, −1` → `COM_r`
+    (паттерн `not`, специфичнее общих xor-паттернов);
+  - `llvm.bswap.i16` → `SWAB_r`;
+  - читающие однооперандные формы (`COM/INC/DEC/NEG/SWAB_r`) стали
+    двухадресными (`$src = $dst`, вход `$src`), `CLR_r` — без входа;
+  - `and_su` (вход BIT-паттернов) получил предикат `hasOneUse` — до E3.2
+    его не было, BIT поглощал и многоразовое `and`.
+- **Побочно заработали** (были «Cannot select»): `zext i8 → i16` от усечённого
+  значения, маски i1, `fneg`/`fabs` soft-float (знак в старшем слове:
+  `xor` / `bic #100000`), VLA нечётного размера («add #1; bic #1»), i32/i64
+  and/xor (пословно).
+- **Инструмент (общий код):** поддержка PDP11 в
+  `llvm/utils/UpdateTestChecks/asm.py` (`ASM_FUNCTION_PDP11_RE`,
+  `scrub_asm_pdp11`, обработчик `pdp11`) + тест
+  `llvm/test/tools/UpdateTestChecks/update_llc_test_checks/pdp11-function-name.test`
+  (`Inputs/pdp11_function_name.ll{,.expected}`): `update_llc_test_checks.py`
+  генерирует CHECK-строки для PDP11.
+- **Попутно:** предупреждение clang `-Wunused-private-field` в
+  `MCTargetDesc/PDP11MCCodeEmitter.cpp` (неиспользуемое поле `Ctx` с E1) —
+  устранено.
+- Тесты: `and-or-xor.ll` (новый: and/xor/or × {reg,reg}/{reg,imm}, not, bswap,
+  `and x, ~y`, zext i8, маска i1, BIT-паттерны, многоразовое `and` в cmp,
+  i32/i64, fneg/fabs, VLA; MIR-проверка критерия шага: `COM_r` → `BIC_rr`
+  вплотную, без копий-циклов — RUN-строки `-stop-after=finalize-isel` в обоих
+  пайплайнах), `unsupported.ll` (убраны and, xor, bswap, zext, fneg, fabs).
+  Существующие тесты не менялись: asm/объекты всех прежних позитивных тестов
+  байт-в-байт равны E3.1 (стенд повтора, фаза 2, кроме известного `call.ll`
+  -O2). Проверка: CodeGen/PDP11 26/26; 9 наборов — 1138; расширенный — 5652;
+  sweep 126/126 + 42 round-trip; сборка пользователя и стенд повтора — §6.
+
 ---
 
 ## 4. ПЛАН ЭТАПА E3 — типы i1/i8/i32/i64, сдвиги, умножение/деление, многословные сравнения
@@ -543,9 +603,9 @@ TargetParserTests 29/29; сборка контроля — 0 предупреж�
 > (EIS/libcall), сравнения многословных значений»; критерий готовности — **тесты по
 > типам** (ТЗ §17). Ориентиры ТЗ: §7.4 (легализация типов и операций), §7.5 (байтовые
 > операции), §8 (сдвиги, умножение/деление), §11 (libcall'ы, EIS/FIS-контроль), §12
-> (переходы, SOB), §1.4 (флаги, модель-зависимые формы). **Выполнение: E3.1
-> завершён 2026-12-16 (итог — §3.8, статус и отступления — в начале E3.1);
-> следующий шаг E3.2 — только по явному указанию пользователя.**
+> (переходы, SOB), §1.4 (флаги, модель-зависимые формы). **Выполнение: E3.1 и
+> E3.2 завершены 2026-12-16 (итоги — §3.8, §3.9; статус и отступления — в начале
+> каждого шага); следующий шаг E3.3 — только по явному указанию пользователя.**
 
 ### 4.1 Правила выполнения этапа
 
@@ -771,6 +831,52 @@ E3.9, E3.12 (ASHC); E3.10 → E3.11 → E3.12; E3.10 → E3.13 (индекс×2)
      на float — вынести soft-float в E3.1b (как разрешено выше).
 
 #### E3.2 — Логика i16: and, xor, bswap [M]
+
+   **СТАТУС (2026-12-16): ВЫПОЛНЕН; код и тесты в рабочем дереве, ждут коммита
+   пользователя («PDP11 E3.2»). Критерии шага выполнены:** `and-or-xor.ll` PASS
+   по шаблону RUN (оба пайплайна × -O0/-O2, верификатор, obj/objdump, двойная
+   проверка синтаксиса) + MIR-проверка критерия (RUN `-stop-after=finalize-isel`,
+   оба пайплайна: `COM_r` сразу за ним `BIC_rr`, MIR-NOT на замкнутые
+   `X = COPY/MOV_rr X`); в asm `and reg,reg` = ровно «com; bic» на -O0 и -O2
+   (копии убраны); `branches.ll` без изменений (байт-в-байт с E3.1 — стенд
+   повтора, фаза 2); ни одного «Cannot select» на and/xor/bswap (убраны из
+   `unsupported.ll`); регрессия зелёная (9 наборов — 1138, расширенный — 5652,
+   sweep — 126/126); сборка пользователя пересобрана (0 предупреждений) и
+   проверена стендом повтора (229/229 RUN-строк; байт-в-байт 82 из 84 —
+   расхождения прежние, `call.ll` -O2). Что построено — §3.9; решения —
+   PDP11.md §20 (строка E3.2); уроки — §5 п.91–99.
+   **Отступления и уточнения к букве плана шага:**
+   (1) **двухадресные формы в custom inserter — с РАЗНЫМИ vreg** (не «через
+   COPY»): inserter работает в SSA-фазе, явная связка «COPY + tied» даёт два
+   определения — инвариант §3.7 п.2 переписан (§5 п.91);
+   (2) маски BIC печатаются беззнаково (`#177400`): XForm возвращает константу
+   типа i32 — `InstrEmitter` берёт `getSExtValue()` (§5 п.93);
+   (3) `and_su` получил предикат `hasOneUse`: его не было, BIT поглощал и
+   многоразовое `and` (значение считалось заново) — теперь многоразовое `and`
+   считается один раз, флаги ставит `tst` (после optimizeCompareInstr E4
+   `tst` убирается) (§5 п.94);
+   (4) читающие однооперандные формы (`COM/INC/DEC/NEG/SWAB_r`) стали
+   двухадресными (`$src = $dst`) — иначе чтение приёмника не видно RA;
+   (5) в `MCInstLower` ведущий регистр XOR — один MCOperand (RegOp), не GenOp
+   — первая версия дала assert `isReg()` (§5 п.92);
+   (6) `call.ll`/`promote-i8-i1.ll`/`branches.ll` не менялись (вывод тех же
+   функций не изменился); CHECK-строки нового теста ручные (намеренные
+   проверки), инструмент `update_llc_test_checks.py` поддержан (asm.py + тест)
+   и использован для сверки: сгенерированные полные CHECK-строки нового теста
+   проходят (4/4 RUN); на Windows-хосте набор `UpdateTestChecks` Unsupported,
+   инструмент проверен прямым запуском (§5 п.97, §6);
+   (7) попутно: `fneg`/`fabs` заработали (убраны из `unsupported.ll` —
+   владелец E3.2 закрыт), предупреждение clang в `PDP11MCCodeEmitter.cpp`
+   устранено.
+   **Осталось владельцам:** E3.4/E3.5 — ветвление по fcmp (сравнение i32/i64);
+   E3.6 — `sext i8 → i16` (sign_extend_inreg), байтовые load/store; E3.8/
+   E3.14 — умножение с переполнением; E3.10–E3.12 — сдвиги командами
+   (CHECK-строки `libcalls.ll` обновить); E4 — `optimizeCompareInstr`
+   («com; bic; tst» → снять `tst`: BIC уже ставит N/Z), `xor x, imm` короче
+   («mov #imm» + xor = 6 байт; декомпозиция через bis/bic — по стоимости);
+   E3.14 — кандидат: VLA с выравниванием > 2 (нужна форма «SP &= ~mask»;
+   сейчас честный fatal в LowerDYNAMIC_STACKALLOC).
+   Ниже — план шага, как он был сформулирован.
 **Доработка:** `and`, `xor`, `bswap` i16 селектируются; i32/i64 and/or/xor приходят
 генерик-расщеплением пословно.
 - and x, imm → `BIC #~imm, x`: паттерн `(and GR16:$dst, <инверсный imm>)` через
@@ -1747,16 +1853,89 @@ E2 (2026-12-14…15; все «ожидаемые грабли» подтверж
      какая ветвь что прибавляет.
 90. **Файлы цели не clang-format-чистые** (clang-format 20/23 с `.clang-format`
      LLVM даёт ~150–1200 правок на файл — ручные выравнивания E2): не
-     применять целиком, новые фрагменты — в стиле окружающего кода.
+     применять целиком, новые фрагменты — в стиле окружающего кода. Проверка
+     новых строк: `R:\etc\temp\opencode\e32-fmt-added.ps1` — каждая добавленная
+     в diff строка должна пережить clang-format дословно (на E3.2: 83 строки,
+     0 правок).
+91. **Кастом-вставка (`EmitInstrWithCustomInserter`, FinalizeISel) работает в
+     SSA-фазе** — PHIElimination и TwoAddressInstructionPass идут позже.
+     Двухадресную форму в ней эмитить с РАЗНЫМИ vreg dst/tied-src (как выход
+     ISel `%5 = ADD_rr %3, %4`), копию вставит TwoAddressInstructionPass.
+     Связка «%t = COPY %y; %t = COM_r %t» даёт «Multiple virtual register defs
+     in SSA form» (MachineVerifier). Совпадение tied-операндов верификатор
+     проверяет только после TwoAddressInstructionPass (`TiedOpsRewritten`:
+     «Two-address instruction operands must be identical»; сообщения «tied
+     operands are not identical» в LLVM 23 нет). Инвариант §3.7 п.2 исправлен.
+92. **Новая CodeGen-форма → сверить MIOperandInfo операндов канонической
+     инструкции** (инвариант §3.7 п.7): у `XOR` (F3) ведущий операнд —
+     `PDP11RegOp` = ОДИН MCOperand-регистр, затем GenOp (тройка). Добавление
+     `XOR_rr` в общий список «GenOp, GenOp» дало assert `isReg()` в MCInst.h
+     (первый операнд — imm режима). Канонический `XOR` получил
+     `PDP11MCRel<"XOR", 1>`.
+93. **`InstrEmitter::AddOperand` берёт у константы `getSExtValue()`**: i16-константа
+     0177400 из XForm стала бы imm −256 («bic #-400»). Для беззнаковых масок
+     XForm возвращает `getTargetConstant(..., MVT::i32)` (канон ARM
+     `t2_so_imm_not_XFORM`): «bic #177400», «bic #177776», «bic #100000» — как
+     в ТЗ. Для `mov`/`xor` с отрицательной i16-константой из IR остаётся
+     знаковая печать («mov #-100000» у fneg) — это общее правило печати i16.
+94. **PatFrag «single use» обязан нести предикат.** `and_su` был объявлен без
+     `[{ return N->hasOneUse(); }]` — BIT-паттерн матчил и многоразовое `and`
+     (флаги ставил `bit`, значение считалось заново `com; bic`). Механика
+     SelectionDAG: лист «класс регистра» в паттерне матчит ЛЮБОЙ узел этого
+     типа, в т.ч. ещё не выбранный (`cmp (add x,y), 0` → `tst` с vreg узла
+     `add`, созданным при эмите cmp; узел выбирается позже, планировщик
+     ставит его перед cmp) — «материализация» операнда cmp получается сама.
+95. **Инструмент чтения файлов агента может отдавать УСТАРЕВШЕЕ содержимое**
+     (PDP11ISelLowering.cpp в начале сессии E3.2 показал прежнюю раскладку
+     строк): точный текст для патчей — с диска (`[IO.File]::ReadAllLines`,
+     патчер `e26-patch.ps1` читает диск); якоря в спеках — ASCII-строки, без
+     «подсчёта пробелов от руки» (лишний пробел в якоре — MISMATCH;
+     продолжения в TD — 21 пробел под `PatFrag<(`); `; PREFIX: текст` в
+     комментарии теста — это директива FileCheck (в блоке MIR-проверок
+     писать «В MIR …», а не «MIR: …»).
+96. **Сверка чисел — только инструментом.** 16776960 — это 0x00FFFF00, а не
+     0x00FF00FF (16711935): «искажённые маски» легализатора оказались ошибкой
+     перевода; подозрение на общую ошибку LLVM (x86-64 i128, MSP430 i32) стоило
+     ~1,5 часа — инструментирование `ExpandIntRes_Constant` (с возвратом через
+     `git checkout`) показало верные значения. Там же: Windows PowerShell 5.1
+     `'{0:x}' -f [bigint]` печатает НЕВЕРНЫЙ hex для значений длиннее 64 бит
+     (парсинг верный) — большие числа сверять в Python
+     (`E:\etc\miniconda3\envs\llvm-pdp11\python.exe`). Правило: прежде чем
+     искать баг в upstream — пересчитать ожидание вторым инструментом и
+     проверить на второй цели/сборке.
+97. **`update_llc_test_checks.py` + PDP11:** достаточно `ASM_FUNCTION_PDP11_RE`
+     (`^_?(?P<func>[^:\n]+):[ \t]*;+[ \t]*@"?(?P=func)"?\n(?P<body>.*?)\n\.Lfunc_end[0-9]+:\n`),
+     `scrub_asm_pdp11` и записи в `get_run_handler`. На Windows: файлы с
+     кириллицей — только с `PYTHONUTF8=1` (`common.py` открывает в кодировке
+     локали, cp1251); набор `llvm\test\tools\UpdateTestChecks` на хосте
+     целиком Unsupported (`lit.local.cfg` ищет `llc` без `.exe`) — проверять
+     прямым запуском: копия без MIR-строк → инструмент → RUN-строки
+     сгенерированного файла (`e32-utc-cross2.ps1`; на E3.2: 27 функций,
+     448 CHECK-строк, 4/4 RUN). Инструмент сохраняет чужие CHECK-строки с
+     регулярными выражениями — для полной генерации подавать IR без них.
+98. **Отдельный `Pat` для двухадресной инструкции перечисляет только `ins`-
+     операнды** (канон ARM `t2BICri`): `(BIC_ir GR16Alloc:$src1, inv16imm:$src2)`;
+     XForm (`SDNodeXForm` + `PatLeaf` с ним) пишут и в левой, и в правой части.
+     `SDNodeXForm<imm, …>` возвращает SDValue (`CurDAG->getTargetConstant`).
+99. **FileCheck: `-stop-after=finalize-isel` работает в обоих пайплайнах llc
+     на IR-входе** (вывод MIR одинаков) — критерии вида «в MIR ровно X; Y»
+     проверяются в самом тесте (RUN-строки с префиксом MIR; vreg — регулярными
+     выражениями). Для чередующихся пар («com; bic» между пересылками) —
+     `CHECK-DAG-COUNT-N` (COUNT-N ищет от предыдущего совпадения, п.88).
+     Критерий «0 предупреждений» — для обоих компиляторов: TU,
+     перекомпилированный из-за перегенерированных `.inc`, показывает старые
+     предупреждения (clang `-Wunused-private-field`: неиспользуемое поле
+     `Ctx` в PDP11MCCodeEmitter с E1 — устранено в E3.2).
 
 ---
 
 ## 6. Управление сессии
 
-- **Справочник скриптов** (`R:\etc\temp\opencode\` — сохранять; страховочная
-  копия — `C:\Users\psk\AppData\Local\Temp\opencode\e31-backup-20261216\`;
-  репро-файлы шагов `e26-*`, `e27-*`, `e31-*` — временные, можно чистить;
-  старый каталог `F:\etc\temp\opencode` — архив после аварии, только чтение):
+- **Справочник скриптов** (`R:\etc\temp\opencode\` — сохранять; страховочные
+  копии — `C:\Users\psk\AppData\Local\Temp\opencode\e31-backup-20261216\`
+  (E3.1) и `…\e32-backup-20261216\` (E3.2); репро-файлы шагов `e26-*`,
+  `e27-*`, `e31-*`, `e32-*` — временные, можно чистить; старый каталог
+  `F:\etc\temp\opencode` — архив после аварии, только чтение):
   - `fbuild.cmd <цели>` — сборка контроля (vcvars64 + cmake); `cfg-check.cmd` —
     переконфигурация; `pdp11-cmake-check\bin\llvm-lit.cmd` — lit.
   - `e27-llc.ps1` (Show-Asm/Show-Err — llc на IR-тексте, функция dot-source),
@@ -1776,6 +1955,15 @@ E2 (2026-12-14…15; все «ожидаемые грабли» подтверж
     проверка синтаксиса» на -O2 (asm → llvm-mc → объект; дизассемблер против
     прямого объекта). `e31-user-build.cmd` — сборка пользователя с полным
     набором целей и инструментов после правки общего кода (632 шага на E3.1).
+  - E3.2: `e32-user-build.cmd` — сборка пользователя для шага «только код
+    цели» (библиотеки PDP11 + llc + инструменты стенда; ~34 шага);
+    `e32-reg9.ps1 -Tag <лог> [-Base <эталон>]` — 9 путей с
+    `--show-unsupported` и сверкой списка Unsupported с эталоном;
+    `e32-show.ps1 -Opt O0|O2 [-NewPm] [-Only <функция>]` — asm теста без
+    директив (для вычитки CHECK); `e32-dagdump.ps1` — секции DAG
+    (`-debug-only=isel`) в файл; `e32-utc-cross2.ps1` — автогенерация CHECK
+    инструментом и прогон (нужен `PYTHONUTF8=1`); `e32-fmt-added.ps1` —
+    clang-format-стабильность добавленных строк; разведки `e32-probe*.ps1`.
   - Разведка E3.1 (2026-12-16; живут в `R:\etc\temp\opencode` и в страховочной
     копии §1): `e31-classify.ps1 [-Mode classify|cpp|verify -SetFile <f>]` —
     классификация `DefaultRuntimeLibcallImpls` в KEEP/opt-out по правилам E3.1
@@ -1790,7 +1978,8 @@ E2 (2026-12-14…15; все «ожидаемые грабли» подтверж
 - **Проверка пользовательской сборки** (Debug + assertions, clang64, общие
   библиотеки): `llc -version` → pdp11; повтор RUN-строк её бинарниками стендом выше;
   байт-в-байт с контролем обещать только для -O0: на E2.7 совпали 74 из 76 asm/объектов,
-  на E3.1 — 78 из 80 (RUN-строки — 224/224): расхождение лишь в call.ll на -O2
+  на E3.1 — 78 из 80 (RUN-строки — 224/224), на E3.2 — 82 из 84 (RUN-строки —
+  229/229): расхождение лишь в call.ll на -O2
   (farloop: цепочка независимых «add» — тот же набор строк), общий
   планировщик даёт разный порядок в Debug/clang64 и Release/MSVC; внутри каждой сборки
   детерминировано, оба порядка корректны. Ни один assert пользовательской сборки в
@@ -1800,14 +1989,18 @@ E2 (2026-12-14…15; все «ожидаемые грабли» подтверж
   временная инструментация общего кода — только с возвратом через `git checkout`.
 - **Git.** Коммиты: E0 — 8ecca1f9b8bd, 7ff18d995ca6, ab4937f9a2f1, 558038307c35,
   c2e910206868; E1 — 27b1479eca6e; E2.1–E2.7 — §4.6; E3 — планирование
-  3fe6ad857b4a. Рабочее дерево после E3.1 (2026-12-16, ждёт коммита «PDP11
-  E3.1»): `llvm/include/llvm/IR/RuntimeLibcalls.td`;
-  `llvm/lib/Target/PDP11/{PDP11ISelLowering.h, PDP11ISelLowering.cpp,
-  PDP11InstrInfo.cpp}`; `llvm/test/CodeGen/PDP11/{libcalls.ll (новый),
-  unsupported.ll, libcalls-mem.ll}`; `PDP11-STATE.md`;
-  `llvm/lib/Target/PDP11/README.md`; `PDP11.md` (§20).
-- **Общий код LLVM, затронутый на E2 и E3 (те же 6 файлов — учитывать при
-  обновлении baseline и как кандидатов в upstream):**
+  3fe6ad857b4a; E3.1 — 47bbdb45fbf2. Рабочее дерево после E3.2 (2026-12-16,
+  ждёт коммита «PDP11 E3.2»): `llvm/lib/Target/PDP11/{PDP11InstrCodeGen.td,
+  PDP11InstrInfo.td, PDP11ISelLowering.h, PDP11ISelLowering.cpp,
+  PDP11InstrInfo.cpp, PDP11MCInstLower.cpp,
+  MCTargetDesc/PDP11MCCodeEmitter.cpp, README.md}`;
+  `llvm/test/CodeGen/PDP11/{and-or-xor.ll (новый), unsupported.ll}`;
+  `llvm/utils/UpdateTestChecks/asm.py`;
+  `llvm/test/tools/UpdateTestChecks/update_llc_test_checks/{pdp11-function-name.test,
+  Inputs/pdp11_function_name.ll, Inputs/pdp11_function_name.ll.expected}` (новые);
+  `PDP11-STATE.md`; `PDP11.md` (§20).
+- **Общий код LLVM, затронутый на E2 и E3 (учитывать при обновлении baseline
+  и как кандидатов в upstream):**
   - `llvm/lib/CodeGen/UnreachableBlockElim.cpp` — исправление общего бага
     (RenumberBlocks без инвалидации SlotIndexes; воспроизводится на MSP430) —
     **кандидат в upstream №1**;
@@ -1818,7 +2011,11 @@ E2 (2026-12-14…15; все «ожидаемые грабли» подтверж
   - `llvm/include/llvm/MC/MCAsmInfo.h`, `llvm/lib/MC/MCAsmInfo.cpp`,
     `llvm/lib/MC/MCExpr.cpp`, `llvm/lib/MC/MCAsmStreamer.cpp` — новый хук
     `MCAsmInfo::printInt` (радикс текстового asm — свойство диалекта; дефолт
-    десятичный, прочие таргеты не изменились) — **кандидат в upstream №3**.
+    десятичный, прочие таргеты не изменились) — **кандидат в upstream №3**;
+  - `llvm/utils/UpdateTestChecks/asm.py` +
+    `llvm/test/tools/UpdateTestChecks/update_llc_test_checks/pdp11-*` (E3.2:
+    поддержка цели в `update_llc_test_checks.py`, +19 строк) — **кандидат в
+    upstream №4** (вместе с целью).
 - **Документы:** этот файл (статус/план/уроки), `llvm/lib/Target/PDP11/README.md`
   (краткое состояние и указатели), `PDP11.md` §20 (журнал: строки E1.4–E1.7, E2.1–E2.7,
-  E3.1; далее — по строке на шаг).
+  E3.1, E3.2; далее — по строке на шаг).

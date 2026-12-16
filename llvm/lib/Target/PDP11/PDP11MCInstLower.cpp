@@ -378,7 +378,7 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
     break;
   }
 
-  // RMW/пересылка (ADD/SUB/BIS/BIC/MOV): приёмник — def-операнд 0,
+  // RMW/пересылка (ADD/SUB/BIS/BIC/MOV/XOR): приёмник — def-операнд 0,
   // источник — ПОСЛЕДНИЙ операнд (связанный $src1 RMW-форм — тот же
   // регистр, что $dst, и в MC не переносится). Тип источника (reg/imm/
   // sym) определяет режим GenOp.
@@ -389,6 +389,14 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
   case PDP11::BIS_rr:
   case PDP11::BIC_rr:
     AppendGenOpReg(MI->getOperand(MI->getNumExplicitOperands() - 1));
+    AppendGenOpReg(MI->getOperand(0));
+    return;
+  // XOR_rr — «xor Rsrc, Rdst» (074RDD, E3.2): ведущий регистр-источник —
+  // ОДИН MCOperand (RegOp: регистр в битах 8-6 команды, не GenOp), затем
+  // приёмник GenOp (режим 0) — как у канонического XOR (F3).
+  case PDP11::XOR_rr:
+    OutMI.addOperand(MCOperand::createReg(
+        MI->getOperand(MI->getNumExplicitOperands() - 1).getReg().asMCReg()));
     AppendGenOpReg(MI->getOperand(0));
     return;
   case PDP11::MOV_ir:
