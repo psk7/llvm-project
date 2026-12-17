@@ -1,0 +1,103 @@
+# PDP-11 backend for LLVM
+
+Experimental backend for the PDP-11 architecture (primarily for the
+K1801VM1A/K1801VM1G microprocessors and the DEC LSI-11/PDP-11/40).
+
+This is the English working copy of the target README. The Russian original
+`README.md` is frozen as of 2026-12-17 (state after step E3.3) and is no
+longer updated; this file is maintained instead.
+
+- **Full spec**: `PDP11.md` in the root of the tree -- the single source of
+  truth for all decisions (ABI, instruction set, stages E0-E8) and the
+  decision log (sec. 20).
+- **Operational status, work plan and API lessons**: `PDP11-STATE-EN.md` in
+  the root of the tree (mandatory reading before continuing the work). The
+  Russian original `PDP11-STATE.md` is frozen as of 2026-12-17 and is kept
+  only as a reference.
+- **Target triple**: `pdp11-unknown-none-elf`.
+- **Enabling in the build**: `-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=PDP11`.
+
+## Current state (2026-12-17)
+
+Stages E0 (architecture registration), E1 (MC layer) and E2 (minimal
+CodeGen) are complete; stage E3 (types i1/i8/i32/i64, shifts,
+multiplication/division, multiword comparisons) has started: steps E3.1
+(libcall names and fallback paths through libcalls), E3.2 (i16 logic:
+and/xor/not/bswap) and E3.3 (multiword ADD/SUB i32/i64) are done; the next
+steps follow the plan in `PDP11-STATE-EN.md` sec. 4.
+
+`llc` works in both pipelines (legacy and `-enable-new-pm`) at -O0..-O2:
+
+- i16 arithmetic and logic (add/sub/or/bic/and/xor/not/bswap), i16
+  load/store, globals and pointers; i32/i64 and/or/xor -- word-wise; i32/i64
+  add/sub -- ADD/ADC and SUB/SBC chains (`PDP11.md` sec. 7.4), constant
+  forms;
+- branching, comparisons, select, switch (as a chain of compares), the
+  stock BranchRelaxation;
+- calls and returns per the ABI (`PDP11.md` sec. 7.2) with result-dependent
+  callee-saved registers, full prologue/epilogue (FP = R5, CFI, naked,
+  dynamic alloca);
+- pass-through of i32/i64 by words;
+- libcalls for operations without instructions (`PDP11.md` sec. 11,
+  `libcalls.ll`): memcpy/memmove/memset, mul/div/rem i16/i32/i64, shifts,
+  bit counting, soft-float f32/f64 (arithmetic, comparisons as a value,
+  conversions, arguments and returns);
+- octal asm output in the MACRO-11 dialect -- assembled by our own
+  assembler, objects byte-for-byte.
+
+MC layer: the complete instruction set of the 11/40 base + EIS/FIS/K1801VM1
+-- a hand-written assembler with octal lexing and local labels `n$`,
+assembler output, disassembler, ELF objects with `R_PDP11_*` relocations.
+
+The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (29 tests, the
+MachineVerifier in every RUN); the regression over the adjacent sets
+(`MC/PDP11`, `MC/Disassembler/PDP11`, tools, MC X86/MSP430) is green.
+
+**Known limits** -- all of them are honest diagnostics (the executable list
+is `llvm/test/CodeGen/PDP11/unsupported.ll`): i32/i64 comparisons (fatal
+"until E3.4/E3.5"; branching on fcmp and the overflow bit of
+`llvm.{u,s}add/sub.with.overflow` arrive at the same point), byte
+operations, jump table, indirectbr, atomics, multiplication with overflow,
+sign extension of i8 -- stage E3; musttail, va_start, invoke/landingpad
+(exceptions are outside the spec's scope), frame > 64K -- fatal.
+
+**Known defect (found in E3.3, not fixed yet):** a phi copy can end up
+between the compare and the conditional branch (`PHIElimination` inserts
+copies before the block's first terminator; after RA such a copy is a
+`MOV`, which sets N/Z) -- silently wrong code at -O0 in CFGs with a PHI on
+the side of a conditional branch (including loops) and at -O1/-O2 in a
+select under register pressure; it is pinned in the suite in `call.ll`
+(`farloop`, -O0). Reproducers and the fix proposal -- `PDP11-STATE-EN.md`
+sec. 3.10.
+
+## Stage history
+
+- E0 -- registration: Triple, ELF (`EM_PDP11`, e_flags, relocations),
+  TargetInfo; the LLVM tools read PDP-11 ELF.
+- E1.1-E1.7 (2026-12-14) -- MC layer: instruction TD, hand-written
+  AsmParser, InstPrinter, CodeEmitter, AsmBackend (fixups, relaxation),
+  ELFObjectWriter, Disassembler.
+- E2.1-E2.5 (2026-12-14) -- CodeGen: skeleton -> machine layer -> first
+  instructions (ret, i16 arithmetic) -> legalization and memory -> branching
+  and comparisons.
+- E2.6 (2026-12-15) -- calls, returns, frame; octal asm output (the
+  `MCAsmInfo::printInt` hook in the common MC code).
+- E2.7 (2026-12-15) -- finalization: test coverage, fix of a common
+  `UnreachableBlockElim` bug (an upstream candidate), the target's libcall
+  record (`PDP11SystemLibrary`), full regression.
+- E3.1 (2026-12-16) -- libcall names and fallback paths: `PDP11SystemLibrary`
+  describes 196 names (integers i16/i32/i64, soft-float f32/f64, libm,
+  memory); mul/div/rem, shifts, bit counting, sdivrem and soft-float go
+  through libcalls instead of "Cannot select"; the register class check in
+  spills was fixed.
+- E3.2 (2026-12-16) -- i16 logic: and ("COM; BIC", "BIC #~mask"), xor, not,
+  bswap; target support in `update_llc_test_checks.py`.
+- E3.3 (2026-12-17) -- multiword ADD/SUB i32/i64: target nodes
+  ADD32/ADD64/SUB32/SUB64 -> ADD/ADC and SUB/SBC chains (forms ADC_r/SBC_r),
+  constant forms; the E2.5 defect (phi copies between CMP and Bcc) was found
+  along the way.
+
+Details and decisions -- `PDP11.md` sec. 20.
+
+Directory layout -- after the fashion of `llvm/lib/Target/MSP430` (see
+section 4 of the document `PDP11.md`).
