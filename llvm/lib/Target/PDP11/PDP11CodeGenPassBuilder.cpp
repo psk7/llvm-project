@@ -9,7 +9,9 @@
 // Новый CodeGen-пайплайн PDP-11 (llc -enable-new-pm), этап E2.3 — образец
 // MSP430CodeGenPassBuilder.cpp. Состав пока минимальный: селектор
 // (PDP11ISelDAGToDAGPass) и AsmPrinter; addIRPasses — базовые (atomics —
-// по §7.4 этап E4: RMW-паттерны); BranchRelaxation — включён (E2.5, тот же проход, что и в legacy).
+// по §7.4 этап E4: RMW-паттерны); BranchRelaxation — включён (E2.5, тот же
+// проход, что и в legacy); addPreEmitPass2 — PDP11ExpandBRCC (фикс дефекта
+// E2.5).
 //
 //===----------------------------------------------------------------------===//
 
@@ -44,6 +46,7 @@ public:
 
   Error addInstSelector(PassManagerWrapper &PMW) const;
   void addPreEmitPass(PassManagerWrapper &PMW) const;
+  void addPreEmitPass2(PassManagerWrapper &PMW) const;
   void addAsmPrinterBegin(PassManagerWrapper &PMW) const;
   void addAsmPrinter(PassManagerWrapper &PMW) const;
   void addAsmPrinterEnd(PassManagerWrapper &PMW) const;
@@ -61,6 +64,13 @@ void PDP11CodeGenPassBuilder::addPreEmitPass(
   // legacy-пайплайне (PDP11PassConfig::addPreEmitPass); канон —
   // AMDGPUCodeGenPassBuilder (BranchRelaxation.h).
   addMachineFunctionPass(BranchRelaxationPass(), PMW);
+}
+
+void PDP11CodeGenPassBuilder::addPreEmitPass2(PassManagerWrapper &PMW) const {
+  // Раскрытие «сравнение + ветвь» (фикс дефекта E2.5): после
+  // BranchRelaxation и укладки блоков — последним перед AsmPrinter
+  // (в legacy — PDP11PassConfig::addPreEmitPass2).
+  addMachineFunctionPass(PDP11ExpandBRCCPass(), PMW);
 }
 
 void PDP11CodeGenPassBuilder::addAsmPrinterBegin(

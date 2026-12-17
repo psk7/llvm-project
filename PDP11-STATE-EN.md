@@ -19,32 +19,40 @@
 > names `PDP11-STATE.md` or the target `README.md` as the file to update, the
 > `-EN` file is meant.
 >
-> Checkpoint updated: **2026-12-17 -- STEP E3.3 DONE, COMMITTED
+> Checkpoint updated: **2026-12-17 -- THE E2.5 DEFECT IS FIXED (a separate
+> step after E3.3, at the user's instruction: "compare + branch" is ONE
+> pseudo-terminator until the last pass before emission; the code and the
+> tests are in the working tree, awaiting the user's commit). Done before:
+> E3.3 COMMITTED
 > 0fb9d1062821 ("PDP11 E3.3") (multiword ADD/SUB i32/i64: ADD/ADC and SUB/SBC
-> chains). E3.2 COMMITTED (a32153213dd8), E3.1 -- 47bbdb45fbf2, STAGE E2 --
-> 88a2c92d6110; the next
-> step -- only on the user's explicit instruction. A CRITICAL DEFECT E2.5 HAS
-> BEEN FOUND (not fixed): a phi copy between the compare and the conditional
-> branch -- silently wrong code; it is pinned in the suite in call.ll
-> (farloop, -O0); reproducers and the fix proposal -- sec. 3.10, sec. 5 item
-> 107.**
+> chains), E3.2 -- a32153213dd8, E3.1 -- 47bbdb45fbf2, STAGE E2 --
+> 88a2c92d6110, the English working documents -- 04572b6c8ae2; the next
+> step -- only on the user's explicit instruction. What the fix is --
+> sec. 3.11. TWO PRE-EXISTING DEFECTS were found on the way and are NOT
+> fixed (both existed before the fix; "Open defects" in sec. 3.11):
+> (a) a crash (an honest fatal) on select of i32/i64 stack-passed arguments
+> at -O1+; (b) a MachineVerifier failure when a select diamond sits inside a
+> call sequence (-O2, legacy pipeline, with `-verify-machineinstrs`).**
 >
 > State: closed are E0 (architecture registration), E1 (MC layer) and E2
 > (minimal CodeGen: i16, calls, frame, load/store, branching -- both llc
 > pipelines, -O0..-O2); E3.1 -- libcalls for operations without instructions
 > (mul/div/rem i16/i32/i64, shifts, bit counting, soft-float f32/f64); E3.2
 > -- i16 logic (and/xor/not/bswap); E3.3 -- multiword ADD/SUB i32/i64
-> (ADD/ADC and SUB/SBC chains, constant forms). CodeGen/PDP11 -- 29 tests;
-> regression over the 9 standard paths -- 1141 tests, 0 failures; the
+> (ADD/ADC and SUB/SBC chains, constant forms); the E2.5 fix -- "compare +
+> branch" as one pseudo-terminator. CodeGen/PDP11 -- 30 tests;
+> regression over the 9 standard paths -- 1142 tests, 0 failures; the
 > extended run -- 5652, 0 failures. What has been built and how it is
-> arranged -- sec. 3 (E3.1 -- sec. 3.8, E3.2 -- sec. 3.9, E3.3 -- sec. 3.10);
+> arranged -- sec. 3 (E3.1 -- sec. 3.8, E3.2 -- sec. 3.9, E3.3 -- sec. 3.10,
+> the E2.5 fix -- sec. 3.11);
 > the E3 plan with steps and pitfalls -- sec. 4 (status and deviations -- at
 > the beginning of the corresponding step); API lessons -- sec. 5 (items
-> 81-90 -- E3.1, 91-99 -- E3.2, 100-110 -- E3.3); environment and scripts --
+> 81-90 -- E3.1, 91-99 -- E3.2, 100-110 -- E3.3, 111-120 -- the E2.5 fix);
+> environment and scripts --
 > sec. 1 and sec. 6 (the control build was rebuilt on R: after the F:
 > crash). The step-by-step E2 history is condensed in sec. 3.5-3.7 and
 > sec. 4.6 (the full one -- `git show 88a2c92d6110:PDP11-STATE.md`; decisions
-> -- PDP11.md sec. 20, rows E3.1-E3.3).
+> -- PDP11.md sec. 20, rows E3.1-E3.3 and the E2.5 fix).
 >
 > **Working rule: one step per session -- implementation -> control lit
 > tests -> regression -> fixation (this file, the target's `README-EN.md`,
@@ -120,13 +128,15 @@ after the F: crash)
   FileCheck/not/split-file/count, llvm-{readobj,readelf,objdump,nm,size,objcopy,
   strip,ar,dwarfdump,symbolizer}, obj2yaml/yaml2obj
 
-**Mandatory regression for every step -- 9 standard paths** (at E3.3: 1141
-tests = 1085 PASS + 55 Unsupported + 1 XFAIL; at E3.2 it was 1138 = 1082 + 55 +
-1, at E3.1 -- 1137 = 1081 + 55 + 1, at E2.7 -- 1136 = 1080 + 55 + 1 --
-`libcalls.ll`, `and-or-xor.ll`, `i32.ll`/`i64.ll`/`i64-carry.ll` were added
-along the way; Unsupported/XFAIL are target-independent, the pre-existing ones;
+**Mandatory regression for every step -- 9 standard paths** (at the E2.5 fix:
+1142 tests = 1086 PASS + 55 Unsupported + 1 XFAIL; at E3.3 it was 1141 =
+1085 + 55 + 1, at E3.2 -- 1138 = 1082 + 55 + 1, at E3.1 -- 1137 = 1081 + 55 +
+1, at E2.7 -- 1136 = 1080 + 55 + 1 --
+`libcalls.ll`, `and-or-xor.ll`, `i32.ll`/`i64.ll`/`i64-carry.ll`,
+`cmp-branch.ll` were added along the way; Unsupported/XFAIL are
+target-independent, the pre-existing ones;
 the list of Unsupported by name is in the log with `--show-unsupported`, the
-baseline is `R:\etc\temp\opencode\e33-reg-base.log` (name comparison --
+baseline is `R:\etc\temp\opencode\e25fix-reg-base.log` (name comparison --
 `e33-regcmp.ps1 -Base <baseline> -Now <log>`; the built-in name comparison in
 `e32-reg9.ps1` does not work -- it prints base=0/now=0, use only its summary);
 run -- `powershell -File R:\etc\temp\opencode\e32-reg9.ps1 -Tag
@@ -141,9 +151,10 @@ The extended run (stage finalization and steps with common code; at E3.3 it was
 run as a check -- the common code did not change): + the PDP11 tests of the
 tools (`llvm\test\tools\...\*pdp11*` -- 10 files), `CodeGen\MSP430`,
 `CodeGen\X86` (the list of paths is `R:\etc\temp\opencode\e31-ext-paths.txt`,
-`-j 20`): at E3.2 and E3.3 -- the same 5652 tests = 5634 PASS + 3 Unsupported +
-15 XFAIL, 0 failures (~160 s); together with the 9 paths -- at E3.3 6793 = 6719
-+ 58 + 16 (E3.2: 6790 = 6716 + 58 + 16; E3.1: 6789; E2.7: 6788). When editing
+`-j 20`): at E3.2, E3.3 and the E2.5 fix -- the same 5652 tests = 5634 PASS +
+3 Unsupported + 15 XFAIL, 0 failures (~160 s); together with the 9 paths --
+at the E2.5 fix 6794 = 6720 + 58 + 16 (E3.3: 6793 = 6719 + 58 + 16; E3.2:
+6790 = 6716 + 58 + 16; E3.1: 6789; E2.7: 6788). When editing
 `RuntimeLibcalls.td` -- also `llvm\test\TableGen\RuntimeLibcallEmitter*.td`
 (5/5). When editing the `llvm/utils/UpdateTestChecks` scripts -- the
 `llvm\test\tools\UpdateTestChecks` set is entirely Unsupported on a Windows host
@@ -154,8 +165,11 @@ unstable -- run it separately. `TargetParserTests` (TripleTest 29/29) -- only
 when Triple is edited. Before fixating a step -- a sweep of all positive
 CodeGen/PDP11 tests with the verifier at -O0/-O1/-O2 x both pipelines + the
 "double syntax check" at -O2:
-`powershell -File R:\etc\temp\opencode\e31-sweep.ps1` (at E3.3: 144/144 runs,
-48/48 round-trip; at E3.2 -- 126/126 and 42/42).
+`powershell -File R:\etc\temp\opencode\e31-sweep.ps1` (at the E2.5 fix:
+150/150 runs, 50/50 round-trip; at E3.3 -- 144/144 and 48/48), and the hazard
+scan `e33-scan-hazard-all.ps1` (a flag-setting instruction between a compare
+and a Bcc in the asm of every positive test x -O0/-O1/-O2 x both pipelines;
+since the E2.5 fix it must stay at 0: 150/150 runs, 0 hazards).
 
 **RUN-line template for a CodeGen test** (mandatory since E2.7: both pipelines
 x -O0/-O2, MachineVerifier, double syntax check; for EIS paths -- additional
@@ -173,6 +187,13 @@ RUN lines with `"-mattr=+eis"` / `-mcpu=vm1g` and their own prefix):
 ; RUN: llvm-mc -triple=pdp11-unknown-none-elf -filetype=obj -o %t.o %t.s
 ; RUN: llvm-objdump -d -r %t.o | diff --strip-trailing-cr - %t.dis
 ```
+MIR criteria in a test (since the E2.5 fix, `cmp-branch.ll`): the same RUN
+lines with `-stop-after=finalize-isel` (right after ISel) and
+`-stop-after=pdp11-expand-brcc` (after the last pass; the name is the same
+in both pipelines) and `--check-prefix=MIR`/`EXP`; the dump is a YAML
+machine function (`name: fn`, `bb.N (...)`, two leading spaces; sec. 5 item
+116). A test with branching on a compare pins the adjacency of the compare
+and its branch with CHECK-NEXT and must keep the hazard scan at 0.
 
 **PITFALLS:**
 1. After editing `PDP11BaseInfo.h` ninja does NOT rebuild the dependent TUs
@@ -195,9 +216,11 @@ RUN lines with `"-mattr=+eis"` / `-mcpu=vm1g` and their own prefix):
    0xC0000139, ENTRYPOINT_NOT_FOUND). Editing
    `llvm/include/llvm/IR/RuntimeLibcalls.td` rebuilds almost everything (~575
    steps) -- that is why all libcall names are registered in one go (E3.1).
-6. File style: `PDP11-STATE.md` -- CRLF without BOM; the target's `PDP11.md` and
-   `README.md` -- LF without BOM (everything is LF in the git index,
-   `core.autocrlf=true`) -- do not change.
+6. File style: `PDP11-STATE-EN.md` -- CRLF without BOM (like the frozen
+   `PDP11-STATE.md`); the target's `PDP11.md` and `README-EN.md` -- LF
+   without BOM (everything is LF in the git index,
+   `core.autocrlf=true`) -- do not change; after `git stash pop` the
+   working copies become CRLF -- normalize again (sec. 5 item 117).
 
 ---
 
@@ -586,11 +609,16 @@ build).
 4. **analyzeBranch: a terminator that is not a branch (RET) -> "not analyzable"**
    (sec. 5 item 56).
 5. **Flags:** every form that sets flags -- `Defs = [PSW]`; the one reading flags --
-   `Uses = [PSW]` (Bcc; in E3 -- ADC/SBC/ROL/ROR/SXT, sec. 4). CMP and Bcc in the
-   same block, nothing flag-related between them; the SELECT_cg diamond -- both phi
-   predecessors are FRESH flag-free blocks (RegAllocFast spills `MOV_mr` set N/Z and
-   may land between CMP and Bcc, sec. 5 item 60). The COPY pseudo does not declare
-   PSW -- use real forms (MOV_rr) inside a flag chain.
+   `Uses = [PSW]` (Bcc; in E3 -- ADC/SBC/ROL/ROR/SXT, sec. 4). "Compare +
+   branch" exists in MIR only as ONE pseudo-terminator BRCC_* until the last
+   pass before emission (the E2.5 fix, sec. 3.11): never select CMP/TST/BIT
+   and Bcc as two separate instructions -- a phi copy or a spill would get
+   between them (MOV sets N/Z). A phi predecessor MAY contain a BRCC (the
+   copies are inserted before the pseudo; the history of the select diamond
+   and the RegAllocFast spills -- sec. 5 item 60); a new diamond (select, a
+   multiword compare) must not be created inside a call sequence (open
+   defect (b), sec. 3.11). The COPY pseudo does not declare PSW -- use real
+   forms (MOV_rr) inside a flag chain.
 6. Two-address RMW forms: `Constraints = "$src1 = $dst"`.
 7. A new CodeGen form = an InstrMapping row (PDP11MCRel) + a case in MCInstLower +
    the size in getInstSizeInBytes (if the form survives ISel).
@@ -757,9 +785,9 @@ build).
   E3.2, except the known `call.ll` -O2). Verification: CodeGen/PDP11
   29/29; 9 sets -- 1141; extended -- 5652; sweep 144/144 + 48 round-trips;
   the user's build and the replay stand -- sec. 6.
-- **THE E2.5 DEFECT FOUND IN E3.3 (not fixed -- outside the step;
-  CRITICAL: silently wrong code): phi copies between the compare and the
-  conditional branch.** `llvm::findPHICopyInsertPoint`
+- **THE E2.5 DEFECT FOUND IN E3.3 (FIXED in the next step -- sec. 3.11; the
+  text below is the record of how it was found; CRITICAL: silently wrong
+  code): phi copies between the compare and the conditional branch.** `llvm::findPHICopyInsertPoint`
   (PHIEliminationUtils.cpp) places the copy of the PHI source before the
   first TERMINATOR of the predecessor block; in our target CMP/TST/BIT are
   not terminators -> the copy ends up between the compare and the `Bcc`, and
@@ -802,7 +830,167 @@ build).
   in copyT/copyF (the MSP430 Select16 canon) fix only select (a PHI in a
   general CFG remains); "sinking CMP towards the branch" post-RA breaks when
   the copy corrupts a register operand of the compare (`tst R2; mov R0, R2;
-  bcc`).
+  bcc`). -- Implemented in the next step (sec. 3.11; three deliberate
+  deviations from this sketch).
+
+### 3.11 Results of the E2.5 fix -- "compare + branch" as one pseudo-terminator (what has been built)
+
+- **Target code only, no new legalization actions, no common LLVM code.**
+  The cause (sec. 3.10): `findPHICopyInsertPoint` returns the FIRST
+  TERMINATOR of the predecessor block, CMP/TST/BIT were not terminators ->
+  `CMP; COPY; Bcc`, and after RA the copy is a MOV that sets N/Z. The fix
+  makes the pair inseparable by construction: in MIR there is no separate
+  compare instruction until the last pass before emission.
+  - **The ISD nodes** (`PDP11InstrCodeGen.td`): the node `PDP11ISD::CMP`
+    with glue is GONE. The compared values are operands of the consumer:
+    `BR_CC` = (Chain, Dest, TargetCC, LHS, RHS), `SELECT_CC` = (TrueV,
+    FalseV, TargetCC, LHS, RHS); `EmitCMP` (LowerBR_CC/LowerSETCC/
+    LowerSELECT_CC) only swaps a constant into the source and returns the
+    TargetCC -- the opcode of Bcc_cg. The priority of the forms is the old
+    one (the constant 0 -> TST/BIT before the register forms; `and_su` --
+    the predicate hasOneUse).
+  - **Selection**: `BRCC_rr`, `BRCC_ir`, `BRCC_r` (TST), `BRBIT_rr`,
+    `BRBIT_ir` -- isBranch + isTerminator, Uses = Defs = [PSW]; operands:
+    $cc (the opcode of Bcc_cg), the compare operands in the hardware order
+    "source, destination", the MBB label. Any copy (PHIElimination,
+    `TailDuplicator::appendCopies`, the spills of the register allocator)
+    is inserted BEFORE the first terminator, i.e. before the compare.
+  - **select**: five pseudos `SELECT_cg_rr`, `SELECT_cg_ir`, `SELECT_cg_r`,
+    `SELECT_cg_bit_rr`, `SELECT_cg_bit_ir` (the same operands plus the two
+    values); the custom inserter builds the same diamond, but its branch
+    is the same `BRCC_*`. When Early Tail Duplication removes the empty
+    copyT block, the phi copy of the true value lands before the BRCC --
+    before the compare.
+  - **The forms `CMP_rr`, `CMP_ir`, `TST_r`, `BIT_rr`, `BIT_ir` and all
+    `Bcc_cg` have no patterns any more**: only the expansion produces them
+    (they keep `PDP11MCRel`, the sizes and the MC lowering).
+  - **The branch interface** (`PDP11InstrInfo`): `analyzeBranch` returns
+    Cond = {Bcc, the compare form, the operands of the compare} (Cond[0] is
+    still the Bcc opcode -- the convention of E2.3; `reverseBranchCondition`
+    changes only it); `insertBranch`/`removeBranch` build/remove the
+    terminator AS A WHOLE (the compare stays with its branch; the registers
+    of the operands are still live there); the size of the pseudo is 4
+    bytes (6 for the forms with an immediate) -- in `getInstSizeInBytes`
+    and in the byte counters of both functions; `isBranchOffsetInRange`
+    subtracts the compare (the pass measures BrOffset from the START of the
+    instruction, and Bcc is at its end); `getBranchDestBlock` -- the last
+    explicit operand. The path "bare Bcc/Bcc_cg, Cond = {opcode}" is kept
+    (MC consumers, the future selection of SOB).
+  - **The expansion** -- the pass `PDP11ExpandBRCC` (`PDP11ExpandBRCC.cpp`,
+    the name `pdp11-expand-brcc` in both pipelines: legacy --
+    `PDP11PassConfig::addPreEmitPass2`; new --
+    `PDP11CodeGenPassBuilder::addPreEmitPass2` + a row in
+    `PDP11PassRegistry.def`; the body --
+    `PDP11InstrInfo::expandCompareBranch`): BRCC_* -> "CMP/BIT/TST +
+    Bcc_cg" in place. It is the LAST pass that touches instructions:
+    BlockPlacement, BranchFolder (tail merging after the placement) and
+    BranchRelaxation still see the fused form.
+- **Deviations from the sketch of sec. 3.10** (all three are deliberate):
+  1. not a pseudo "with the operands of the compare" selected next to a
+     separate CMP node, but the compare operands travelling in the consumer
+     nodes -- no dependence on the adjacency of two instructions, no glue;
+  2. Cond = {Bcc, the compare form, the operands}, not "the compare opcode
+     first": Cond[0] stays the Bcc (the asserts and the E2.3 convention);
+  3. the expansion is in `addPreEmitPass2`, NOT in `expandPostRAPseudo`:
+     in LLVM 23 ExpandPostRAPseudos runs BEFORE the second scheduler,
+     BlockPlacement (+ BranchFolder after the placement) and the target
+     BranchRelaxation (sec. 5 item 112). With the early expansion the pair
+     would again exist separately for the layout passes (tail merging would
+     carry a Bcc away without its compare into a separate block -- valid,
+     but again two instructions that a new pass could separate).
+- **Why it is enough** (what else could set flags between the pair): the
+  schedulers cannot -- the pair is one instruction; the register allocator
+  inserts reloads at the use, i.e. before the pseudo; `BranchFolder::
+  HoistCommonCode` was checked separately (the probe `e25fix-hoist.ll`) --
+  it is NOT a source of the defect: Bcc has an IMPLICIT REGISTER use of
+  PSW, so `findHoistingInsertPosAndDeps` recognizes the flag-setting
+  instruction before a conditional branch and does not separate them (a
+  false alarm that was checked before being written down). The branch
+  itself (BR/JMP) does not touch flags.
+- **Tests** (the RUN-line template):
+  - `cmp-branch.ll` (new, 13 functions, 14 RUN lines): a phi on the
+    taken/fallthrough edge, signed/unsigned compares, a compare with a
+    constant, a bit test, an i32 phi (two copies), a loop with phis, select
+    under pressure, a select of loaded values, a select on a bit test and
+    on a constant -- in every function the compare and its branch are
+    adjacent (CHECK-NEXT/OPT-NEXT), every phi copy/spill stands before the
+    compare. MIR (`-stop-after=finalize-isel`, both pipelines): BRCC_r /
+    BRBIT_ir with their operands; in the whole module after ISel there is
+    not a single CMP/TST/BIT nor Bcc_cg (MIR-NOT with a regex over the
+    whole dump). EXP (`-stop-after=pdp11-expand-brcc`): the pair is back,
+    adjacent. OBJ: the encodings of the four forms and of Bcc.
+    **Negative control**: on the user's build with the E3.3 code 9 of the
+    14 RUN lines fail (the adjacency at -O0/-O2, OBJ, MIR, EXP); the
+    service ones (asm/obj/mc/diff) pass.
+  - `call.ll: farloop` (-O0) -- the pinned wrong sequence is replaced: the
+    phi copies of the loop counters (`mov R0, R3` and two spills) stand
+    BEFORE `cmp R0, R1; bge`; the OBJ offsets changed (the function grew by
+    12 bytes -- the price of the correct order at -O0: the phi copy of the
+    counter now precedes the compare, so RegAllocFast can no longer let the
+    copy reuse the register of the compare operand).
+  - `i64.ll: press` (-O2) -- R2 and R5 swapped and one spill moved (the
+    greedy allocator: the compare no longer occupies a slot of its own, so
+    the weights of the live ranges changed); re-pinned from the tool
+    (`e25fix-repin.py`).
+  - `branches.ll: while` (-O2, not pinned in the test): the loop header
+    became one instruction shorter (`mov; BRCC_ir` instead of `mov; cmp;
+    bcc`), fell under the tail-duplication threshold (TailDupSize = 2) and
+    is duplicated into both predecessors: a guard at the entry and an
+    inverted `ble` on the back edge instead of `br` -- one branch less per
+    iteration. The -O0 output of the test did not change.
+- **Verification**: the reproducers `e33-phi.ll` (-O0) and `e33-sel.ll`
+  (-O2) -- `tst; beq` / `cmp; bcs` / `tst; beq` adjacent in both pipelines;
+  the hazard scan over all the positive tests -- 150/150 runs, 0 hazards
+  (before the fix: `call.ll: farloop` -O0). A comparison of the asm of all
+  the tests with the outputs of the E3.3 control build saved by the replay
+  stand (`e25fix-asmcmp.py`, 96 variants): 90 are identical, in 6 only
+  three functions differ (`farloop` -O0, `press` -O2, `while` -O2 -- both
+  pipelines; legacy and the new PM give the same result). CodeGen/PDP11
+  30/30; 9 sets -- 1142 = 1086 + 55 + 1; extended -- 5652; sweep 150/150 +
+  50 round-trips; the user's build -- sec. 6. An extra probe outside the
+  regression -- 44 files with debug info of `llvm/test/DebugInfo/X86/dbg*`
+  x -O0/-O2 x both pipelines (176 runs, `e25fix-extra.ps1`): 127 are
+  compiled, 36 are honest refusals, 13 are not ours (byte loads -- E3.6;
+  the module verifier of three of those files; one verifier failure --
+  open defect (b)); the classification is THE SAME before and after the
+  fix (checked on the E3.3 build).
+- **Open defects found on the way (both existed BEFORE the fix -- checked
+  on the E3.3 build; NOT fixed here -- outside the step; a separate step
+  is recommended BEFORE E3.4/E3.5, which will build new diamonds):**
+  - **(a) A crash (an honest fatal) on select of i32/i64 stack-passed
+    arguments at -O1/-O2/-O3** (both pipelines; -O0 is not affected).
+    Reproducers: `e25fix-sel32.ll`, `e25fix-sel32a.ll`, `e25fix-sel64a.ll`.
+    Mechanism: DAGCombiner pushes the select through the two loads
+    (`load(select c, @b, @c)`); the addresses are FrameIndex and
+    `add nuw FrameIndex, 2`; the pattern of ADDframe
+    `(add frameindex:$fi, imm)` takes the FrameIndex NODE directly as an MI
+    operand, and then `selectFrameIndexValue` (the same FrameIndex is also
+    needed as a VALUE by the select) morphs that node into
+    `ADDframe fi, 0` -- the first instruction turns into
+    `ADDframe %vreg, 2` WITHOUT a FrameIndex operand: PEI does not
+    eliminate it, in the AsmPrinter -- "MachineInstr without a CodeGenToMC
+    entry". Pinned in `unsupported.ll` (SEL32ARG). Variants with globals,
+    allocas and pointers are compiled normally. Fix proposal: in the
+    pattern of ADDframe take a FRESH target frame index (an `SDNodeXForm`
+    like `inv16imm_XFORM`: `CurDAG->getTargetFrameIndex(...)`, as SelectAddr
+    does) or select `add fi, imm` in C++; alternatively teach the expansion
+    of ADDframe the form with a register base ("MOV_rr; ADD_ir").
+  - **(b) A MachineVerifier failure when a select diamond sits inside a
+    call sequence**: `-O2 -verify-machineinstrs` on
+    `llvm/test/DebugInfo/X86/dbg-value-no-crash.ll` (legacy; in the new PM
+    the verifier runs only at the end, after PEI removed the pseudos):
+    "Call frame size on entry does not match value computed from
+    predecessor" x 60. Mechanism: the scheduler places the SELECT between
+    CALLSEQ_START and the CALL (its value is an argument of the call), the
+    custom inserter splits the block there -- ADJCALLSTACKDOWN remains in
+    the first block, ADJCALLSTACKUP is in the merge block, which has one
+    more predecessor; with a reserved call frame the final code is correct
+    (PEI removes both pseudos), i.e. this is a verifier failure, not wrong
+    code. Fix proposal: in the inserter of the select diamond, when the
+    pseudo lies inside a call sequence, duplicate the head of the sequence
+    (from ADJCALLSTACKDOWN up to the pseudo) into both arms of the diamond;
+    to be decided in the same step as (a) -- it is also where E3.5 will
+    touch the select.
 
 ---
 
@@ -816,10 +1004,11 @@ build).
 > EIS/FIS control), sec. 12 (branches, SOB), sec. 1.4 (flags,
 > model-dependent forms). **Execution: E3.1-E3.2 completed 2026-12-16
 > (results -- sec. 3.8, sec. 3.9), E3.3 -- 2026-12-17 (results -- sec. 3.10;
-> status and deviations -- at the beginning of each step); the next step --
-> only on the user's explicit instruction; proposal: first a separate fix
-> step for the E2.5 defect "phi-copies between CMP and Bcc" (sec. 3.10) --
-> E3.4/E3.5 are built on it.**
+> status and deviations -- at the beginning of each step), the E2.5 fix --
+> 2026-12-17 (results -- sec. 3.11); the next step --
+> only on the user's explicit instruction; proposal: first a separate
+> step for the two open select defects (sec. 3.11, "Open defects") -- they
+> are what E3.4/E3.5 will build on.**
 
 ### 4.1 Rules for executing the stage
 
@@ -1206,7 +1395,9 @@ arrive through the generic word-wise splitting.
    **FOUND (critical, outside the step):** the E2.5 defect -- a phi copy
    between CMP and Bcc; wrong code is pinned in the suite, `call.ll: farloop`
    -O0; reproducers and the fix proposal -- sec. 3.10, sec. 5 item 107. The
-   new tests of the step do not contain the defect.
+   new tests of the step do not contain the defect. (FIXED in the next
+   step -- sec. 3.11; the "without select" limitation of the pressure tests
+   is no longer needed.)
    **Left to the owners:** E3.4/E3.5 -- i32/i64 comparisons (branching on
    fcmp; the overflow bit of `llvm.{u,s}add/sub.with.overflow` i32/i64 --
    the value already compiles); E3.6 -- `sext i8 -> i16`, byte load/store;
@@ -1264,10 +1455,18 @@ sec. 7.4).
   getSetCCInverse and getSetCCSwappedOperands (sec. 5 item 59).
 - A constant in the RHS -> `CMP_ir` word-wise (`cmp #hi; bne Lfalse; cmp #lo;
   ...`).
-- Expansion: the intermediate blocks after thisMBB (the SELECT_cg canon -- the
-  layout successor, correct successor lists, the terminators BR_cg/Bcc_cg); the
-  compare blocks -- without PHI (the invariant of sec. 3.7 item 5): a phi
-  predecessor must not contain CMP+Bcc.
+- Expansion (updated by the E2.5 fix, sec. 3.11): the intermediate blocks
+  after thisMBB (the SELECT_cg canon -- the layout successor, correct
+  successor lists, the terminators BR_cg/... ); EVERY compare block ends with
+  a pseudo-terminator BRCC_*: the words are compared from the high one down,
+  each block is "BRCC_<cc> a_i, b_i, <the next compare block or the target>"
+  (the forms: the high word -- a signed Bcc, the others -- unsigned, sec.
+  7.4); a phi predecessor may contain a BRCC (the copies are inserted before
+  the pseudo) -- the "compare blocks without PHI" requirement is no longer
+  needed. The custom inserter runs in FinalizeISel (SSA): new blocks go
+  after thisMBB, the two-address forms -- with different dst/src vregs
+  (sec. 3.7 item 2); the diamonds must not be created inside a call sequence
+  (open defect (b), sec. 3.11 -- to be fixed before this step).
 - Remove the fatal from LowerOperation(BR_CC) and ReplaceNodeResults(BR_CC)
   (SETCC -- E3.5).
 - Tests: sections of `i32.ll`/`i64.ll`: 10 conditions x {reg,reg}, {reg,imm} x
@@ -1281,8 +1480,11 @@ sec. 7.4).
 **Follow-up work:** icmp/select_cc with wide operands as VALUES.
 - LowerSETCC (wide operands) -> the node `SETCC_WIDE` + a custom inserter: the
   same compare sequence, and at the end a diamond: "true" -> `mov #1, R`,
-  "false" -> `clr R`, merged in merge; BOTH phi predecessors -- FRESH flag-free
-  blocks (sec. 5 item 60).
+  "false" -> `clr R`, merged in merge. The branch of the diamond is the same
+  BRCC_* (the E2.5 fix, sec. 3.11): the phi copies land before the pseudo,
+  extra "fresh" blocks are not needed (the former requirement -- sec. 5 item
+  60); the diamond must not be created inside a call sequence (open defect
+  (b), sec. 3.11 -- fix it before this step).
 - LowerSELECT_CC with a wide condition (the result is i16 or i32/i64) ->
   `SELECT_CC_WIDE`: the compare + a diamond of values (words / pairs of words).
 - SELECT i32/i64: generic Expand -> two SELECT_CC i16 with the SAME condition
@@ -1545,15 +1747,20 @@ types") does not depend on it.
 - **Two-addressness + custom inserter:** tied operands -- DIFFERENT vregs
   dst/src (sec. 3.7 item 2, sec. 5 item 91); a closed `X = OP X` in the MIR
   is a sign of a copy pattern (sec. 5 item 54).
-- **PHI copies and CMP+Bcc (the E2.5 defect, sec. 3.10):** PHIElimination
-  places the copy before the FIRST TERMINATOR of the predecessor; CMP/TST/BIT
-  are not terminators -> the copy gets between the compare and the branch;
-  after RA it is a MOV (it sets N/Z). Early Tail Duplication at -O1/-O2
-  removes the "fresh" copyT block of the SELECT_cg diamond. Run every new
-  test with branching on a compare through `e33-scan-hazard.ps1` (a
-  flag-setting instruction between tst/cmp/bit and Bcc); until the fix (a
-  separate step) do NOT pin such a sequence with CHECK lines (that is how
-  `call.ll: farloop` got into the suite).
+- **A flag consumer must stay fused with its producer (the E2.5 defect is
+  FIXED, sec. 3.11 -- the rule remains):** "compare + branch" is ONE
+  pseudo-terminator BRCC_* until the last pass; never select CMP/TST/BIT and
+  Bcc separately (PHIElimination places the copies before the FIRST
+  TERMINATOR, and any flag-setting copy between a separate CMP and a Bcc is
+  silently wrong code on the PDP-11 -- MOV sets N/Z). In a new test with
+  branching on a compare pin the adjacency with CHECK-NEXT and run
+  `e33-scan-hazard-all.ps1` (it must stay at 0 hazards). The same class of
+  hazard for the FUTURE flag chains (the diamonds of E3.4/E3.5, SXT after
+  TST, the E4 optimizations): a flag-producing instruction and its consumer
+  must be either one pseudo until the last pass, or a pair of "fresh" blocks
+  that no generic pass touches -- "two instructions in one block" is NOT
+  enough. A select diamond must not be created inside a call sequence (open
+  defect (b), sec. 3.11).
 - **The classes GR16Odd/GR32Pair:** small classes -> pressure; tied with
   different classes -- the matcher inserts a copy; pairs require
   copyPhysReg/spills and verifier checks; with FP, R5 and R4_R5 are
@@ -1586,7 +1793,8 @@ types") does not depend on it.
 | RMW memory as an operand (ADD_rm...), CMP/TST/BIT over memory, byte RMW in memory (rmw-i8.ll), the register patterns INC/DEC/CLR | register forms | E4 | sec. 9 |
 | atomics (AtomicLoad/Store i16 -> MOV; RMW atomics; `__sync_*`; setMaxAtomicSizeInBitsSupported(16)) | "Cannot select" | E4 | sec. 7.4 |
 | neg i32/i64 with a COM/INC chain (for now "0 - x" is the general SUB form with two "mov #0" and a copy); cttz i32/i64 with a single libcall; select and the overflow intrinsics of i32/i64 -- a target optimization; dead loads at -O0 | generic chains (correct, long); the ADD forms with a constant (`ADD32I`/`ADD64I`) were made in E3.3 | E4 (candidates) | -- |
-| **DEFECT (not "not done"): a phi copy between CMP and Bcc -- silently wrong code** (`br` into merge with a PHI at -O0, select under pressure at -O1/-O2; `call.ll: farloop` -O0 is pinned in the suite) | reproducers `e33-phi.ll`, `e33-sel.ll`; the detector `e33-scan-hazard.ps1` | the fix is a separate step BEFORE E3.4 (the proposal -- sec. 3.10) | sec. 3.7 item 5 |
+| **OPEN DEFECT (a), pre-existing, found in the E2.5 fix: select of i32/i64 stack-passed arguments at -O1+ -- a crash (an honest fatal)**: `ADDframe %vreg, 2` without a FrameIndex operand (the ADDframe pattern takes the FrameIndex node directly; `selectFrameIndexValue` then morphs the same node into a value) | reproducers `e25fix-sel32.ll`, `e25fix-sel64a.ll`; pinned in `unsupported.ll` (SEL32ARG) | a separate step BEFORE E3.4/E3.5 (the proposal -- sec. 3.11) | sec. 3.11 |
+| **OPEN DEFECT (b), pre-existing, found in the E2.5 fix: a select diamond inside a call sequence -- a MachineVerifier failure** ("Call frame size on entry does not match value computed from predecessor"; -O2, legacy pipeline, with `-verify-machineinstrs`); the final code is correct (a reserved call frame) | `llvm/test/DebugInfo/X86/dbg-value-no-crash.ll -O2 -verify-machineinstrs` | the same separate step as (a), BEFORE E3.4/E3.5 (the proposal -- sec. 3.11) | sec. 3.11 |
 | the full addressing modes (X(R) with a symbolic offset, deferred indirection, @(R)+), auto-increment/decrement, folding a spill into an operand, folding a copy of SP before the outgoing arguments | modes 0/1/6/27/37 | E4 | sec. 9, sec. 10 |
 | varargs (va_start/va_arg), tail calls, interrupt, replacing SOB -> DEC+BNE via BranchRelaxation | fatal / a normal call | E5 | sec. 7.7-7.9, sec. 12 |
 | calling conventions other than ccc/fastcc; inline asm with constraints; FIS builtins (llvm.pdp11.fadd...) | fatal / an AsmPrinter error | E6 | sec. 13, sec. 11 |
@@ -1594,7 +1802,6 @@ types") does not depend on it.
 | LLDB | -- | E8 | sec. 16 |
 | C++ exceptions (invoke/landingpad/resume) | OUTSIDE THE SPEC'S SCOPE (sec. 14.2) -- an honest fatal | -- (the customer's decision) | sec. 14.2 |
 | a frame > 64K | an honest fatal (a hardware limit) | -- | sec. 7.3 |
-| **DEFECT (not "not done"): a phi copy between CMP and Bcc -- silently wrong code** (`br` into merge with a PHI at -O0, select under pressure at -O1/-O2; `call.ll: farloop` -O0 is pinned in the suite) | reproducers `e33-phi.ll`, `e33-sel.ll`; the detector `e33-scan-hazard.ps1` | the fix is a separate step BEFORE E3.4 (the proposal -- sec. 3.10) | sec. 3.7 item 5 |
 
 ### 4.6 History of the E1 and E2 plans (closed; details -- PDP11.md sec. 20 and git)
 
@@ -2432,8 +2639,8 @@ into account in sec. 3.7 and sec. 5):
      file gets MIXED line endings (LF fragments in a CRLF file) -- normalize
      (`e33-eol.ps1 -Path <file> -Eol crlf|lf`), check with `git ls-files
      --eol`.
-107. **DEFECT E2.5 (found in E3.3): a phi copy between the compare and the
-     branch.** `llvm::findPHICopyInsertPoint` (PHIEliminationUtils.cpp)
+107. **DEFECT E2.5 (found in E3.3, FIXED -- sec. 3.11, lessons 111-120): a
+     phi copy between the compare and the branch.** `llvm::findPHICopyInsertPoint` (PHIEliminationUtils.cpp)
      returns `MBB->getFirstTerminator()` -- the copy is placed before the
      first terminator of the predecessor; in our target CMP is not a
      terminator, while Bcc is -> `CMP; COPY...; Bcc`; after RA COPY =
@@ -2453,7 +2660,9 @@ into account in sec. 3.7 and sec. 5):
      bcc` (the copy corrupts an operand of the compare). The proposal is in
      sec. 3.10 (CMP+Bcc as one pseudo until post-RA, or isTerminator on the
      compare form used for branches + analyzeBranch via Cond with the compare
-     operands).
+     operands). FIXED -- sec. 3.11: the compare operands travel in the
+     consumer nodes, and "compare + branch" is one pseudo-terminator until
+     the last pass before emission.
 108. **Flag chains and the scheduler:** the pair "def PSW -> use PSW" cannot
      be broken by a flag-setting instruction: for a later (in program order)
      instruction X with a def PSW there is an anti-dependence on the use in
@@ -2477,6 +2686,99 @@ into account in sec. 3.7 and sec. 5):
      have remained as holes in `let`); anchors in specs are short ASCII
      substrings (`E3\.2: 1138`), not "word for word" ones with Cyrillic;
      there is no `\K` in .NET regexes.
+111. **The E2.5 fix -- a flag consumer is fused with its producer as ONE
+    pseudo-terminator** (`BRCC_*`, sec. 3.11). What the generic passes
+    expect of such an instruction (checked in the LLVM 23 code): it must
+    have `isBranch` + `isTerminator` and NOT `isBarrier` (then
+    `isConditionalBranch()` works for BranchRelaxation, TailDuplicator
+    and BranchFolder); `analyzeBranch` may return a Cond of any length
+    with register operands (TailDuplicator::duplicateSimpleBB, BranchFolder
+    and MachineBasicBlock::updateTerminator pass it opaquely to
+    `insertBranch`); tail merging compares instructions with
+    `isIdenticalTo` -- a fused BRCC is compared as a whole; PHI copies
+    (`findPHICopyInsertPoint`) and `TailDuplicator::appendCopies` go
+    before `getFirstTerminator()`. A new pseudo that reaches the
+    AsmPrinter is caught by MCInstLower with the honest "without a
+    CodeGenToMC entry".
+112. **The pass order decides WHERE a pseudo may be expanded.** LLVM 23:
+    RA -> PEI -> MachineLateOptimization (BranchFolder, TailDuplicate,
+    MachineCopyPropagation) -> ExpandPostRAPseudos -> PostRAScheduler ->
+    BlockPlacement (+ BranchFolder after the placement) -> the target's
+    `addPreEmitPass` (BranchRelaxation) -> ... -> `addPreEmitPass2` ->
+    AsmPrinter. `expandPostRAPseudo` expands BEFORE the layout passes;
+    what must stay one instruction for them (our CMP+Bcc) is expanded in
+    `addPreEmitPass2` (both pipelines: `PDP11PassConfig::addPreEmitPass2`,
+    `PDP11CodeGenPassBuilder::addPreEmitPass2`). In the legacy pipeline
+    the MachineVerifier runs after every pass (including after
+    `addPreEmitPass`); in the new PM -- once at the very end.
+113. **A pass of the target for BOTH pipelines** (the canon -- the
+    wrappers of the AsmPrinter): the class `PassInfoMixin<XPass>` with
+    `PreservedAnalyses run(MachineFunction &, MachineFunctionAnalysisManager
+    &)` is declared in `PDP11.h`; the legacy part is an anonymous
+    `MachineFunctionPass` with `INITIALIZE_PASS(XLegacy, "x-name", ...)` +
+    `createXPass()` + `initializeXLegacyPass(PR)` in
+    `LLVMInitializePDP11Target`; for the new PM a row
+    `MACHINE_FUNCTION_PASS("x-name", XPass())` in `PDP11PassRegistry.def`.
+    Then `-stop-after=x-name` works in BOTH pipelines (in the legacy one
+    only if the initializer was called). The header is `llvm/PassRegistry.h`
+    (NOT `llvm/Pass/PassRegistry.h`); `INITIALIZE_PASS` lives in
+    `llvm/InitializePasses.h`. `PassInfoMixin::name()` is derived from the
+    class name (`getTypeName`) -- no `name()` of its own is needed.
+114. **`MachineOperand` has no `operator==`** (only `isIdenticalTo`, which
+    ignores kill/renamable) -- `SmallVector<MachineOperand>` cannot be
+    compared with `==` (C3889 in `std::equal`); a loop over
+    `isIdenticalTo` is needed (`isSameBranchCond`).
+115. **insertBranch builds the instruction from Cond: what is NOT an
+    operand of the instruction must not get into it.** With Cond =
+    {Bcc, the compare form, the operands} the first version added ALL of
+    Cond to the BRCC -- after Early Tail Duplication (`duplicateSimpleBB`
+    = removeBranch + insertBranch) the MIR showed
+    `BRCC_r 359, 491, %0, %bb.2` (the form 491 = TST_r became an operand)
+    and MachineSinking died on the assert `isMBB()`. Rule: after changing
+    the representation of branches, look at the MIR after EVERY pass that
+    re-creates them (`-print-after-all`: Early Tail Duplication,
+    BranchFolder, BlockPlacement), not only after ISel.
+116. **The MIR of `-stop-after=<pass>` is a YAML dump** (`name: fn`,
+    `bb.N (...)`, every line is indented by two spaces), not the
+    `# Machine code for function` of `-print-after-all`; a blank line
+    inside a body consists of two spaces -- FileCheck's `-EMPTY` does not
+    accept it (it matched only a really empty line far away), so after a
+    blank line use `CHECK:`, not `CHECK-NEXT:`.
+117. **PowerShell `>` of the stdout of a native tool RE-ENCODES the text**
+    (UTF-16/cp866): `clang-format.exe f > out.cpp` + Copy-Item over the
+    source produced a "binary" file (noticed by a byte count and
+    `git ls-files --eol`). Never redirect the output of tools over
+    sources: use subprocess (bytes: `e25fix-fmtfile.py`) or `cmd /c "a >
+    b"`. Related: `git stash push/pop` with `core.autocrlf=true` rewrites
+    the working copies with CRLF -- after a stash cycle normalize the EOLs
+    again (`e33-eol.ps1`) and check `git ls-files --eol`.
+118. **How to classify a newly found failure: ours or pre-existing?**
+    `git stash push --include-untracked` -> rebuild the control build
+    (1.5 min) -> run the probes -> `git stash pop` -> rebuild. That is how
+    both open defects of sec. 3.11 were shown to exist on the E3.3 code
+    (the crash on select of stack-passed i32, the verifier failure of a
+    select inside a call sequence), and the debug-info probe was shown to
+    classify identically before and after the fix.
+119. **The codegen consequences of fusing CMP+Bcc are visible in three
+    places** (sec. 3.11): -O0 -- the phi copy now stands BEFORE the
+    compare, and RegAllocFast can no longer let the copy reuse the
+    register of the compare operand (`farloop`: +12 bytes); -O2 -- a block
+    "mov; cmp; bcc" becomes "mov; BRCC" (one instruction shorter) and
+    falls under the tail-duplication threshold (TailDupSize = 2): the loop
+    header is duplicated into the predecessors (`branches.ll: while`);
+    -O2 in pressure tests the greedy allocator may swap registers (the
+    compare no longer occupies a slot of its own: `i64.ll: press`). All
+    three are correct; re-pin such tests from the tool.
+120. **Checked false alarms of this step (do not repeat):** `BranchFolder::
+    HoistCommonCode` is NOT a hazard for "cmp; bcc": Bcc has an implicit
+    REGISTER use of PSW, so `findHoistingInsertPosAndDeps` sees the
+    flag-setting instruction before a conditional branch and does not
+    separate them (the probe `e25fix-hoist.ll`). `MachineSinking` cannot
+    sink a terminator. The DAG scheduler cannot CREATE a hazard either:
+    the anti/output dependences on PSW keep a flag-setting instruction
+    out of the span between a CMP and its Bcc (item 108); only passes
+    that INSERT copies at fixed points can (PHIElimination, RA,
+    TailDuplicator).
 
 ---
 
@@ -2561,6 +2863,32 @@ into account in sec. 3.7 and sec. 5):
     -- a structural comparison with the Russian original (headings, code spans,
     numbers, lists); `en-heads.ps1`, `en-odd.ps1`. The `en-*` scripts serve the
     English documents.
+  - The E2.5 fix (2026-12-17; backup -- `...\e25fix-backup-20261217\`):
+    `e25fix-asmcmp.py` -- the asm of every test against the outputs of the
+    previous control build saved by the replay stand
+    (`e27-replay-<tag>\*.ctl.s`), per function (96 variants: 90 identical,
+    3 functions differ); `e25fix-fncmp.py --test --prefix --fn` -- one
+    function of a test against its pinned CHECK/OPT lines (a unified diff);
+    `e25fix-repin.py --test --fn --prefix [--dry]` -- re-pin ONE function of
+    a test from `update_llc_test_checks.py` (the rest of the file, incl.
+    the MIR/OBJ lines, is not touched; the regenerated RUN lines are run
+    first); `e25fix-negctl.ps1 -Bin` -- a negative control: the RUN lines
+    of `cmp-branch.ll` on ANOTHER build (the E3.3 one fails 9 of 14);
+    `e25fix-mir.ps1 -In -Stop -Fns` -- the MIR after a pass for the selected
+    functions (a YAML dump); `e25fix-extra.ps1 [-Dir] [-Pattern]` -- the
+    debug-info probe (44 files of `DebugInfo/X86/dbg*` x -O0/-O2 x both
+    pipelines: 127 compiled / 36 honest refusals / 13 not ours, the same
+    before and after); `e25fix-show.ps1` -- the asm of selected functions
+    of an .ll; probes `e25fix-hoist.ll` (the false alarm of HoistCommonCode),
+    `e25fix-sel32*.ll` (open defect (a)); `e25fix-fmtfile.py --file
+    [--apply]` -- a whole-file clang-format, byte-exact; `e25fix-patch.py`
+    -- an exact-text UTF-8 patcher with the spec format of `e26-patch.ps1`
+    (in Python; convenient for ASCII anchors taken from `read`, keeps the
+    EOL); `e25fix-cyrcheck.py` -- a sanity check of the sources after
+    patching/formatting (the lines with Cyrillic against HEAD,
+    U+FFFD/NUL/BOM); `e25fix-ins2.py` (insert a block after an anchor-regex
+    line) and `e25fix-replines.py` (replace a run of lines) -- for these
+    documents.
   - E3.1 probes (2026-12-16; they live in `R:\etc\temp\opencode` and in the
     backup copy, sec. 1): `e31-classify.ps1 [-Mode classify|cpp|verify
     -SetFile <f>]` -- classification of `DefaultRuntimeLibcallImpls` into
@@ -2579,7 +2907,9 @@ into account in sec. 3.7 and sec. 5):
   binaries by the stand above; byte-for-byte agreement with the control
   build can only be promised for -O0: at E2.7 74 of 76 asm/objects matched,
   at E3.1 -- 78 of 80 (RUN lines -- 224/224), at E3.2 -- 82 of 84 (RUN lines
-  -- 229/229), at E3.3 -- 94 of 96 (RUN lines -- 260/260, 29 tests): the
+  -- 229/229), at E3.3 -- 94 of 96 (RUN lines -- 260/260, 29 tests), at
+  the E2.5 fix -- 98 of 100 (RUN lines -- 276/276, 30 tests; the build:
+  40 steps, 0 warnings): the
   only difference is in call.ll at -O2 (farloop: a chain of independent
   "add" -- the same set of lines), the common scheduler gives a different
   order in Debug/clang64 and Release/MSVC; within each build it is
@@ -2598,9 +2928,16 @@ into account in sec. 3.7 and sec. 5):
   PDP11MCInstLower.cpp, README.md}`;
   `llvm/test/CodeGen/PDP11/{i32.ll, i64.ll, i64-carry.ll}` (new),
   `{i32-diag.ll, unsupported.ll}`; `PDP11-STATE.md`; `PDP11.md` (sec. 20).
-  No common LLVM code was touched in E3.3. Uncommitted as of 2026-12-17
-  (the English working documents, a separate commit): `PDP11-STATE-EN.md`
-  and `llvm/lib/Target/PDP11/README-EN.md` (new).
+  No common LLVM code was touched in E3.3. The English working documents
+  are committed: 04572b6c8ae2 ("PDP11 English states"). **Uncommitted as of
+  2026-12-17 -- the E2.5 fix** (awaiting the user's commit):
+  `llvm/lib/Target/PDP11/{PDP11InstrCodeGen.td, PDP11ISelLowering.h,
+  PDP11ISelLowering.cpp, PDP11InstrInfo.h, PDP11InstrInfo.cpp, PDP11.h,
+  PDP11TargetMachine.cpp, PDP11CodeGenPassBuilder.cpp,
+  PDP11PassRegistry.def, CMakeLists.txt}`, `PDP11ExpandBRCC.cpp` (new);
+  `llvm/test/CodeGen/PDP11/cmp-branch.ll` (new), `{call.ll, i64.ll,
+  unsupported.ll}`; `PDP11-STATE-EN.md`, `llvm/lib/Target/PDP11/README-EN.md`,
+  `PDP11.md` (sec. 20). No common LLVM code was touched here either.
 - **Common LLVM code touched in E2 and E3 (take it into account when
   updating the baseline, and as upstream candidates):**
   - `llvm/lib/CodeGen/UnreachableBlockElim.cpp` -- a fix of a common bug
@@ -2624,6 +2961,7 @@ into account in sec. 3.7 and sec. 5):
 - **Documents:** the working ones to update are this file
   (status/plan/lessons) and `llvm/lib/Target/PDP11/README-EN.md` (brief
   state and pointers); `PDP11.md` sec. 20 is the log (rows E1.4-E1.7,
-  E2.1-E2.7, E3.1-E3.3; further on -- one row per step). The frozen Russian
+  E2.1-E2.7, E3.1-E3.3, the E2.5 fix; further on -- one row per step). The
+  frozen Russian
   originals are `PDP11-STATE.md` and `llvm/lib/Target/PDP11/README.md`
   (state of 2026-12-17).

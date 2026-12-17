@@ -1,4 +1,5 @@
-//===-- PDP11ISelLowering.h - DAG Lowering интерфейс PDP-11 ------*- C++ -*-===//
+//===-- PDP11ISelLowering.h - DAG Lowering интерфейс PDP-11 ------*- C++
+//-*-===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -17,11 +18,13 @@
 //   * адреса — PDP11ISD::Wrapper (§7.4, паттерны MOV_ir «#sym» +
 //     SelectAddr в режимы 37/6);
 //   * load/store i16 — паттерны MOV_rm/mr/im + спиллы MOV_mr/rm.
-//   * ветвления (E2.5, §12/§7.6): BRCOND → Expand (генерик строит
-//     BR_CC из setcc), BR_CC i16 → Custom → EmitCMP (флаги CMP +
-//     TargetCC=опкод Bcc_cg) + PDP11ISD::BR_CC; SETCC вне ветвления
-//     и SELECT_CC → Custom → PDP11ISD::SELECT_CC → псевдо SELECT_cg
-//     (ромб — EmitInstrWithCustomInserter); SELECT i16 → Expand.
+//   * ветвления (E2.5, §12/§7.6; фикс дефекта E2.5): BRCOND → Expand
+//     (генерик строит BR_CC из setcc), BR_CC i16 → Custom → EmitCMP
+//     (константа — в источник; TargetCC=опкод Bcc_cg) + PDP11ISD::BR_CC
+//     с операндами сравнения → псевдо-терминатор «сравнение + ветвь»
+//     BRCC_* (узла CMP нет); SETCC вне ветвления и SELECT_CC → Custom →
+//     PDP11ISD::SELECT_CC → псевдо SELECT_cg_* (ромб —
+//     EmitInstrWithCustomInserter); SELECT i16 → Expand.
 //   * вызовы/возвраты/кадр (E2.6, §7.2/§7.3): CC-таблицы
 //     PDP11CallingConv.td (CC_PDP11/RetCC_PDP11); LowerFormalArguments —
 //     первый i16-аргумент в R0 (не vararg, не split/byval), остальное —
@@ -71,8 +74,9 @@ public:
   ///   * GlobalAddress/ExternalSymbol/BlockAddress — продюсеры
   ///     PDP11ISD::Wrapper (материал «#sym» — MOV_ir; сворачивание в
   ///     режимы адресации — SelectAddr);
-  ///   * BR_CC/SETCC/SELECT_CC i16 — сравнения (E2.5): EmitCMP →
-  ///     PDP11ISD::CMP + TargetCC, ветви/селект — целевые узлы;
+  ///   * BR_CC/SETCC/SELECT_CC i16 — сравнения (E2.5): EmitCMP → TargetCC,
+  ///     ветви/селект — целевые узлы с операндами сравнения
+  ///     (BRCC_*/SELECT_cg_*);
   ///   * SETCC/BR_CC i32/i64 — фатальная диагностика «до E3.4/E3.5»:
   ///     генерик-расщепление даёт нецелевые select_cc-деревья вместо
   ///     пословных CMP; ADD/SUB i32/i64 — ReplaceNodeResults (E3.3);
@@ -88,10 +92,11 @@ public:
   SDValue LowerExternalSymbol(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerBlockAddress(SDValue Op, SelectionDAG &DAG) const;
 
-  /// Ветвления/сравнения (E2.5, §12/§7.6): EmitCMP ставит флаги
-  /// (PDP11ISD::CMP, src−dst) и возвращает TargetCC — опкод Bcc_cg
-  /// (конвенция Cond[0]); BR_CC — ветвь, SELECT_CC — материализация
-  /// setcc (1/0) и select.
+  /// Ветвления/сравнения (E2.5, §12/§7.6; фикс дефекта E2.5): EmitCMP
+  /// сворачивает константу в источник и возвращает TargetCC — опкод Bcc_cg
+  /// (конвенция Cond[0]); узлы BR_CC/SELECT_CC несут операнды сравнения
+  /// (флаги src−dst поставит раскрытие BRCC_*); BR_CC — ветвь, SELECT_CC
+  /// — материализация setcc (1/0) и select.
   SDValue LowerBR_CC(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerSETCC(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerSELECT_CC(SDValue Op, SelectionDAG &DAG) const;
@@ -135,8 +140,9 @@ public:
   ///   * ADD32/ADD64/SUB32/SUB64 (и формы …I) → цепочки ADD/ADC и SUB/SBC
   ///     (E3.3, §7.4): перенос из младшего слова разносится по всем
   ///     старшим до прибавления следующего слова;
-  ///   * SELECT_cg → ромб CFG (MSP430-канон Select16): B<cc> → блок
-  ///     «истина», fallthrough — «ложь», слияние PHI.
+  ///   * SELECT_cg_* → ромб CFG (MSP430-канон Select16): BRCC_*
+  ///     «сравнение + B<cc>» → блок «истина», fallthrough — «ложь», слияние
+  ///     PHI.
   MachineBasicBlock *EmitInstrWithCustomInserter(MachineInstr &MI,
                                                  MachineBasicBlock *BB) const override;
 

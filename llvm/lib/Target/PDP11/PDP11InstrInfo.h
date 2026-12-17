@@ -1,4 +1,5 @@
-//===-- PDP11InstrInfo.h - инструкции PDP-11 (CodeGen) -----------*- C++ -*-===//
+//===-- PDP11InstrInfo.h - инструкции PDP-11 (CodeGen) -----------*- C++
+//-*-===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -12,6 +13,9 @@
 // (BR_cg/Bcc_cg + канонические), интерфейс BranchRelaxation (E2.5).
 // copyPhysReg — через MOV_rr (E2.3; источник может быть SP — E2.6) и
 // MOV_rsp («mov Rn,SP»); спилы в стек — MOV_mr/rm по X(SP) (E2.4).
+// Фикс дефекта E2.5: «сравнение + ветвь» — псевдо-терминаторы BRCC_*
+// (Cond = {Bcc, форма сравнения, операнды}); раскрытие перед эмитом —
+// expandCompareBranch (его вызывает PDP11ExpandBRCC).
 //
 //===----------------------------------------------------------------------===//
 
@@ -57,7 +61,9 @@ public:
   unsigned getInstSizeInBytes(const MachineInstr &MI) const override;
 
   //--- Ветви (§12). Условие Bcc кодируется ОПКОДОМ команды (BEQ/BNE/…),
-  // поэтому Cond = {imm опкод}; для SOB — {imm SOB, reg счётчика}.
+  // поэтому Cond = {imm опкод}; для SOB — {imm SOB, reg счётчика}; для
+  // псевдо-терминатора «сравнение + ветвь» (фикс E2.5) — {imm Bcc,
+  // imm форма сравнения, операнды сравнения} (Cond[0] — всегда Bcc).
   bool
   reverseBranchCondition(SmallVectorImpl<MachineOperand> &Cond) const override;
   bool analyzeBranch(MachineBasicBlock &MBB, MachineBasicBlock *&TBB,
@@ -72,17 +78,25 @@ public:
                         const DebugLoc &DL,
                         int *BytesAdded = nullptr) const override;
 
+  /// Фикс дефекта E2.5: раскрыть псевдо-терминатор «сравнение + ветвь»
+  /// (BRCC_rr/BRCC_ir/BRCC_r/BRBIT_rr/BRBIT_ir) на его месте в
+  /// «CMP/BIT/TST + Bcc_cg». false — MI не такого вида (ничего не менялось).
+  /// Вызывает PDP11ExpandBRCC — последний проход перед эмитом.
+  bool expandCompareBranch(MachineInstr &MI) const;
+
   //--- Интерфейс штатного BranchRelaxation (§12, этап E2.5).
   /// Диапазон ветви (§1.3): Bcc/BR — смещение 8 бит СО ЗНАКОМ в словах
   /// от PC+2: цель = ветвь + 2 + 2×offset, offset ∈ [−128, +127] →
   /// дистанция BrOffset (от НАЧАЛА ветви до цели) ∈ [−254, +256].
   /// JMP — любой (rel 67, слово со знаком); SOB (E3) — назад ≤126,
   /// вне диапазона — релаксация DEC+BNE (§12).
+  /// Для псевдо-терминатора «сравнение + ветвь» BrOffset меряется от
+  /// начала псевдо: проверка учитывает сравнение перед Bcc.
   bool isBranchOffsetInRange(unsigned BranchOpc,
                              int64_t BrOffset) const override;
 
   /// Цель ветви: операнд 0 (BR_cg/Bcc_cg/JMP_cg, канонические BR/Bcc),
-  /// операнд 1 (SOB — регистр-счётчик первый).
+  /// операнд 1 (SOB — регистр-счётчик первый), последний операнд (BRCC_*).
   MachineBasicBlock *getBranchDestBlock(const MachineInstr &MI) const override;
 
   /// Дальняя безусловная ветвь (fixupUnconditionalBranch): JMP_cg на

@@ -23,8 +23,10 @@ Stages E0 (architecture registration), E1 (MC layer) and E2 (minimal
 CodeGen) are complete; stage E3 (types i1/i8/i32/i64, shifts,
 multiplication/division, multiword comparisons) has started: steps E3.1
 (libcall names and fallback paths through libcalls), E3.2 (i16 logic:
-and/xor/not/bswap) and E3.3 (multiword ADD/SUB i32/i64) are done; the next
-steps follow the plan in `PDP11-STATE-EN.md` sec. 4.
+and/xor/not/bswap) and E3.3 (multiword ADD/SUB i32/i64) are done, and the
+critical defect E2.5 (a phi copy between the compare and the conditional
+branch) is fixed; the next steps follow the plan in `PDP11-STATE-EN.md`
+sec. 4.
 
 `llc` works in both pipelines (legacy and `-enable-new-pm`) at -O0..-O2:
 
@@ -33,7 +35,10 @@ steps follow the plan in `PDP11-STATE-EN.md` sec. 4.
   add/sub -- ADD/ADC and SUB/SBC chains (`PDP11.md` sec. 7.4), constant
   forms;
 - branching, comparisons, select, switch (as a chain of compares), the
-  stock BranchRelaxation;
+  stock BranchRelaxation; "compare + branch" is selected as ONE
+  pseudo-terminator (`BRCC_*`) that is expanded into CMP/BIT/TST + Bcc by
+  the last pass before emission (`PDP11ExpandBRCC`) -- a phi copy or a
+  spill can never get between the compare and its branch;
 - calls and returns per the ABI (`PDP11.md` sec. 7.2) with result-dependent
   callee-saved registers, full prologue/epilogue (FP = R5, CFI, naked,
   dynamic alloca);
@@ -49,7 +54,7 @@ MC layer: the complete instruction set of the 11/40 base + EIS/FIS/K1801VM1
 -- a hand-written assembler with octal lexing and local labels `n$`,
 assembler output, disassembler, ELF objects with `R_PDP11_*` relocations.
 
-The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (29 tests, the
+The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (30 tests, the
 MachineVerifier in every RUN); the regression over the adjacent sets
 (`MC/PDP11`, `MC/Disassembler/PDP11`, tools, MC X86/MSP430) is green.
 
@@ -61,14 +66,13 @@ operations, jump table, indirectbr, atomics, multiplication with overflow,
 sign extension of i8 -- stage E3; musttail, va_start, invoke/landingpad
 (exceptions are outside the spec's scope), frame > 64K -- fatal.
 
-**Known defect (found in E3.3, not fixed yet):** a phi copy can end up
-between the compare and the conditional branch (`PHIElimination` inserts
-copies before the block's first terminator; after RA such a copy is a
-`MOV`, which sets N/Z) -- silently wrong code at -O0 in CFGs with a PHI on
-the side of a conditional branch (including loops) and at -O1/-O2 in a
-select under register pressure; it is pinned in the suite in `call.ll`
-(`farloop`, -O0). Reproducers and the fix proposal -- `PDP11-STATE-EN.md`
-sec. 3.10.
+**Two open defects (pre-existing; found and analyzed while fixing E2.5,
+not fixed yet -- `PDP11-STATE-EN.md` sec. 3.11):** (a) a select of i32/i64
+stack-passed arguments crashes at -O1+ (an honest fatal: `ADDframe` with a
+register base reaches the AsmPrinter; pinned in `unsupported.ll` as
+SEL32ARG); (b) a select diamond inside a call sequence makes the
+MachineVerifier fail at -O2 (legacy pipeline, `-verify-machineinstrs`); the
+final code is correct there.
 
 ## Stage history
 
@@ -96,6 +100,10 @@ sec. 3.10.
   ADD32/ADD64/SUB32/SUB64 -> ADD/ADC and SUB/SBC chains (forms ADC_r/SBC_r),
   constant forms; the E2.5 defect (phi copies between CMP and Bcc) was found
   along the way.
+- The E2.5 fix (2026-12-17) -- "compare + branch" as one pseudo-terminator
+  `BRCC_*` / `BRBIT_*` (the select diamond included) expanded by the last
+  pass before emission; the test `cmp-branch.ll`; two older defects of
+  select were found and recorded (open).
 
 Details and decisions -- `PDP11.md` sec. 20.
 

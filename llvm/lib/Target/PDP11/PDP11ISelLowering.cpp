@@ -10,9 +10,12 @@
 // PDP11ISelLowering.h о создании раньше плана), наполнение E2.4 —
 // действия легализации (bool §7.6, адреса-Wrapper §7.4, честные
 // фатальные диагностики i32/i64 «до E3») и продюсеры Wrapper.
-// Ветвления (E2.5, §12/§7.6): BR_CC/SETCC/SELECT_CC — EmitCMP +
-// целевые узлы BR_CC/SELECT_CC; материализация setcc/select — ромб
-// EmitInstrWithCustomInserter (SELECT_cg).
+// Ветвления (E2.5, §12/§7.6; фикс дефекта E2.5): BR_CC/SETCC/SELECT_CC —
+// EmitCMP (константа — в источник, TargetCC) + целевые узлы BR_CC/
+// SELECT_CC с операндами сравнения (отдельного узла CMP с glue нет):
+// «сравнение + ветвь» селектируется одним псевдо-терминатором BRCC_*,
+// материализация setcc/select — ромб EmitInstrWithCustomInserter
+// (SELECT_cg_*).
 // Вызовы, возвраты и кадровая логика (E2.6, §7.2/§7.3): CC-таблицы
 // PDP11CallingConv.td; LowerFormalArguments/LowerCall/LowerReturn по канону
 // MSP430 (LowerCCCArguments/LowerCCCCallTo/LowerCallResult), с двумя
@@ -46,7 +49,7 @@
 
 #include "PDP11ISelLowering.h"
 #include "PDP11MachineFunctionInfo.h"
-#include "PDP11SelectionDAGInfo.h" // GET_SDNODE_ENUM: PDP11ISD::* (в т.ч. CMP/BR_CC/SELECT_CC/CALL)
+#include "PDP11SelectionDAGInfo.h" // GET_SDNODE_ENUM: PDP11ISD::* (в т.ч. BR_CC/SELECT_CC/CALL)
 #include "PDP11Subtarget.h"
 #include "llvm/CodeGen/CallingConvLower.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
@@ -68,7 +71,7 @@
 #define GET_REGINFO_ENUM
 #include "PDP11GenRegisterInfo.inc"
 
-// Опкоды PDP11 (PDP11::BEQ_cg…BCS_cg, SELECT_cg) — для EmitCMP
+// Опкоды PDP11 (PDP11::BEQ_cg…BCS_cg, BRCC_*, SELECT_cg_*) — для EmitCMP
 // (TargetCC — опкод Bcc_cg) и EmitInstrWithCustomInserter.
 #define GET_INSTRINFO_ENUM
 #include "PDP11GenInstrInfo.inc"
@@ -125,16 +128,18 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::ExternalSymbol, MVT::i16, Custom);
   setOperationAction(ISD::BlockAddress,   MVT::i16, Custom);
 
-  // Ветвления и сравнения i16 (E2.5, §12/§7.6):
+  // Ветвления и сравнения i16 (E2.5, §12/§7.6; фикс дефекта E2.5):
   //   * BRCOND → Expand: генерик ExpandBRCOND превращает brcond с
   //     (setcc i16 …) в BR_CC (узел виден ДО Custom-лайнинга SETCC —
   //     обход легализатора идёт от пользователей к операндам);
-  //   * BR_CC i16 → Custom (LowerBR_CC → EmitCMP + PDP11ISD::BR_CC);
+  //   * BR_CC i16 → Custom (LowerBR_CC → EmitCMP + PDP11ISD::BR_CC с
+  //     операндами сравнения → псевдо-терминатор «сравнение + ветвь»
+  //     BRCC_*);
   //   * SETCC i16 → Custom: материализация 0/1 через SELECT_CC(1,0)
   //     (внутри ветвления setcc не материализуется вовсе — его
   //     поглощает BR_CC; быстрые случаи SXT/ADC — E4, §7.6);
   //   * SELECT i16 → Expand (генерик строит SELECT_CC), SELECT_CC
-  //     i16 → Custom: ромб SELECT_cg (EmitInstrWithCustomInserter).
+  //     i16 → Custom: ромб SELECT_cg_* (EmitInstrWithCustomInserter).
   setOperationAction(ISD::BRCOND,   MVT::Other, Expand);
   setOperationAction(ISD::BR_CC,     MVT::i16,   Custom);
   setOperationAction(ISD::SETCC,    MVT::i16,   Custom);
@@ -752,8 +757,8 @@ SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
   case ISD::BlockAddress:
     return LowerBlockAddress(Op, DAG);
   case ISD::BR_CC:
-    // i16 — селекция CMP/BIT/TST + Bcc_cg; i32/i64 — честный отказ до
-    // E3.4/E3.5 (генерик select_cc-дерево нецелево, §7.4).
+    // i16 — псевдо-терминатор BRCC_* (CMP/BIT/TST + Bcc_cg); i32/i64 —
+    // честный отказ до E3.4/E3.5 (генерик select_cc-дерево нецелево, §7.4).
     if (Op.getOperand(2).getValueType() == MVT::i16)
       return LowerBR_CC(Op, DAG);
     report_fatal_error(
@@ -1084,23 +1089,24 @@ SDValue PDP11TargetLowering::LowerDYNAMIC_STACKALLOC(SDValue Op,
 }
 
 //===----------------------------------------------------------------------===//
-// Ветвления и сравнения (E2.5, §12/§7.6)
+// Ветвления и сравнения (E2.5, §12/§7.6; фикс дефекта E2.5)
 //===----------------------------------------------------------------------===//
 
-// Сравнение для ветвления/селекта: ставит флаги «LHS − RHS»
-// (PDP11ISD::CMP → CMP_rr/CMP_ir/BIT_rr/BIT_ir/TST_r по форме
-// операндов, §1.3) и возвращает glue + TargetCC — ОПКОД Bcc_cg для
-// PDP11ISD::BR_CC/SELECT_CC (конвенция Cond[0] с E2.3). Соответствие
-// условий прямое (флаги от «src − dst», свопы EmitCMP MSP430 не
-// нужны); BPL/BMI/BVC/BVS остаются для TST-условий N/V (E3+),
-// BR_CC-потребитель их из ISD::CondCode не порождает.
-static SDValue EmitCMP(SDValue LHS, SDValue RHS, SDValue &TargetCC,
-                       ISD::CondCode CC, const SDLoc &dl, SelectionDAG &DAG) {
-  // Свернуть константу в ИСТОЧНИК («cmp #imm», режим 27): если RHS —
-  // ненулевая константа, свопаем операнды и инвертируем условие
-  // (флаги станут RHS−LHS; канон MSP430 EmitCMP). Нулевые RHS не
-  // трогаем — их забирают TST/BIT-паттерны (§7.6/§9.1), своп
-  // разрушил бы их поддерево.
+// Сравнение для ветвления/селекта: готовит операнды сравнения и TargetCC —
+// ОПКОД Bcc_cg для PDP11ISD::BR_CC/SELECT_CC (конвенция Cond[0] с E2.3).
+// Отдельного узла CMP с glue больше нет (фикс дефекта E2.5): копия phi
+// или регаллокатора между CMP и Bcc молча подменяет флаги (MOV ставит
+// N/Z), поэтому сравниваемые значения — операнды самого потребителя, а
+// «сравнение + ветвь» селектируется ОДНИМ псевдо-терминатором
+// BRCC_rr/BRCC_ir/BRCC_r/BRBIT_rr/BRBIT_ir (PDP11InstrCodeGen.td).
+//   * константа — в ИСТОЧНИК («cmp #imm», режим 27): если RHS — ненулевая
+//     константа, меняем операнды местами и инвертируем условие (флаги
+//     станут RHS−LHS; канон MSP430 EmitCMP). Нулевые RHS не трогаем — их
+//     забирают формы TST/BIT (§7.6/§9.1), своп разрушил бы их поддерево;
+//   * соответствие условий прямое; BPL/BMI/BVC/BVS остаются для
+//     TST-условий N/V (E3+), из ISD::CondCode их никто не порождает.
+static void EmitCMP(SDValue &LHS, SDValue &RHS, SDValue &TargetCC,
+                    ISD::CondCode CC, const SDLoc &dl, SelectionDAG &DAG) {
   if (isa<ConstantSDNode>(RHS) && !isNullConstant(RHS) &&
       !isa<ConstantSDNode>(LHS)) {
     std::swap(LHS, RHS);
@@ -1124,11 +1130,11 @@ static SDValue EmitCMP(SDValue LHS, SDValue RHS, SDValue &TargetCC,
   }
 
   TargetCC = DAG.getConstant(TCC, dl, MVT::i16);
-  return DAG.getNode(PDP11ISD::CMP, dl, MVT::Glue, LHS, RHS);
 }
 
-// Условная ветвь (§12): i1 не материализуется (§7.6) — CMP/BIT/TST
-// + Bcc напрямую. Операнды: (Chain, CondCode, LHS, RHS, Dest).
+// Условная ветвь (§12): i1 не материализуется (§7.6) — сравнение и Bcc в
+// одном псевдо-терминаторе BRCC_*. Операнды: (Chain, CondCode, LHS, RHS,
+// Dest) → (Chain, Dest, TargetCC, LHS, RHS).
 SDValue PDP11TargetLowering::LowerBR_CC(SDValue Op, SelectionDAG &DAG) const {
   SDValue Chain = Op.getOperand(0);
   ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(1))->get();
@@ -1138,14 +1144,14 @@ SDValue PDP11TargetLowering::LowerBR_CC(SDValue Op, SelectionDAG &DAG) const {
   SDLoc dl(Op);
 
   SDValue TargetCC;
-  SDValue Flag = EmitCMP(LHS, RHS, TargetCC, CC, dl, DAG);
+  EmitCMP(LHS, RHS, TargetCC, CC, dl, DAG);
 
-  return DAG.getNode(PDP11ISD::BR_CC, dl, Op.getValueType(),
-                     Chain, Dest, TargetCC, Flag);
+  return DAG.getNode(PDP11ISD::BR_CC, dl, MVT::Other, Chain, Dest, TargetCC,
+                     LHS, RHS);
 }
 
-// Материализация setcc (§7.6): bool 0/1 — SELECT_CC(1, 0, cc, glue);
-// ромб вставит EmitInstrWithCustomInserter (SELECT_cg). Внутри
+// Материализация setcc (§7.6): bool 0/1 — SELECT_CC(1, 0, cc, LHS, RHS);
+// ромб вставит EmitInstrWithCustomInserter (SELECT_cg_*). Внутри
 // ветвления сюда не попадаем — setcc поглощается BR_CC раньше
 // (легализатор обходит пользователей раньше операндов).
 SDValue PDP11TargetLowering::LowerSETCC(SDValue Op, SelectionDAG &DAG) const {
@@ -1155,16 +1161,16 @@ SDValue PDP11TargetLowering::LowerSETCC(SDValue Op, SelectionDAG &DAG) const {
   SDLoc dl(Op);
 
   SDValue TargetCC;
-  SDValue Flag = EmitCMP(LHS, RHS, TargetCC, CC, dl, DAG);
+  EmitCMP(LHS, RHS, TargetCC, CC, dl, DAG);
 
   EVT VT = Op.getValueType();
   SDValue Ops[] = {DAG.getConstant(1, dl, VT), DAG.getConstant(0, dl, VT),
-                   TargetCC, Flag};
+                   TargetCC, LHS, RHS};
   return DAG.getNode(PDP11ISD::SELECT_CC, dl, VT, Ops);
 }
 
-// Селект (SELECT → Expand → SELECT_CC): значения произвольные,
-// условие — сравнение; ромб SELECT_cg.
+// Селект (SELECT → Expand → SELECT_CC): значения произвольные, условие —
+// сравнение; ромб SELECT_cg_*.
 SDValue PDP11TargetLowering::LowerSELECT_CC(SDValue Op,
                                              SelectionDAG &DAG) const {
   SDValue LHS = Op.getOperand(0);
@@ -1175,25 +1181,26 @@ SDValue PDP11TargetLowering::LowerSELECT_CC(SDValue Op,
   SDLoc dl(Op);
 
   SDValue TargetCC;
-  SDValue Flag = EmitCMP(LHS, RHS, TargetCC, CC, dl, DAG);
+  EmitCMP(LHS, RHS, TargetCC, CC, dl, DAG);
 
-  SDValue Ops[] = {TrueV, FalseV, TargetCC, Flag};
+  SDValue Ops[] = {TrueV, FalseV, TargetCC, LHS, RHS};
   return DAG.getNode(PDP11ISD::SELECT_CC, dl, Op.getValueType(), Ops);
 }
 
-// SELECT_cg → ромб CFG с PHI (§7.6, MSP430-канон Select16, но с
-// ДВУМЯ промежуточными блоками): прямое прикрепление «истины» к
-// thisMBB НЕДОПУСТИМО на PDP-11 — phi-копию RegAllocFast превращает
-// в спилл МЕЖДУ CMP и Bcc, а MOV здесь ставит N/Z (в отличие от
-// MSP430). Оба phi-предка — свежие безфлаговые блоки: phi-копии
-// приземляются в них; live-out веги fastRA спиллит сразу после DEF
-// (ДО CMP — проверено на if/else):
-//   thisMBB: CMP…;  B<cc> → copyT;  (fallthrough → copyF)
+// SELECT_cg_* → ромб CFG с PHI (§7.6, MSP430-канон Select16, но с
+// ДВУМЯ промежуточными блоками): флаги ставит только терминатор thisMBB
+// (фикс дефекта E2.5), phi-предки — отдельные блоки; live-out веги fastRA
+// спиллит сразу после DEF (до BRCC — проверено на if/else):
+//   thisMBB: BRCC_<cc>(сравнение) → copyT;  (fallthrough → copyF)
 //   copyF:   (phi-копия ложного значения) — сквозной в merge
 //   merge:   PHI [src@copyT, src2@copyF]; <хвост текущего блока>
 //   copyT:   (phi-копия истинного значения); BR → merge
-// Ветвь — ОПКОДОМ из $cc (TargetCC = опкод Bcc_cg, конвенция
-// Cond[0]), без инверсии. Вызывается FinalizeISel — до RA.
+// Ветвь — «сравнение + B<cc>» одним псевдо-терминатором BRCC_* (условие —
+// ОПКОД из $cc, TargetCC = опкод Bcc_cg, конвенция Cond[0]; операнды
+// сравнения — $lhs/$rhs псевдо), без инверсии. Early Tail Duplication
+// может убрать пустой copyT и направить BRCC прямо в merge — копия
+// истинного значения тогда встаёт ПЕРЕД BRCC, т.е. до сравнения.
+// Вызывается FinalizeISel — до RA.
 //
 // Двухинструкционные формы логики i16 (E3.2, §9) раскрываются здесь же, на
 // месте, без новых блоков. ВАЖНО: функция ещё в SSA (PHIElimination и
@@ -1220,6 +1227,8 @@ MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
   const DebugLoc dl = MI.getDebugLoc();
   MachineRegisterInfo &MRI = BB->getParent()->getRegInfo();
 
+  // Форма BRCC_* для селект-ромба — по форме псевдо SELECT_cg_* (switch).
+  unsigned BrccOpc;
   switch (MI.getOpcode()) {
   case PDP11::AND_rr: {
     // %dst = AND_rr %src1, %src2  →  x & y = x & ~(~y):
@@ -1315,8 +1324,22 @@ MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
     MI.eraseFromParent();
     return BB;
   }
-  case PDP11::SELECT_cg:
-    break; // ромб CFG — ниже
+  // Селект-ромб: форма BRCC повторяет форму сравнения псевдо.
+  case PDP11::SELECT_cg_rr:
+    BrccOpc = PDP11::BRCC_rr;
+    break;
+  case PDP11::SELECT_cg_ir:
+    BrccOpc = PDP11::BRCC_ir;
+    break;
+  case PDP11::SELECT_cg_r:
+    BrccOpc = PDP11::BRCC_r;
+    break;
+  case PDP11::SELECT_cg_bit_rr:
+    BrccOpc = PDP11::BRBIT_rr;
+    break;
+  case PDP11::SELECT_cg_bit_ir:
+    BrccOpc = PDP11::BRBIT_ir;
+    break;
   default:
     llvm_unreachable("PDP11: неожиданный псевдо для кастом-вставки");
   }
@@ -1340,10 +1363,14 @@ MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
   BB->addSuccessor(copyTMBB);
   BB->addSuccessor(copyFMBB);
 
-  // Ветвь «истина» — ОПКОДОМ $cc (без инверсии); fallthrough —
-  // «ложь» (copyF — layout-приёмник).
-  BuildMI(BB, dl, TII.get(static_cast<unsigned>(MI.getOperand(3).getImm())))
-      .addMBB(copyTMBB);
+  // Ветвь «истина» — псевдо-терминатор «сравнение + B<cc>»: $cc (опкод
+  // Bcc_cg, без инверсии) и операнды сравнения ($lhs/$rhs псевдо);
+  // fallthrough — «ложь» (copyF — layout-приёмник).
+  MachineInstrBuilder BR =
+      BuildMI(*BB, BB->end(), dl, TII.get(BrccOpc)).add(MI.getOperand(3));
+  for (unsigned I = 4, E = MI.getDesc().getNumOperands(); I != E; ++I)
+    BR.add(MI.getOperand(I));
+  BR.addMBB(copyTMBB);
 
   // copyF: пуст (phi-копию вставит PHIElim) — сквозной в merge.
   copyFMBB->addSuccessor(mergeMBB);

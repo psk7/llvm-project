@@ -1,4 +1,5 @@
-//===-- PDP11InstrInfo.cpp - инструкции PDP-11 (CodeGen) -------------------===//
+//===-- PDP11InstrInfo.cpp - инструкции PDP-11 (CodeGen)
+//-------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -32,6 +33,22 @@
 // проход через reverseBranchCondition + insertBranch
 // («B!cc → соседний блок; BR» — форма §12); дальние безусловные —
 // fixupUnconditionalBranch → insertIndirectBranch (JMP_cg rel 67).
+//
+// Фикс дефекта E2.5: «сравнение + ветвь» — ОДИН псевдо-терминатор
+// BRCC_rr/BRCC_ir/BRCC_r/BRBIT_rr/BRBIT_ir (isTerminator; операнды: $cc —
+// опкод Bcc_cg, операнды сравнения, метка). Копии phi PHIElimination
+// вставляет перед первым терминатором, а CMP терминатором не был — копия
+// (после RA — MOV, N/Z!) попадала между CMP и Bcc. Здесь:
+//   * analyzeBranch: Cond = {Bcc, форма сравнения, операнды сравнения}
+//     (Cond[0] — по-прежнему опкод Bcc, конвенция E2.3;
+//     reverseBranchCondition меняет только его); insertBranch/removeBranch
+//     собирают/убирают терминатор ЦЕЛИКОМ (сравнение остаётся при ветви);
+//   * размер псевдо — сравнение + Bcc (4/6 байт), isBranchOffsetInRange
+//     учитывает слово(а) сравнения перед Bcc;
+//   * раскрытие в «CMP/BIT/TST + Bcc» — expandCompareBranch, его вызывает
+//     PDP11ExpandBRCC — последний проход перед эмитом (addPreEmitPass2):
+//     пара неразделима для всех общих проходов, включая BranchRelaxation
+//     и BlockPlacement.
 //
 //===----------------------------------------------------------------------===//
 
@@ -188,9 +205,72 @@ void PDP11InstrInfo::loadRegFromStackSlot(
 }
 
 //===----------------------------------------------------------------------===//
+// Псевдо-терминаторы «сравнение + ветвь» (фикс дефекта E2.5): BRCC_*,
+// BRBIT_* — CMP/BIT/TST + Bcc одной инструкцией вплоть до последнего
+// прохода перед эмитом (PDP11ExpandBRCC).
+//===----------------------------------------------------------------------===//
+namespace {
+
+bool isFusedBrccOpcode(unsigned Opc) {
+  switch (Opc) {
+  case PDP11::BRCC_rr:
+  case PDP11::BRCC_ir:
+  case PDP11::BRCC_r:
+  case PDP11::BRBIT_rr:
+  case PDP11::BRBIT_ir:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/// Размер псевдо-терминатора: сравнение (слово, с #imm — два) + слово Bcc.
+unsigned getFusedBrccSizeInBytes(unsigned Opc) {
+  return (Opc == PDP11::BRCC_ir || Opc == PDP11::BRBIT_ir) ? 6 : 4;
+}
+
+/// Форма сравнения псевдо-терминатора (CMP_rr/CMP_ir/TST_r/BIT_rr/BIT_ir).
+unsigned getFusedCompareOpcode(unsigned Opc) {
+  switch (Opc) {
+  case PDP11::BRCC_rr:
+    return PDP11::CMP_rr;
+  case PDP11::BRCC_ir:
+    return PDP11::CMP_ir;
+  case PDP11::BRCC_r:
+    return PDP11::TST_r;
+  case PDP11::BRBIT_rr:
+    return PDP11::BIT_rr;
+  case PDP11::BRBIT_ir:
+    return PDP11::BIT_ir;
+  default:
+    llvm_unreachable("PDP11: не псевдо-терминатор «сравнение + ветвь»");
+  }
+}
+
+/// Псевдо-терминатор по форме сравнения (обратно к getFusedCompareOpcode)
+/// — для insertBranch (Cond = {Bcc, форма сравнения, операнды…}).
+unsigned getFusedBrccOpcode(unsigned CmpOpc) {
+  switch (CmpOpc) {
+  case PDP11::CMP_rr:
+    return PDP11::BRCC_rr;
+  case PDP11::CMP_ir:
+    return PDP11::BRCC_ir;
+  case PDP11::TST_r:
+    return PDP11::BRCC_r;
+  case PDP11::BIT_rr:
+    return PDP11::BRBIT_rr;
+  case PDP11::BIT_ir:
+    return PDP11::BRBIT_ir;
+  default:
+    llvm_unreachable("PDP11: неизвестная форма сравнения");
+  }
+}
+
+} // end anonymous namespace
+
+//===----------------------------------------------------------------------===//
 // Размер инструкции (§6.2)
 //===----------------------------------------------------------------------===//
-
 unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   // Псевдо — как у MSP430: метки/CFI/DEBUG — 0 байт.
   switch (MI.getOpcode()) {
@@ -267,6 +347,15 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case PDP11::CMP_rr:
   case PDP11::BIT_rr:
     return 2;
+
+  // «Сравнение + ветвь» (фикс E2.5): размер псевдо-терминатора —
+  // сравнение + слово Bcc (BranchRelaxation ведёт его отсюда).
+  case PDP11::BRCC_rr:
+  case PDP11::BRCC_ir:
+  case PDP11::BRCC_r:
+  case PDP11::BRBIT_rr:
+  case PDP11::BRBIT_ir:
+    return getFusedBrccSizeInBytes(MI.getOpcode());
 
   case PDP11::MOV_ir:
   case PDP11::ADD_ir:
@@ -437,12 +526,60 @@ unsigned getOppositeBccCgOpcode(unsigned Opc) {
   }
 }
 
-/// Ветви, участвующие в анализе (§12): CodeGen-формы (селекция E2.3/
-/// E2.5, BR_cg/Bcc_cg/JMP_cg) и канонические (путь оставлен для
-/// SOB-селекции E3 и MC-потребителей; см. решение E2.3 в журнале §20).
+/// Ветви, участвующие в анализе (§12): CodeGen-формы (BR_cg/Bcc_cg/
+/// JMP_cg и псевдо-терминаторы BRCC_* — селекция E2.3/E2.5, фикс E2.5) и
+/// канонические (путь оставлен для SOB-селекции E3 и MC-потребителей;
+/// см. решение E2.3 в журнале §20).
 bool isPDP11BranchOpcode(unsigned Opc) {
   return Opc == PDP11::BR_cg || Opc == PDP11::JMP_cg || isBccCgOpcode(Opc) ||
-         Opc == PDP11::BR || isBccOpcode(Opc) || Opc == PDP11::SOB;
+         isFusedBrccOpcode(Opc) || Opc == PDP11::BR || isBccOpcode(Opc) ||
+         Opc == PDP11::SOB;
+}
+
+/// Равенство условий ветви по ЗНАЧЕНИЯМ операндов (регистр/imm/метка;
+/// флаги kill/renamable не в счёт — MachineOperand::isIdenticalTo).
+bool isSameBranchCond(ArrayRef<MachineOperand> CondA,
+                      ArrayRef<MachineOperand> CondB) {
+  if (CondA.size() != CondB.size())
+    return false;
+  for (unsigned I = 0, E = CondA.size(); I != E; ++I)
+    if (!CondA[I].isIdenticalTo(CondB[I]))
+      return false;
+  return true;
+}
+
+/// Условие ветви для analyzeBranch/insertBranch: Bcc/Bcc_cg — {опкод};
+/// SOB — {опкод, регистр-счётчик}; псевдо-терминатор «сравнение + ветвь»
+/// — {Bcc, форма сравнения, операнды сравнения} (операнды MI: $cc — опкод
+/// Bcc_cg, операнды сравнения, метка). Cond[0] — всегда опкод Bcc.
+void getBranchCond(const MachineInstr &MI,
+                   SmallVectorImpl<MachineOperand> &Cond) {
+  unsigned Opc = MI.getOpcode();
+  if (Opc == PDP11::SOB) {
+    Cond.push_back(MachineOperand::CreateImm(Opc));
+    Cond.push_back(MI.getOperand(0)); // регистр-счётчик
+    return;
+  }
+  if (isBccOpcode(Opc) || isBccCgOpcode(Opc)) {
+    Cond.push_back(MachineOperand::CreateImm(Opc));
+    return;
+  }
+  assert(isFusedBrccOpcode(Opc) && "PDP11: getBranchCond — не условная ветвь");
+  // $cc (опкод Bcc_cg) и операнды сравнения — все явные операнда, кроме
+  // последнего (метки).
+  for (unsigned I = 0, E = MI.getNumExplicitOperands() - 1; I != E; ++I)
+    Cond.push_back(MI.getOperand(I));
+  Cond.insert(Cond.begin() + 1,
+              MachineOperand::CreateImm(getFusedCompareOpcode(Opc)));
+}
+
+/// Операнд-цель ветви: последний явный у псевдо-терминатора «сравнение +
+/// ветвь», операнд 1 у SOB (операнд 0 — регистр-счётчик), иначе операнд 0
+/// (BR_cg/Bcc_cg/JMP_cg, канонические BR/Bcc).
+const MachineOperand &getBranchTargetOperand(const MachineInstr &MI) {
+  if (isFusedBrccOpcode(MI.getOpcode()))
+    return MI.getOperand(MI.getNumExplicitOperands() - 1);
+  return (MI.getOpcode() == PDP11::SOB) ? MI.getOperand(1) : MI.getOperand(0);
 }
 
 } // end anonymous namespace
@@ -502,10 +639,9 @@ bool PDP11InstrInfo::analyzeBranch(MachineBasicBlock &MBB,
       break;
     }
 
-    // Цель условной ветви: у Bcc — операнд 0, у SOB — операнд 1
-    // (SOB Rn, target; операнд 0 — регистр-счётчик).
-    const MachineOperand &TargetMO =
-        (Opc == PDP11::SOB) ? I->getOperand(1) : I->getOperand(0);
+    // Цель ветви — getBranchTargetOperand (у псевдо-терминатора
+    // «сравнение + ветвь» метка — последний операнд).
+    const MachineOperand &TargetMO = getBranchTargetOperand(*I);
 
     // Безусловная BR/JMP (каноническая или CodeGen-форма). JMP_cg —
     // дальняя замена от BranchRelaxation (insertIndirectBranch), цель
@@ -533,23 +669,19 @@ bool PDP11InstrInfo::analyzeBranch(MachineBasicBlock &MBB,
       continue;
     }
 
-    // Условная (Bcc/SOB). Первая снизу задаёт TBB/Cond; последующие —
-    // только те же цель и условие (как у MSP430::analyzeBranch).
+    // Условная (Bcc/SOB/псевдо BRCC). Первая снизу задаёт TBB/Cond;
+    // последующие — только те же цель и условие (как у
+    // MSP430::analyzeBranch; сравнение у BRCC — часть условия).
+    SmallVector<MachineOperand, 4> ThisCond;
+    getBranchCond(*I, ThisCond);
     if (Cond.empty()) {
       FBB = TBB;
       TBB = TargetMO.getMBB();
-      Cond.push_back(MachineOperand::CreateImm(Opc));
-      if (Opc == PDP11::SOB)
-        Cond.push_back(I->getOperand(0)); // регистр-счётчик
+      Cond = std::move(ThisCond);
       continue;
     }
 
-    assert(Cond.size() == (Cond[0].getImm() == PDP11::SOB ? 2 : 1) &&
-           "Неверный размер условия");
-
-    // Только совпадающие цель/условие оставляем как есть.
-    if (TBB != TargetMO.getMBB() || Cond[0].getImm() != static_cast<int64_t>(Opc) ||
-        (Opc == PDP11::SOB && Cond[1].getReg() != I->getOperand(0).getReg()))
+    if (TBB != TargetMO.getMBB() || !isSameBranchCond(Cond, ThisCond))
       return true;
   }
 
@@ -558,12 +690,9 @@ bool PDP11InstrInfo::analyzeBranch(MachineBasicBlock &MBB,
 
 unsigned PDP11InstrInfo::removeBranch(MachineBasicBlock &MBB,
                                      int *BytesRemoved) const {
-  // Удалённые ветви (BranchRelaxation ведёт размеры блоков): Bcc/BR —
-  // слово, JMP_cg — 2 слова (rel 67, доп. слово смещения).
-  auto BranchSize = [](unsigned Opc) -> unsigned {
-    return Opc == PDP11::JMP_cg ? 4 : 2;
-  };
-
+  // Удалённые ветви (BranchRelaxation ведёт размеры блоков): размер — по
+  // getInstSizeInBytes (Bcc/BR — слово, JMP_cg — 2 слова (rel 67, доп.
+  // слово смещения), псевдо BRCC — сравнение + слово).
   MachineBasicBlock::iterator I = MBB.end();
   unsigned Count = 0;
   unsigned RemovedSize = 0;
@@ -573,7 +702,7 @@ unsigned PDP11InstrInfo::removeBranch(MachineBasicBlock &MBB,
       continue;
     if (!isPDP11BranchOpcode(I->getOpcode()))
       break;
-    RemovedSize += BranchSize(I->getOpcode());
+    RemovedSize += getInstSizeInBytes(*I);
     I->eraseFromParent();
     I = MBB.end();
     ++Count;
@@ -591,10 +720,8 @@ unsigned PDP11InstrInfo::insertBranch(MachineBasicBlock &MBB,
                                       int *BytesAdded) const {
   // Безусловная ветвь не «протекает» (fallthrough) — вставлять BR.
   // BranchRelaxation ведёт размеры блоков: добавленные байты — в
-  // *BytesAdded (Bcc/BR — слово, JMP_cg — 2 слова; SOB — слово).
+  // *BytesAdded (размер — по getInstSizeInBytes).
   assert(TBB && "insertBranch must not be told to insert a fallthrough");
-
-  unsigned AddedSize = 0;
 
   if (Cond.empty()) {
     assert(!FBB && "Безусловная ветвь с несколькими приёмниками!");
@@ -608,31 +735,46 @@ unsigned PDP11InstrInfo::insertBranch(MachineBasicBlock &MBB,
 
   assert(Cond[0].isImm() && "Условие PDP-11: imm опкод [+ reg]");
 
+  MachineInstr *CondMI = nullptr;
+
   // SOB: условие {опкод, регистр-счётчик} (флаги регистра сохраняются
   // копией операнда).
   if (static_cast<unsigned>(Cond[0].getImm()) == PDP11::SOB) {
     assert(Cond.size() == 2 && "SOB: условие = {опкод, регистр}");
-    BuildMI(MBB, MBB.end(), DL, get(PDP11::SOB))
-        .add(Cond[1])
-        .addMBB(TBB);
-    if (BytesAdded)
-      *BytesAdded += 2;
-    return 1;
+    CondMI =
+        BuildMI(MBB, MBB.end(), DL, get(PDP11::SOB)).add(Cond[1]).addMBB(TBB);
+  } else if (Cond.size() == 1) {
+    // Bcc: условие {опкод} — канонический или CodeGen (обратная инверсия
+    // происходит в том же пространстве, см. reverseBranchCondition).
+    assert((isBccOpcode(static_cast<unsigned>(Cond[0].getImm())) ||
+            isBccCgOpcode(static_cast<unsigned>(Cond[0].getImm()))) &&
+           "Условие Bcc = один опкод");
+    CondMI = BuildMI(MBB, MBB.end(), DL,
+                     get(static_cast<unsigned>(Cond[0].getImm())))
+                 .addMBB(TBB);
+  } else {
+    // Псевдо-терминатор «сравнение + ветвь» (фикс E2.5): условие
+    // {Bcc, форма сравнения, операнды сравнения} — ветвь пересобирается
+    // ВМЕСТЕ со сравнением (Cond — из analyzeBranch этого же блока:
+    // регистры операндов сравнения здесь ещё живы). Операнды MI: $cc —
+    // опкод Bcc_cg, операнды сравнения, метка.
+    assert(Cond[1].isImm() && Cond.size() >= 3 &&
+           isBccCgOpcode(static_cast<unsigned>(Cond[0].getImm())) &&
+           "Условие BRCC = {Bcc, форма сравнения, операнды}");
+    // Операнды MI: Cond[0] ($cc) и Cond[2..] (операнды сравнения); Cond[1]
+    // — форма сравнения — выбрал опкод и в MI не входит.
+    MachineInstrBuilder MIB =
+        BuildMI(MBB, MBB.end(), DL, get(getFusedBrccOpcode(Cond[1].getImm())))
+            .add(Cond[0]);
+    for (unsigned I = 2; I < Cond.size(); ++I)
+      MIB.add(Cond[I]);
+    CondMI = MIB.addMBB(TBB);
   }
 
-  // Bcc: условие {опкод} — канонический или CodeGen (обратная инверсия
-  // происходит в том же пространстве, см. reverseBranchCondition).
-  assert(Cond.size() == 1 &&
-         (isBccOpcode(static_cast<unsigned>(Cond[0].getImm())) ||
-          isBccCgOpcode(static_cast<unsigned>(Cond[0].getImm()))) &&
-         "Условие Bcc = один опкод");
-  BuildMI(MBB, MBB.end(), DL,
-          get(static_cast<unsigned>(Cond[0].getImm())))
-      .addMBB(TBB);
+  unsigned AddedSize = getInstSizeInBytes(*CondMI);
   unsigned Count = 1;
-  AddedSize = 2;
 
-  // Двусторонняя ветвь: за Bcc следует BR на альтернативную цель.
+  // Двусторонняя ветвь: за условной следует BR на альтернативную цель.
   if (FBB) {
     BuildMI(MBB, MBB.end(), DL, get(PDP11::BR_cg)).addMBB(FBB);
     ++Count;
@@ -658,6 +800,12 @@ bool PDP11InstrInfo::isBranchOffsetInRange(unsigned BranchOpc,
   if (BranchOpc == PDP11::SOB)
     return false;
 
+  // Псевдо-терминатор «сравнение + ветвь» (фикс E2.5): BrOffset проход
+  // меряет от НАЧАЛА псевдо, а Bcc — в его конце: вычесть размер
+  // сравнения (2 слова у BRCC_ir/BRBIT_ir, 1 у остальных).
+  if (isFusedBrccOpcode(BranchOpc))
+    return isIntN(8, (BrOffset - getFusedBrccSizeInBytes(BranchOpc)) / 2);
+
   // BR/Bcc: смещение 8 бит со знаком в СЛОВАХ от PC+2 (§1.3): цель =
   // начало ветви + 2 + 2×offset, offset ∈ [−128, +127] → дистанция
   // (цель − начало ветви, BrOffset от прохода) ∈ [−254, +256] байт.
@@ -671,10 +819,9 @@ bool PDP11InstrInfo::isBranchOffsetInRange(unsigned BranchOpc,
 
 MachineBasicBlock *
 PDP11InstrInfo::getBranchDestBlock(const MachineInstr &MI) const {
-  // SOB: операнд 1 (операнд 0 — регистр-счётчик); остальные — 0.
-  if (MI.getOpcode() == PDP11::SOB)
-    return MI.getOperand(1).getMBB();
-  return MI.getOperand(0).getMBB();
+  // Цель — последний явный операнд у псевдо-терминатора «сравнение +
+  // ветвь», операнд 1 у SOB (операнд 0 — регистр-счётчик), у остальных — 0.
+  return getBranchTargetOperand(MI).getMBB();
 }
 
 void PDP11InstrInfo::insertIndirectBranch(
@@ -686,4 +833,28 @@ void PDP11InstrInfo::insertIndirectBranch(
   // NewDestBB — rel 67 (§12; в PIC тоже PC-relative). Регистры не
   // нужны — RestoreBB остаётся пустым и стирается проходом.
   BuildMI(&MBB, DL, get(PDP11::JMP_cg)).addMBB(&NewDestBB);
+}
+
+bool PDP11InstrInfo::expandCompareBranch(MachineInstr &MI) const {
+  unsigned Opc = MI.getOpcode();
+  if (!isFusedBrccOpcode(Opc))
+    return false;
+
+  MachineBasicBlock &MBB = *MI.getParent();
+  const DebugLoc DL = MI.getDebugLoc();
+  const unsigned NumExplicit = MI.getNumExplicitOperands();
+  const unsigned BccOpc = MI.getOperand(0).getImm();
+  assert(isBccCgOpcode(BccOpc) && "PDP11: $cc псевдо BRCC — опкод Bcc_cg");
+
+  // Сравнение: операнды $1..$N-2 («источник, приёмник») — вместе с их
+  // kill-флагами; затем Bcc на метку $N-1. Между ними уже ничто не
+  // вставляется: это последний проход, трогающий инструкции.
+  MachineInstrBuilder Cmp =
+      BuildMI(MBB, MI, DL, get(getFusedCompareOpcode(Opc)));
+  for (unsigned I = 1; I + 1 < NumExplicit; ++I)
+    Cmp.add(MI.getOperand(I));
+  BuildMI(MBB, MI, DL, get(BccOpc))
+      .addMBB(MI.getOperand(NumExplicit - 1).getMBB());
+  MI.eraseFromParent();
+  return true;
 }

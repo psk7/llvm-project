@@ -1000,25 +1000,25 @@ define void @press(i64 %a, i64 %b, i64 %c, i16 %n) nounwind {
 ; OPT-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
 ; OPT-NEXT:    mov 44(SP), R0
 ; OPT-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
-; OPT-NEXT:    mov 42(SP), R2
+; OPT-NEXT:    mov 42(SP), R5
 ; OPT-NEXT:    mov 40(SP), R4
 ; OPT-NEXT:    mov 36(SP), R3
 ; OPT-NEXT:    mov 34(SP), R0
 ; OPT-NEXT:    mov 32(SP), R1
-; OPT-NEXT:    mov 30(SP), R5
-; OPT-NEXT:    add R4, R5
-; OPT-NEXT:    mov R5, R4
-; OPT-NEXT:    mov R4, 12(SP) ; 2-byte Folded Spill
+; OPT-NEXT:    mov 30(SP), R2
+; OPT-NEXT:    add R4, R2
+; OPT-NEXT:    mov R2, R4
 ; OPT-NEXT:    adc R1
 ; OPT-NEXT:    adc R0
 ; OPT-NEXT:    adc R3
-; OPT-NEXT:    add R2, R1
+; OPT-NEXT:    add R5, R1
 ; OPT-NEXT:    mov R1, 10(SP) ; 2-byte Folded Spill
 ; OPT-NEXT:    adc R0
 ; OPT-NEXT:    adc R3
 ; OPT-NEXT:    mov 6(SP), R1 ; 2-byte Folded Reload
 ; OPT-NEXT:    add R1, R0
-; OPT-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; OPT-NEXT:    mov R0, R2
+; OPT-NEXT:    mov R2, 6(SP) ; 2-byte Folded Spill
 ; OPT-NEXT:    adc R3
 ; OPT-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
 ; OPT-NEXT:    add R1, R3
@@ -1028,11 +1028,11 @@ define void @press(i64 %a, i64 %b, i64 %c, i16 %n) nounwind {
 ; OPT-NEXT:    mov R1, 0(SP) ; 2-byte Folded Spill
 ; OPT-NEXT:    mov 52(SP), R1
 ; OPT-NEXT:    mov R1, 2(SP) ; 2-byte Folded Spill
-; OPT-NEXT:    mov 50(SP), R2
-; OPT-NEXT:    sub R2, R4
+; OPT-NEXT:    mov 50(SP), R5
+; OPT-NEXT:    mov R4, 12(SP) ; 2-byte Folded Spill
+; OPT-NEXT:    sub R5, R4
 ; OPT-NEXT:    mov 10(SP), R5 ; 2-byte Folded Reload
 ; OPT-NEXT:    sbc R5
-; OPT-NEXT:    mov R0, R2
 ; OPT-NEXT:    sbc R2
 ; OPT-NEXT:    mov R3, R0
 ; OPT-NEXT:    sbc R0

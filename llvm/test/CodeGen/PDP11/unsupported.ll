@@ -44,6 +44,8 @@
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -enable-new-pm -o - %t/smulo.ll 2>&1 | FileCheck %s --check-prefix=SMULO
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/umulo32.ll 2>&1 | FileCheck %s --check-prefix=UMULO32
 ; RUN: not llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/asmreg.ll 2>&1 | FileCheck %s --check-prefix=ASMREG
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -o - %t/sel32arg.ll 2>&1 | FileCheck %s --check-prefix=SEL32ARG
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -enable-new-pm -o - %t/sel32arg.ll 2>&1 | FileCheck %s --check-prefix=SEL32ARG
 
 ; SEXT: LLVM ERROR: Cannot select: {{t[0-9]+: i16 = sign_extend_inreg}}
 ; BYTE: LLVM ERROR: Cannot select: {{t[0-9]+: .*(load|store).*\(s8\)}}
@@ -54,6 +56,8 @@
 ; SMULO: LLVM ERROR: PDP11: llvm.smul.with.overflow.i16 {{.*}}E3.8/E3.14
 ; UMULO32: LLVM ERROR: PDP11: llvm.umul.with.overflow.i32 {{.*}}E3.8/E3.14
 ; ASMREG: could not allocate output register for constraint 'r'
+; SEL32ARG: {{ADDframe .*}}, 2, implicit-def
+; SEL32ARG: LLVM ERROR: PDP11: MachineInstr {{.*}}CodeGenToMC
 
 ;--- sext.ll
 define i16 @f(i16 %x) nounwind {
@@ -184,4 +188,21 @@ define i32 @f(i32 %a, i32 %b) nounwind {
 define i16 @f(i16 %x) nounwind {
   %r = call i16 asm "add #1, $0", "=r,0"(i16 %x) nounwind
   ret i16 %r
+}
+
+; ДЕФЕКТ (найден при фиксе E2.5, PDP11-STATE-EN.md sec. 3.11; отдельный шаг):
+; select i32/i64, оба операнда которого пришли в стеке, на -O1/-O2/-O3.
+; DAGCombiner проталкивает select через две загрузки («load(select a, b)»):
+; адреса — FrameIndex и «add nuw FrameIndex, 2». Паттерн ADDframe
+; «(add frameindex:$fi, imm)» берёт узел FrameIndex напрямую операндом MI, а
+; selectFrameIndexValue затем превращает тот же узел в значение (ADDframe
+; fi, 0) — получается «ADDframe %vreg, 2» без FrameIndex-операнда:
+; eliminateFrameIndex его не раскрывает, AsmPrinter даёт честный отказ (не
+; неверный код). -O0 не затронуто. Воспроизводители: e25fix-sel32.ll,
+; e25fix-sel64a.ll (R:\etc\temp\opencode).
+;--- sel32arg.ll
+define i32 @f(i16 %a, i32 %b, i32 %c) nounwind {
+  %k = icmp eq i16 %a, 0
+  %r = select i1 %k, i32 %b, i32 %c
+  ret i32 %r
 }

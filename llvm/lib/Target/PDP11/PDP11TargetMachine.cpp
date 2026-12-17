@@ -1,4 +1,5 @@
-//===-- PDP11TargetMachine.cpp - TargetMachine для PDP-11 ------------------===//
+//===-- PDP11TargetMachine.cpp - TargetMachine для PDP-11
+//------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -12,7 +13,9 @@
 // PDP11PassConfig: селектор — E2.3, BranchRelaxation в addPreEmitPass —
 // E2.5), функция-специфичная информация (createMachineFunctionInfo →
 // PDP11MachineFunctionInfo, E2.6). Новый CodeGen-пайплайн
-// (-enable-new-pm) — PDP11CodeGenPassBuilder.cpp (E2.3).
+// (-enable-new-pm) — PDP11CodeGenPassBuilder.cpp (E2.3); addPreEmitPass2
+// обоих пайплайнов — раскрытие «сравнение + ветвь» (фикс дефекта E2.5,
+// PDP11ExpandBRCC.cpp).
 //
 //===----------------------------------------------------------------------===//
 
@@ -41,6 +44,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializePDP11Target() {
   PassRegistry &PR = *PassRegistry::getPassRegistry();
   initializePDP11DAGToDAGISelLegacyPass(PR);
   initializePDP11AsmPrinterPass(PR);
+  initializePDP11ExpandBRCCLegacyPass(PR);
 }
 
 /// Модель релокаций: только статическая; PIC — этап E7 (PDP11.md §14.3).
@@ -94,6 +98,10 @@ public:
   /// Штатный BranchRelaxation (E2.5, §12): после RA, перед эмитом —
   /// релаксация дальних Bcc/BR (канон RISCV/AVR).
   void addPreEmitPass() override;
+
+  /// Раскрытие псевдо-терминаторов «сравнение + ветвь» (фикс дефекта
+  /// E2.5): после BranchRelaxation — последним, перед AsmPrinter.
+  void addPreEmitPass2() override;
 };
 
 } // end anonymous namespace
@@ -111,6 +119,12 @@ void PDP11PassConfig::addPreEmitPass() {
   // insertBranch, дальний безусловный — insertIndirectBranch (JMP_cg).
   // Канон RISCV/AVR/LoongArch (BranchRelaxationPassID, Passes.h).
   addPass(&BranchRelaxationPassID);
+}
+
+void PDP11PassConfig::addPreEmitPass2() {
+  // Пара «CMP/BIT/TST + Bcc» существует раздельно только в самом конце —
+  // ни один общий проход не может вставить команду между ними.
+  addPass(createPDP11ExpandBRCCPass());
 }
 
 TargetPassConfig *

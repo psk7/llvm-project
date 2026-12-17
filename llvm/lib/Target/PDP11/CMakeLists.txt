@@ -49,6 +49,7 @@ add_public_tablegen_target(PDP11CommonTableGen)
 add_llvm_target(PDP11CodeGen
   PDP11AsmPrinter.cpp
   PDP11CodeGenPassBuilder.cpp
+  PDP11ExpandBRCC.cpp
   PDP11FrameLowering.cpp
   PDP11InstrInfo.cpp
   PDP11ISelDAGToDAG.cpp

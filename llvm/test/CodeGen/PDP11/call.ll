@@ -275,9 +275,21 @@ define void @liveacross(i16 %x) {
 ; Вызов в теле цикла с длинной задней гранью: BranchRelaxation (E2.5) учиты-
 ; вает 4 байта CALL — задняя грань дальше −256 байт: условная ветвь
 ; инвертируется на ближний выход («bge .LBB0_2»), дальняя — «jmp .LBB0_1».
+; Фикс дефекта E2.5: phi-копии счётчиков цикла (mov R0, R3 и два спилла)
+; встают ДО сравнения, «cmp» и «bge» идут вплотную (до фикса здесь было
+; «cmp; mov; mov; bge» — bge читал флаги mov).
 ; CHECK-LABEL: farloop:
 ; CHECK:      jsr PC, callee
-; CHECK:      bge .LBB
+; CHECK-NEXT: mov R0, R2
+; CHECK-NEXT: mov 2(SP), R0
+; CHECK-NEXT: add #1, R2
+; CHECK-NEXT: mov R2, 4(SP)
+; CHECK-NEXT: add #1, R0
+; CHECK-NEXT: mov R0, R3
+; CHECK-NEXT: mov R3, 12(SP)
+; CHECK-NEXT: mov R2, 14(SP)
+; CHECK-NEXT: cmp R0, R1
+; CHECK-NEXT: bge .LBB
 ; CHECK:      jmp .LBB
 define i16 @farloop(i16 %n, i16 %v) {
 entry:
@@ -424,8 +436,8 @@ exit:
 ; R_PDP11_PC16); jsr PC,@R1 = c9 09 (режим 1); jsr PC,@#1750 = df 09 e8 03
 ; (режим 37, доп. слово 1000 = 3e8 = 1750₈); адрес глобального указателя —
 ; «mov @#fptr,R1» с релокацией R_PDP11_16. Дальний задний переход цикла:
-; «bge 1226₈ <farloop+0x156>» на ближний выход, «jmp 546₈ <farloop+0x26>» —
-; на заголовок (JMP_cg, доп. слово d0 fe = −304 слова от PC).
+; «bge 1242₈ <farloop+0x162>» на ближний выход, «jmp 546₈ <farloop+0x26>» —
+; на заголовок (JMP_cg, доп. слово c4 fe = −316 слов от PC+2).
 ; OBJ: <callee>:
 ; OBJ: 81 1d 04 00   mov 4(SP), R1
 ; OBJ: <direct>:
@@ -450,5 +462,5 @@ exit:
 ; OBJ: jsr PC, 466
 ; OBJ-NEXT: R_PDP11_PC16 callee16
 ; OBJ: <farloop>:
-; OBJ: 02 04         bge 1226 <farloop+0x156>
-; OBJ: 77 00 d0 fe   jmp 546 <farloop+0x26>
+; OBJ: 02 04         bge 1242 <farloop+0x162>
+; OBJ: 77 00 c4 fe   jmp 546 <farloop+0x26>
