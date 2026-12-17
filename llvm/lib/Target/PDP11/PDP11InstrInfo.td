@@ -17,6 +17,8 @@
 //   MOV/CMP/BIT/TST — ставят N Z (MOV не трогает C); CLR — N=V=C=0, Z=1;
 //   COM — ставит C; INC/DEC — не трогают C; ADD/SUB/ADC/SBC/ROR/ROL/ASR/ASL —
 //   ставят C (и V); SWAB — ставляет N Z по байту результата; SXT — N.
+// ADC/SBC читают C (implicit Uses = [PSW] — только у CodeGen-форм ADC_r/
+// SBC_r, PDP11InstrCodeGen.td; MC-инструкции неявных операндов не несут).
 // Для MC-слоя Defs влияют только на будущий CodeGen, но фиксируются уже
 // здесь, декларативно (ТЗ п.46).
 //
@@ -84,9 +86,14 @@ def DECB : F2<0b1000101011, (outs), (ins PDP11OpDst:$dst), "decb $dst">;
 def NEG  : F2<0b0000101100, (outs), (ins PDP11OpDst:$dst), "neg $dst">,
           PDP11MCRel<"NEG", 1>;
 def NEGB : F2<0b1000101100, (outs), (ins PDP11OpDst:$dst), "negb $dst">;
-def ADC  : F2<0b0000101101, (outs), (ins PDP11OpDst:$dst), "adc $dst">;
+// ADC/SBC (E3.3): ставят N Z V C, читают перенос C (цепочки многословных
+// ADD/SUB, §7.4). Канонические строки отношения CodeGenToMC — для
+// CodeGen-форм ADC_r/SBC_r (PDP11InstrCodeGen.td).
+def ADC  : F2<0b0000101101, (outs), (ins PDP11OpDst:$dst), "adc $dst">,
+          PDP11MCRel<"ADC", 1>;
 def ADCB : F2<0b1000101101, (outs), (ins PDP11OpDst:$dst), "adcb $dst">;
-def SBC  : F2<0b0000101110, (outs), (ins PDP11OpDst:$dst), "sbc $dst">;
+def SBC  : F2<0b0000101110, (outs), (ins PDP11OpDst:$dst), "sbc $dst">,
+          PDP11MCRel<"SBC", 1>;
 def SBCB : F2<0b1000101110, (outs), (ins PDP11OpDst:$dst), "sbcb $dst">;
 def TST  : F2<0b0000101111, (outs), (ins PDP11OpDst:$dst), "tst $dst">,
           PDP11MCRel<"TST", 1>;

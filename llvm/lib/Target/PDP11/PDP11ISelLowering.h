@@ -10,9 +10,10 @@
 // (раньше плана: ExpandIRInstsPass разыменовывает getTargetLowering()
 // ещё ДО селекции на любой функции), наполнен на E2.4/E2.5/E2.6:
 //   * регистровый класс i16 — GR16Alloc (§7.4);
-//   * i1/i8 → Promote к i16 (действие по умолчанию), i32/i64 →
-//     Custom-диагностики «до E3» (§7.4: цепочки ADC/пословные CMP);
-//   * bool — 0/1 (§7.6, ZeroOrOneBooleanContent);
+//   * i1/i8 → Promote к i16 (действие по умолчанию), i32/i64 → Expand;
+//     ADD/SUB i32/i64 — Custom → целевые узлы ADD32/ADD64/SUB32/SUB64
+//     (цепочки ADD/ADC и SUB/SBC, E3.3), сравнения — диагностика «до
+//     E3.4/E3.5» (§7.4: пословные CMP);
 //   * адреса — PDP11ISD::Wrapper (§7.4, паттерны MOV_ir «#sym» +
 //     SelectAddr в режимы 37/6);
 //   * load/store i16 — паттерны MOV_rm/mr/im + спиллы MOV_mr/rm.
@@ -45,6 +46,9 @@
 //     (BIC_ir с инверсией маски, XOR_rr, COM_r, SWAB_r); двухинструкционные
 //     AND_rr («COM; BIC») и XOR_ir («MOV #imm; XOR») — псевдо с
 //     EmitInstrWithCustomInserter; действий легализации не требуют.
+//   * многословные ADD/SUB i32/i64 (E3.3, §7.4): ReplaceNodeResults строит
+//     узлы ADD32/SUB32/ADD64/SUB64 (слова lo…hi) → псевдо; цепочки
+//     ADD/ADC и SUB/SBC собирает EmitInstrWithCustomInserter.
 //
 //===----------------------------------------------------------------------===//
 
@@ -69,9 +73,9 @@ public:
   ///     режимы адресации — SelectAddr);
   ///   * BR_CC/SETCC/SELECT_CC i16 — сравнения (E2.5): EmitCMP →
   ///     PDP11ISD::CMP + TargetCC, ветви/селект — целевые узлы;
-  ///   * ADD/SUB/SETCC/BR_CC i32/i64 — фатальная диагностика «до E3»:
-  ///     генерик-расщепление даёт нецелевые цепочки (SETCC/zext вместо
-  ///     ADC/SBC §7.4; select_cc-деревья вместо пословных CMP);
+  ///   * SETCC/BR_CC i32/i64 — фатальная диагностика «до E3.4/E3.5»:
+  ///     генерик-расщепление даёт нецелевые select_cc-деревья вместо
+  ///     пословных CMP; ADD/SUB i32/i64 — ReplaceNodeResults (E3.3);
   ///   * FRAMEADDR/RETURNADDR/STACKSAVE/STACKRESTORE/DYNAMIC_STACKALLOC
   ///     (E2.6) — кадровые узлы; VASTART — честный отказ (varargs — E5).
   /// Незарегистрированные узлы → пустой результат (генерик, канон
@@ -128,6 +132,9 @@ public:
   /// копии вставит TwoAddressInstructionPass):
   ///   * AND_rr → «COM; BIC» (x & y = x & ~(~y), E3.2);
   ///   * XOR_ir → «MOV #imm; XOR» (источник XOR — только регистр, E3.2);
+  ///   * ADD32/ADD64/SUB32/SUB64 (и формы …I) → цепочки ADD/ADC и SUB/SBC
+  ///     (E3.3, §7.4): перенос из младшего слова разносится по всем
+  ///     старшим до прибавления следующего слова;
   ///   * SELECT_cg → ромб CFG (MSP430-канон Select16): B<cc> → блок
   ///     «истина», fallthrough — «ложь», слияние PHI.
   MachineBasicBlock *EmitInstrWithCustomInserter(MachineInstr &MI,
@@ -209,8 +216,9 @@ private:
   SDValue lowerCTTZ16(SDValue X, SelectionDAG &DAG) const;
 
   /// cttz i32/i64 по словам: cttz(x) = cttz(w0), если w0 ≠ 0, иначе
-  /// 16 + cttz старшей части (иначе требуется i32-вычитание с заёмом —
-  /// E3.3). Результат — младшее слово, старшие нулевые.
+  /// 16 + cttz старшей части (тождество одним вызовом — ctpop((x − 1) &
+  /// ~x) целиком — требует вычитания i32/i64 с заёмом: SUB32 есть с E3.3,
+  /// замена — кандидат E4). Результат — младшее слово, старшие нулевые.
   SDValue lowerCTTZWide(SDValue Op, SelectionDAG &DAG) const;
 
   SDValue getReturnAddressFrameIndex(SelectionDAG &DAG) const;

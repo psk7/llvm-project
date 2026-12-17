@@ -1,11 +1,13 @@
-; ЭТАПЫ E2.7/E3.1/E3.2 (PDP11-STATE.md §4): ИЗВЕСТНО НЕСДЕЛАННОЕ — честные
-; отказы.
+; ЭТАПЫ E2.7/E3.1/E3.2/E3.3 (PDP11-STATE.md §4): ИЗВЕСТНО НЕСДЕЛАННОЕ —
+; честные отказы.
 ;
 ; Всё, что выходит за рамки сделанного (E2: i16, вызовы, кадр, load/store,
 ; ветвления — §2 ТЗ; E3.1: mul/div/rem, сдвиги, подсчёт битов и soft-float —
-; libcall'ы, libcalls.ll; E3.2: and/xor/not/bswap — and-or-xor.ll), обязано
-; заканчиваться диагностикой, а НЕ молчаливым неверным кодом. Здесь — операции,
-; у которых пока нет селекции: общий код LLVM останавливается с
+; libcall'ы, libcalls.ll; E3.2: and/xor/not/bswap — and-or-xor.ll; E3.3:
+; ADD/SUB i32/i64 — i32.ll, i64.ll), обязано заканчиваться диагностикой, а НЕ
+; молчаливым неверным кодом. Здесь — операции, у которых пока нет селекции:
+; общий код LLVM останавливается с «LLVM ERROR: Cannot select: …» (для
+; сравнений i32/i64 — целевая диагностика, i32-diag.ll; для EH — eh-diag.ll).
 ; «LLVM ERROR: Cannot select: …» (для i32/i64 ADD/SUB и сравнений — целевые
 ; диагностики, i32-diag.ll; для EH — eh-diag.ll).
 ;
@@ -16,6 +18,8 @@
 ;     ветвление по fcmp — это сравнение int-результата libcall'а сравнения,
 ;     т.е. сравнение i32/i64 (E3.4/E3.5); llvm.{s,u}mul.with.overflow —
 ;     полное произведение и цепочки переноса (E3.8, E3.14);
+;     llvm.{s,u}add/sub.with.overflow i32/i64 — значение компилируется
+;     (E3.3), бит переполнения — сравнение i32/i64 (E3.4/E3.5);
 ;   * E3+ — таблица переходов (br_jt: нужны продюсеры JumpTable/
 ;     ConstantPool), indirectbr (brind);
 ;   * E4 — атомики (AtomicLoad/AtomicStore, §7.4);
@@ -34,6 +38,8 @@
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/atomicstore.ll 2>&1 | FileCheck %s --check-prefix=ATOMIC
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/fcmpbr.ll 2>&1 | FileCheck %s --check-prefix=FCMPBR
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -enable-new-pm -o - %t/fcmpbr.ll 2>&1 | FileCheck %s --check-prefix=FCMPBR
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/uaddov.ll 2>&1 | FileCheck %s --check-prefix=FCMPBR
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -enable-new-pm -o - %t/uaddov.ll 2>&1 | FileCheck %s --check-prefix=FCMPBR
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/smulo.ll 2>&1 | FileCheck %s --check-prefix=SMULO
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -enable-new-pm -o - %t/smulo.ll 2>&1 | FileCheck %s --check-prefix=SMULO
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/umulo32.ll 2>&1 | FileCheck %s --check-prefix=UMULO32
@@ -148,6 +154,16 @@ e:
   ret i16 0
 }
 
+; Бит переполнения llvm.uadd.with.overflow i32: само значение компилируется
+; (E3.3), флаг переполнения — unsigned-сравнение i32/i64 (E3.4/E3.5).
+;--- uaddov.ll
+declare { i32, i1 } @llvm.uadd.with.overflow.i32(i32, i32)
+define i16 @f(i32 %a, i32 %b) nounwind {
+  %r = call { i32, i1 } @llvm.uadd.with.overflow.i32(i32 %a, i32 %b)
+  %v = extractvalue { i32, i1 } %r, 1
+  %z = zext i1 %v to i16
+  ret i16 %z
+}
 ;--- smulo.ll
 declare { i16, i1 } @llvm.smul.with.overflow.i16(i16, i16)
 define i16 @f(i16 %a, i16 %b) nounwind {

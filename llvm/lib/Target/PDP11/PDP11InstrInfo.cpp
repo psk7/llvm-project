@@ -251,6 +251,9 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case PDP11::DEC_r:
   case PDP11::NEG_r:
   case PDP11::SWAB_r:
+  // ADC/SBC (E3.3): «adc Rn»/«sbc Rn» — слово, без доп. слов.
+  case PDP11::ADC_r:
+  case PDP11::SBC_r:
   case PDP11::TST_r:
   case PDP11::MOV_rr:
   case PDP11::ADD_rr:

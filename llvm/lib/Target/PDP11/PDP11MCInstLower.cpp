@@ -345,7 +345,8 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
     return;
   }
 
-  // Однооперандные (CLR/COM/INC/DEC/NEG/SWAB/TST): приёмник — операнд 0
+  // Однооперандные (CLR/COM/INC/DEC/NEG/SWAB/ADC/SBC/TST): приёмник —
+  // операнд 0 (у TST — читаемый источник в той же dst-позиции, §6.1).
   // (у TST — читаемый источник в той же dst-позиции, §6.1).
   switch (MIOpc) {
   case PDP11::CLR_r:
@@ -354,6 +355,9 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
   case PDP11::DEC_r:
   case PDP11::NEG_r:
   case PDP11::SWAB_r:
+  // ADC/SBC (E3.3, цепочки многословных ADD/SUB): приёмник — операнд 0.
+  case PDP11::ADC_r:
+  case PDP11::SBC_r:
   case PDP11::TST_r:
     AppendGenOpReg(MI->getOperand(0));
     return;

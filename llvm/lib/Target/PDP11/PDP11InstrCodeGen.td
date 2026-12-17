@@ -15,7 +15,9 @@
 // BIT/TST + Bcc_cg, SELECT_cg, JMP_cg), E2.6 (вызовы: узел CALL/JSR,
 // SP-формы MOV_rsp/SUBSP_2/ADDSP_2; PUSH/POP — пролог/эпилог с FP и CFI),
 // E3.2 (логика i16: BIC_ir с инверсией маски, псевдо AND_rr/XOR_ir —
-// «COM; BIC» и «MOV #imm; XOR», XOR_rr, паттерны COM_r/SWAB_r).
+// «COM; BIC» и «MOV #imm; XOR», XOR_rr, паттерны COM_r/SWAB_r),
+// E3.3 (многословные ADD/SUB i32/i64: узлы ADD32/ADD64/SUB32/SUB64,
+// псевдо с цепочками ADD/ADC и SUB/SBC, формы ADC_r/SBC_r).
 //
 // КАНОНИЧЕСКИЕ def-ы, участвующие в отношении CodeGenToMC, наследуют класс
 // PDP11MCRel<...> (PDP11InstrFormats.td) — он и есть декларативная таблица
@@ -27,7 +29,7 @@
 // ВАЖНО (MSVC): файл обязан содержать хотя бы один SDNode — пустую таблицу
 // описаний (PDP11GenSDNodeInfo.inc, массив нулевого размера) MSVC не
 // компилирует; узлы объявлены: Wrapper (E2.1), RET_GLUE (E2.3),
-// CMP/BR_CC/SELECT_CC (E2.5), CALL (E2.6).
+// CMP/BR_CC/SELECT_CC (E2.5), CALL (E2.6), ADD32/SUB32/ADD64/SUB64 (E3.3).
 //
 //===----------------------------------------------------------------------===//
 
@@ -387,6 +389,17 @@ def SWAB_r : PDP11OneRmw<"SWAB",
                          [(set GR16Alloc:$dst, (bswap GR16Alloc:$src))]>,
             PDP11MCRel<"SWAB">;
 
+// ADC/SBC (E3.3, §7.4): одноместные RMW с чтением переноса («dst += C»,
+// «dst −= C») — читают И ставят PSW: Uses = [PSW] обязателен (инвариант
+// §3.7 п.5), иначе планировщик разорвал бы цепочку ADD/ADC/SBC флаговой
+// командой. Строит только EmitInstrWithCustomInserter (многословные
+// ADD/SUB ниже), паттернов нет.
+class PDP11OneRmwCarry<string mc> : PDP11OneRmw<mc, []> {
+  let Uses = [PSW];
+}
+def ADC_r : PDP11OneRmwCarry<"ADC">, PDP11MCRel<"ADC">;
+def SBC_r : PDP11OneRmwCarry<"SBC">, PDP11MCRel<"SBC">;
+
 // TST читает приёмник и ставит N/Z (приёмник НЕ пишется). Паттерн —
 // «cmp(x,0)» (§7.6: BR_CC → CMP/TST + Bcc): специфичнее CMP_rr/ir,
 // таблица приоритетов TableGen даёт TST до общих форм (канон MSP430 —
@@ -398,6 +411,118 @@ let Defs = [PSW] in
 def TST_r : PDP11CG<(outs), (ins GR16Alloc:$dst), "#TST_r",
                     [(PDP11cmp GR16Alloc:$dst, (i16 0))]>,
            PDP11MCRel<"TST">;
+
+//===----------------------------------------------------------------------===//
+// Многословные ADD/SUB i32/i64 (E3.3, §7.4): цепочки ADD/ADC и SUB/SBC
+//===----------------------------------------------------------------------===//
+//
+// ADC однооперандная («dst += C»), поэтому перенос из младшего слова
+// разносится по ВСЕМ старшим словам прежде, чем к следующему слову
+// прибавляется его слагаемое — иначе терялся бы перенос, рождённый внутри
+// самого ADC (слово было 0177777):
+//   ADD b0,a0 ; ADC a1 ; ADC a2 ; ADC a3
+//   ADD b1,a1 ; ADC a2 ; ADC a3
+//   ADD b2,a2 ; ADC a3
+//   ADD b3,a3
+// Вычитание — SUB/SBC симметрично. Генерик-расщепление (UADDO_CARRY +
+// SETCC/zext) даёт другую, более длинную последовательность.
+//
+// Целевой узел строит ReplaceNodeResults (типовая легализация ADD/SUB
+// i32/i64): результаты — слова lo…hi (i16), операнды — слова a0…, b0….
+// Раскрывает PDP11TargetLowering::EmitInstrWithCustomInserter (FinalizeISel,
+// SSA-фаза): двухадресные формы с РАЗНЫМИ vreg dst/tied-src (инвариант
+// §3.7 п.2), копии вставит TwoAddressInstructionPass.
+//   * ADD32/ADD64/SUB32/SUB64 — слова обоих операндов в регистрах (общая
+//     форма; прочие константы ISel материализует «mov #imm,t»);
+//   * ADD32I/ADD64I — вторая операнда целиком КОНСТАНТА (add с константой):
+//     её слова — непосредственные операнды ADD_ir, нулевые слова
+//     пропускаются вместе с их ADC («add #lo; adc hi; add #hi»; «add #hi»
+//     без ADC, если младшее слово константы нулевое). Константа на первом
+//     месте меняется местами со второй операндой (коммутативность);
+//     «0 − x» (neg) и «c − x» остаются в общей форме, а «x − c» до узла не
+//     доходит — DAGCombiner канонизирует вычитание константы в
+//     «add x, −c» (поэтому форм SUB…I нет).
+// Профиль узла: все результаты и операнды — i16 (константа и значение в
+// регистре для матчера неразличимы по типу — один узел покрывает и
+// регистровую, и непосредственную формы псевдо).
+def SDT_PDP11BinW2 : SDTypeProfile<2, 4, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                           SDTCisVT<2, i16>, SDTCisVT<3, i16>,
+                                           SDTCisVT<4, i16>, SDTCisVT<5, i16>]>;
+def SDT_PDP11BinW4 : SDTypeProfile<4, 8, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                           SDTCisVT<2, i16>, SDTCisVT<3, i16>,
+                                           SDTCisVT<4, i16>, SDTCisVT<5, i16>,
+                                           SDTCisVT<6, i16>, SDTCisVT<7, i16>,
+                                           SDTCisVT<8, i16>, SDTCisVT<9, i16>,
+                                           SDTCisVT<10, i16>, SDTCisVT<11, i16>]>;
+def PDP11add32 : SDNode<"PDP11ISD::ADD32", SDT_PDP11BinW2>;
+def PDP11sub32 : SDNode<"PDP11ISD::SUB32", SDT_PDP11BinW2>;
+def PDP11add64 : SDNode<"PDP11ISD::ADD64", SDT_PDP11BinW4>;
+def PDP11sub64 : SDNode<"PDP11ISD::SUB64", SDT_PDP11BinW4>;
+
+// Операнды псевдо: n результатов lo…hi, n слов a, затем n слов b
+// (регистры) либо n слов константы c (непосредственные).
+let usesCustomInserter = 1 in {
+def ADD32  : PDP11CG<(outs GR16Alloc:$lo, GR16Alloc:$hi),
+                      (ins GR16Alloc:$a0, GR16Alloc:$a1,
+                           GR16Alloc:$b0, GR16Alloc:$b1),
+                      "#ADD32",
+                      [(set GR16Alloc:$lo, GR16Alloc:$hi,
+                            (PDP11add32 GR16Alloc:$a0, GR16Alloc:$a1,
+                                        GR16Alloc:$b0, GR16Alloc:$b1))]>;
+def ADD32I : PDP11CG<(outs GR16Alloc:$lo, GR16Alloc:$hi),
+                      (ins GR16Alloc:$a0, GR16Alloc:$a1,
+                           i16imm:$c0, i16imm:$c1),
+                      "#ADD32I",
+                      [(set GR16Alloc:$lo, GR16Alloc:$hi,
+                            (PDP11add32 GR16Alloc:$a0, GR16Alloc:$a1,
+                                        (i16 imm:$c0), (i16 imm:$c1)))]>;
+def SUB32  : PDP11CG<(outs GR16Alloc:$lo, GR16Alloc:$hi),
+                      (ins GR16Alloc:$a0, GR16Alloc:$a1,
+                           GR16Alloc:$b0, GR16Alloc:$b1),
+                      "#SUB32",
+                      [(set GR16Alloc:$lo, GR16Alloc:$hi,
+                            (PDP11sub32 GR16Alloc:$a0, GR16Alloc:$a1,
+                                        GR16Alloc:$b0, GR16Alloc:$b1))]>;
+
+def ADD64  : PDP11CG<(outs GR16Alloc:$w0, GR16Alloc:$w1,
+                           GR16Alloc:$w2, GR16Alloc:$w3),
+                      (ins GR16Alloc:$a0, GR16Alloc:$a1,
+                           GR16Alloc:$a2, GR16Alloc:$a3,
+                           GR16Alloc:$b0, GR16Alloc:$b1,
+                           GR16Alloc:$b2, GR16Alloc:$b3),
+                      "#ADD64",
+                      [(set GR16Alloc:$w0, GR16Alloc:$w1,
+                             GR16Alloc:$w2, GR16Alloc:$w3,
+                            (PDP11add64 GR16Alloc:$a0, GR16Alloc:$a1,
+                                        GR16Alloc:$a2, GR16Alloc:$a3,
+                                        GR16Alloc:$b0, GR16Alloc:$b1,
+                                        GR16Alloc:$b2, GR16Alloc:$b3))]>;
+def ADD64I : PDP11CG<(outs GR16Alloc:$w0, GR16Alloc:$w1,
+                           GR16Alloc:$w2, GR16Alloc:$w3),
+                      (ins GR16Alloc:$a0, GR16Alloc:$a1,
+                           GR16Alloc:$a2, GR16Alloc:$a3,
+                           i16imm:$c0, i16imm:$c1, i16imm:$c2, i16imm:$c3),
+                      "#ADD64I",
+                      [(set GR16Alloc:$w0, GR16Alloc:$w1,
+                             GR16Alloc:$w2, GR16Alloc:$w3,
+                            (PDP11add64 GR16Alloc:$a0, GR16Alloc:$a1,
+                                        GR16Alloc:$a2, GR16Alloc:$a3,
+                                        (i16 imm:$c0), (i16 imm:$c1),
+                                        (i16 imm:$c2), (i16 imm:$c3)))]>;
+def SUB64  : PDP11CG<(outs GR16Alloc:$w0, GR16Alloc:$w1,
+                           GR16Alloc:$w2, GR16Alloc:$w3),
+                      (ins GR16Alloc:$a0, GR16Alloc:$a1,
+                           GR16Alloc:$a2, GR16Alloc:$a3,
+                           GR16Alloc:$b0, GR16Alloc:$b1,
+                           GR16Alloc:$b2, GR16Alloc:$b3),
+                      "#SUB64",
+                      [(set GR16Alloc:$w0, GR16Alloc:$w1,
+                             GR16Alloc:$w2, GR16Alloc:$w3,
+                            (PDP11sub64 GR16Alloc:$a0, GR16Alloc:$a1,
+                                        GR16Alloc:$a2, GR16Alloc:$a3,
+                                        GR16Alloc:$b0, GR16Alloc:$b1,
+                                        GR16Alloc:$b2, GR16Alloc:$b3))]>;
+}
 
 //===----------------------------------------------------------------------===//
 // PUSH/POP — формы пролога/эпилога (E2.6, §7.3): сохранение/восстановление
@@ -607,10 +732,11 @@ def : Pat<(i16 (PDP11Wrapper tblockaddress:$src)), (MOV_ir tblockaddress:$src)>;
 
 //===----------------------------------------------------------------------===//
 // Далее по плану (PDP11-STATE.md §4):
-//   E3.3–E3.14 — многословные ADD/SUB (цепочки ADC/SBC, §7.4), сравнения
-//          i32/i64, байтовые формы (§7.5), сдвиги командами (§8, E3.10–12),
-//          RMW/память как операнд арифметики (§9), фолды (INC/DEC/CLR),
-//          быстрые случаи setcc §7.6 (SXT / CLR;CMP;ADC);
+//   E3.4–E3.14 — сравнения i32/i64 (пословные CMP), байтовые формы (§7.5),
+//          сдвиги командами (§8, E3.10–12), RMW/память как операнд
+//          арифметики (§9), фолды (INC/DEC/CLR), быстрые случаи setcc §7.6
+//          (SXT / CLR;CMP;ADC); отрицание i32/i64 цепочкой COM/INC и
+//          смешанные формы «слово-константа» — общая форма (кандидаты E4);
 //   E4+ — SelectAddrDeferred (@-косвенность §9.1), автоинк/автодек (§10),
 //          SOB-циклы (§8.1), brind (§7.8).
 //===----------------------------------------------------------------------===//

@@ -1,25 +1,20 @@
-; ЭТАП E2.7 (PDP11-STATE.md §4): ЧЕСТНЫЕ ДИАГНОСТИКИ «ДО E3» ДЛЯ i32/i64
-; (рамки E2: легален только i16, §7.4; критерий плана E2.7 — «проверка
-; фатальной диагностики i32-add → до E3»).
+; ЭТАПЫ E2.7/E3.3 (PDP11-STATE.md §4): ЧЕСТНАЯ ДИАГНОСТИКА «ДО E3.4/E3.5» ДЛЯ
+; СРАВНЕНИЙ i32/i64 (рамки E2: легален только i16, §7.4) и позитивный контроль
+; сквозной передачи i32/i64.
 ;
-; Арифметика ADD/SUB перехватывается на типовой легализации
-; (PDP11TargetLowering::ReplaceNodeResults — результат i32/i64 нелегален),
-; сравнения SETCC/BR_CC — на расширении операндов (LowerOperation):
-; ДО генерик-расщепления, которое дало бы SETCC/zext-цепочки вместо
-; ADC/SBC и нецелевые select_cc-деревья вместо пословных CMP. Полная
-; реализация — этап E3.
+; Сравнения SETCC/BR_CC перехватываются на расширении операндов
+; (PDP11TargetLowering::LowerOperation) ДО генерик-расщепления, которое дало
+; бы нецелевые select_cc-деревья вместо пословных CMP. Полная реализация —
+; шаги E3.4/E3.5. Арифметика ADD/SUB i32/i64 (бывшие секции add32/sub64
+; этого файла) реализована на E3.3 — цепочки ADD/ADC и SUB/SBC, позитивные
+; тесты i32.ll, i64.ll, i64-carry.ll.
 ;
-; Что остаётся ЛЕГАЛЬНЫМ на E2 (положительный контроль, секция legal):
+; Что остаётся ЛЕГАЛЬНЫМ (положительный контроль, секция legal):
 ; генерик-сплит load/store i32/i64 и сквозная передача аргументов и
 ; результатов словами LE (аргументы — с конца: старшее слово по бóльшему
 ; адресу кадра). Числа в выводе восьмеричные.
 ;
 ; RUN: split-file %s %t
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/add32.ll 2>&1 | FileCheck %s --check-prefix=ARITH
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -o - %t/add32.ll 2>&1 | FileCheck %s --check-prefix=ARITH
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -enable-new-pm -o - %t/add32.ll 2>&1 | FileCheck %s --check-prefix=ARITH
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/sub64.ll 2>&1 | FileCheck %s --check-prefix=ARITH
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -o - %t/sub64.ll 2>&1 | FileCheck %s --check-prefix=ARITH
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/cmp32.ll 2>&1 | FileCheck %s --check-prefix=CMP
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -o - %t/cmp32.ll 2>&1 | FileCheck %s --check-prefix=CMP
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -enable-new-pm -o - %t/cmp32.ll 2>&1 | FileCheck %s --check-prefix=CMP
@@ -33,7 +28,6 @@
 ; RUN: llvm-mc -triple=pdp11-unknown-none-elf -filetype=obj -o %t.o %t.s
 ; RUN: llvm-objdump -d -r %t.o | FileCheck %s --check-prefix=OBJ
 
-; ARITH: LLVM ERROR: PDP11: ADD/SUB i32/i64 {{.*}}E3
 ; CMP: LLVM ERROR: PDP11: сравнения i32/i64 {{.*}}E3
 
 ; Сквозная передача: %x словами 2(SP)/4(SP) → R0/R1, без пролога.
@@ -84,18 +78,6 @@
 ; OBJ-NEXT: R_PDP11_16 g
 ; OBJ: df 15 00 00 00 00   mov #0, @#0
 ; OBJ-NEXT: R_PDP11_16 g+0x2
-
-;--- add32.ll
-define i32 @f(i32 %a, i32 %b) nounwind {
-  %s = add i32 %a, %b
-  ret i32 %s
-}
-
-;--- sub64.ll
-define i64 @f(i64 %a, i64 %b) nounwind {
-  %d = sub i64 %a, %b
-  ret i64 %d
-}
 
 ;--- cmp32.ll
 define i16 @f(i32 %a, i32 %b) nounwind {

@@ -38,6 +38,9 @@
 // Логика i16 (E3.2, §9): and/xor/not/bswap — паттерны (без действий
 // легализации); псевдо AND_rr («COPY; COM; BIC») и XOR_ir («MOV #imm;
 // XOR») раскрывает EmitInstrWithCustomInserter.
+// Многословные ADD/SUB i32/i64 (E3.3, §7.4): типовая легализация строит
+// целевые узлы ADD32/SUB32/ADD64/SUB64 (результат — слова lo…hi) → псевдо;
+// цепочки ADD/ADC и SUB/SBC собирает EmitInstrWithCustomInserter.
 //
 //===----------------------------------------------------------------------===//
 
@@ -138,15 +141,18 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::SELECT,   MVT::i16,   Expand);
   setOperationAction(ISD::SELECT_CC, MVT::i16,  Custom);
 
-  // Рамки §7.4 «до E3» — фатально, НЕ молча: генерик-расщепление i32
-  // даёт SETCC/select_cc-цепочки вместо целевых ADC/SBC-цепочек (§7.4)
-  // и пословных CMP; молчаливое расщепление противоречит ТЗ.
-  //   * ADD/SUB (результат i32/i64 нелегален) перехватываются на
-  //     ТИПОВОЙ легализации: ExpandIntegerResult → CustomLowerNode →
-  //     ReplaceNodeResults;
+  // i32/i64 (E3.3, §7.4):
+  //   * ADD/SUB (результат i32/i64 нелегален) — Custom на ТИПОВОЙ
+  //     легализации: ExpandIntegerResult → CustomLowerNode →
+  //     ReplaceNodeResults строит целевой узел ADD32/ADD64/SUB32/SUB64
+  //     (слова lo…hi) → псевдо с цепочками ADD/ADC и SUB/SBC
+  //     (EmitInstrWithCustomInserter); генерик-расщепление давало бы
+  //     SETCC/zext-цепочки вместо ADC;
   //   * SETCC/BR_CC (сравниваемые i32/i64, результат i16 легален) —
-  //     на РАСШИРЕНИИ ОПЕРАНДОВ: ExpandIntegerOperand →
-  //     LowerOperationWrapper → LowerOperation.
+  //     фатально, НЕ молча, до E3.4/E3.5 (молчаливое расщепление
+  //     противоречит ТЗ: генерик строит select_cc-деревья вместо
+  //     пословных CMP): перехват на РАСШИРЕНИИ ОПЕРАНДОВ —
+  //     ExpandIntegerOperand → LowerOperationWrapper → LowerOperation.
   for (MVT VT : {MVT::i32, MVT::i64}) {
     setOperationAction(ISD::ADD,   VT, Custom);
     setOperationAction(ISD::SUB,   VT, Custom);
@@ -745,15 +751,9 @@ SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
     return LowerExternalSymbol(Op, DAG);
   case ISD::BlockAddress:
     return LowerBlockAddress(Op, DAG);
-  case ISD::ADD:
-  case ISD::SUB:
-    report_fatal_error(
-        "PDP11: ADD/SUB i32/i64 будут реализованы на этапе E3 (цепочки "
-        "ADD/ADC и SUB/SBC, §7.4): генерик-расщепление даёт SETCC/zext-"
-        "цепочки вместо ADC и потому запрещено; см. PDP11-STATE.md §4");
   case ISD::BR_CC:
-    // i16 — селекция CMP/BIT/TST + Bcc_cg; i32/i64 — честный отказ
-    // (генерик select_cc-дерево нецелево, §7.4).
+    // i16 — селекция CMP/BIT/TST + Bcc_cg; i32/i64 — честный отказ до
+    // E3.4/E3.5 (генерик select_cc-дерево нецелево, §7.4).
     if (Op.getOperand(2).getValueType() == MVT::i16)
       return LowerBR_CC(Op, DAG);
     report_fatal_error(
@@ -811,10 +811,90 @@ SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
   }
 }
 
+// Слова широкого целого значения (E3.3; little-endian: индекс 0 — младшее
+// слово). Вызывается из типовой легализации (ReplaceNodeResults), поэтому
+// строить узлы нелегального типа здесь можно: EXTRACT_ELEMENT для целых —
+// это «srl + trunc» (§5 п.85 STATE), а сдвиг на константу, кратную ширине
+// слова, раскладывается генериком пересылкой слов (Custom-действие сдвигов
+// такие пропускает — case ISD::SHL в ReplaceNodeResults). Для i64 — каскад
+// i64 → i32 → i16; константы сворачиваются в слова-константы.
+static void getWideWords(SelectionDAG &DAG, SDValue V, unsigned NumWords,
+                         SDValue *Words) {
+  for (unsigned I = 0; I < NumWords; ++I) {
+    SDValue Res = V;
+    for (unsigned Half = NumWords / 2; Half > 0; Half /= 2)
+      Res = DAG.getNode(
+          ISD::EXTRACT_ELEMENT, SDLoc(V),
+          EVT::getIntegerVT(*DAG.getContext(), Res.getValueSizeInBits() / 2),
+          Res, DAG.getConstant((I / Half) & 1, SDLoc(V), MVT::i16));
+    Words[I] = Res;
+  }
+}
+
+// ADD/SUB i32/i64 (E3.3, §7.4): целевой узел ADD32/ADD64/SUB32/SUB64 —
+// результат слова lo…hi, операнды — слова a0…, b0… (цепочки ADD/ADC и
+// SUB/SBC строит EmitInstrWithCustomInserter; генерик-расщепление через
+// UADDO/SETCC/zext длиннее и нецелево).
+//   * вторая операнда — константа → форма …I (слова константы —
+//     непосредственные операнды, нулевые слова пропускаются); для ADD
+//     константа на первом месте меняется местами (коммутативность);
+//   * «0 − x» (neg) и «c − x» — общая форма: нули материализуются «mov #0»
+//     (цепочка COM/INC короче — кандидат E4).
+static void lowerWideAddSub(SDNode *N, SmallVectorImpl<SDValue> &Results,
+                            SelectionDAG &DAG) {
+  SDLoc dl(N);
+  EVT VT = N->getValueType(0);
+  unsigned NumWords = VT.getSizeInBits() / 16;
+  bool IsSub = N->getOpcode() == ISD::SUB;
+  bool Is64 = NumWords == 4;
+  bool Swap = !IsSub && isa<ConstantSDNode>(N->getOperand(0)) &&
+              !isa<ConstantSDNode>(N->getOperand(1));
+  SDValue A[4], B[4];
+  getWideWords(DAG, N->getOperand(Swap ? 1 : 0), NumWords, A);
+  getWideWords(DAG, N->getOperand(Swap ? 0 : 1), NumWords, B);
+  bool ConstRHS = isa<ConstantSDNode>(N->getOperand(Swap ? 0 : 1));
+  assert(
+      (!ConstRHS || all_of(ArrayRef(B).take_front(NumWords),
+                           [](SDValue W) { return isa<ConstantSDNode>(W); })) &&
+      "PDP11: слова константы — константы");
+
+  // Узел один на регистровую и непосредственную формы: слова-константы
+  // второй операнды матчатся псевдо …I (i16imm), прочие — ADD32/SUB32/….
+  unsigned Opc = IsSub ? (Is64 ? PDP11ISD::SUB64 : PDP11ISD::SUB32)
+                       : (Is64 ? PDP11ISD::ADD64 : PDP11ISD::ADD32);
+
+  SmallVector<SDValue, 8> Ops;
+  for (unsigned I = 0; I < NumWords; ++I)
+    Ops.push_back(A[I]);
+  for (unsigned I = 0; I < NumWords; ++I)
+    Ops.push_back(B[I]);
+  SDValue Res =
+      DAG.getNode(Opc, dl,
+                  Is64 ? DAG.getVTList(MVT::i16, MVT::i16, MVT::i16, MVT::i16)
+                       : DAG.getVTList(MVT::i16, MVT::i16),
+                  Ops);
+  // Контракт ReplaceNodeResults — по одному значению на результат исходного
+  // узла (LegalizeTypes.cpp, CustomLowerNode: Results.size() ==
+  // N->getNumValues()): слова упаковываются в BUILD_PAIR, легализатор
+  // расщепляет его на те же слова (канон ARM ExpandREAD_REGISTER, AArch64).
+  SDValue Pair;
+  if (NumWords == 2) {
+    Pair =
+        DAG.getNode(ISD::BUILD_PAIR, dl, VT, Res.getValue(0), Res.getValue(1));
+  } else {
+    SDValue Lo = DAG.getNode(ISD::BUILD_PAIR, dl, MVT::i32, Res.getValue(0),
+                             Res.getValue(1));
+    SDValue Hi = DAG.getNode(ISD::BUILD_PAIR, dl, MVT::i32, Res.getValue(2),
+                             Res.getValue(3));
+    Pair = DAG.getNode(ISD::BUILD_PAIR, dl, VT, Lo, Hi);
+  }
+  Results.push_back(Pair);
+}
+
 // Точка входа Custom-легализации для узлов с НЕЛЕГАЛЬНЫМ РЕЗУЛЬТАТОМ
-// (ADD/SUB i32/i64 — типовой легализатор ExpandIntegerResult →
-// CustomLowerNode(LegalizeResult=true)). Базовая реализация —
-// llvm_unreachable, поэтому переопределяем с честными диагностиками.
+// (ADD/SUB, сдвиги и подсчёт битов i32/i64 — типовой легализатор
+// ExpandIntegerResult → CustomLowerNode(LegalizeResult=true)). Базовая
+// реализация — llvm_unreachable, поэтому переопределяем обязательно.
 void PDP11TargetLowering::ReplaceNodeResults(
     SDNode *N, SmallVectorImpl<SDValue> &Results, SelectionDAG &DAG) const {
   EVT VT = N->getValueType(0);
@@ -881,10 +961,12 @@ void PDP11TargetLowering::ReplaceNodeResults(
     reportFatalMulOverflow(N->getOpcode() == ISD::SMULO, VT);
   case ISD::ADD:
   case ISD::SUB:
-    report_fatal_error(
-        "PDP11: ADD/SUB i32/i64 — этап E3 (цепочки ADD/ADC и SUB/SBC "
-        "§7.4; генерик-расщепление даёт SETCC-цепочки вместо ADC); "
-        "см. PDP11-STATE.md §4");
+    // Действие Custom стоит только для i32/i64: целевой узел — слова
+    // lo…hi (E3.3, §7.4).
+    assert((VT == MVT::i32 || VT == MVT::i64) &&
+           "PDP11: Custom-действие ADD/SUB — только i32/i64");
+    lowerWideAddSub(N, Results, DAG);
+    return;
   case ISD::SETCC:
   case ISD::BR_CC:
     report_fatal_error("PDP11: сравнения i32/i64 — этап E3 (пословные "
@@ -1122,6 +1204,16 @@ SDValue PDP11TargetLowering::LowerSELECT_CC(SDValue Op,
 // Копии «t = COPY y», «dst = COPY x» вставит TwoAddressInstructionPass
 // после выхода из SSA; убирают их коалесцер (-O2) и RegAllocFast по
 // dead-копии (-O0) — в asm получается «com Rn; bic Rn, Rm».
+
+// Многословные ADD/SUB i32/i64 (E3.3, §7.4) — псевдо ADD32/ADD64/SUB32/
+// SUB64 и формы …I (вторая операнда — константа). Цепочка ровно по §7.4
+// (ADC однооперандная: перенос, родившийся в слове I, вносится во ВСЕ
+// старшие слова, и только затем слово I+1 прибавляется само):
+//   a[0] += b[0];   для I = 1..n−1:  a[J] += C (J = I..n−1);  a[I] += b[I]
+// = «ADD b0,a0; ADC a1; ADC a2; ADC a3; ADD b1,a1; ADC a2; ADC a3;
+//    ADD b2,a2; ADC a3; ADD b3,a3». В форме …I нулевое слово константы
+// не прибавляется — переноса нет, ADC над старшими словами не нужны.
+// Результаты псевдо — итоговые vreg слов (replaceRegWith).
 MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
     MachineInstr &MI, MachineBasicBlock *BB) const {
   const TargetInstrInfo &TII = *BB->getParent()->getSubtarget().getInstrInfo();
@@ -1149,6 +1241,77 @@ MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
     BuildMI(*BB, MI, dl, TII.get(PDP11::XOR_rr), MI.getOperand(0).getReg())
         .addReg(MI.getOperand(1).getReg())
         .addReg(Tmp);
+    MI.eraseFromParent();
+    return BB;
+  }
+  case PDP11::ADD32:
+  case PDP11::ADD64:
+  case PDP11::SUB32:
+  case PDP11::SUB64:
+  case PDP11::ADD32I:
+  case PDP11::ADD64I: {
+    // Операнды псевдо: n результатов lo…hi, n слов a, затем n слов b
+    // (регистры; в ADD32I/ADD64I — константы).
+    unsigned Opc = MI.getOpcode();
+    bool IsSub = Opc == PDP11::SUB32 || Opc == PDP11::SUB64;
+    bool IsImm = Opc == PDP11::ADD32I || Opc == PDP11::ADD64I;
+    bool Is64 =
+        Opc == PDP11::ADD64 || Opc == PDP11::SUB64 || Opc == PDP11::ADD64I;
+    unsigned N = Is64 ? 4 : 2;
+    unsigned BinOp = IsSub ? PDP11::SUB_rr : PDP11::ADD_rr;
+    unsigned BinImm = PDP11::ADD_ir; // формы …I есть только у ADD
+    unsigned CarryOp = IsSub ? PDP11::SBC_r : PDP11::ADC_r;
+
+    // Слова с мёртвым результатом (например, от суммы i32 нужна только
+    // младшая половина — «trunc i32 … to i16») не вычисляются: команды
+    // ставят PSW, и DeadMachineInstructionElim их не удаляет
+    // (MachineInstr::isDead: def зарезервированного регистра). Считаем
+    // слова до последнего живого включительно: перенос мёртвого слова нужен
+    // только старшим.
+    unsigned Last = N;
+    while (Last > 0 && MRI.use_nodbg_empty(MI.getOperand(Last - 1).getReg()))
+      --Last;
+
+    Register A[4];
+    for (unsigned I = 0; I < N; ++I)
+      A[I] = MI.getOperand(N + I).getReg();
+
+    // Слово I: «a[I] += C» (ADC/SBC) либо «a[I] += b[I]» (ADD/SUB).
+    // Двухадресные формы — dst свежий vreg (SSA): копию или переименование
+    // выполнит TwoAddressInstructionPass (§3.7 п.2).
+    auto AddCarry = [&](unsigned I) {
+      Register T = MRI.createVirtualRegister(&PDP11::GR16AllocRegClass);
+      BuildMI(*BB, MI, dl, TII.get(CarryOp), T).addReg(A[I]);
+      A[I] = T;
+    };
+    auto AddWord = [&](unsigned Op, const MachineOperand &Src, unsigned I) {
+      Register T = MRI.createVirtualRegister(&PDP11::GR16AllocRegClass);
+      BuildMI(*BB, MI, dl, TII.get(Op), T).addReg(A[I]).add(Src);
+      A[I] = T;
+    };
+
+    bool Carry = false;
+    for (unsigned I = 0; I < Last; ++I) {
+      // Перенос из предыдущего слова — во все слова I..Last−1.
+      if (Carry) {
+        for (unsigned J = I; J < Last; ++J)
+          AddCarry(J);
+        Carry = false;
+      }
+      const MachineOperand &Src = MI.getOperand(2 * N + I);
+      // Нулевое слово константы: команды нет — переноса тоже.
+      if (IsImm && Src.getImm() == 0)
+        continue;
+      if (IsImm)
+        AddWord(BinImm, MachineOperand::CreateImm(Src.getImm()), I);
+      else
+        AddWord(BinOp, MachineOperand::CreateReg(Src.getReg(), false), I);
+      Carry = true;
+    }
+
+    // Результаты псевдо — итоговые vreg слов.
+    for (unsigned I = 0; I < N; ++I)
+      MRI.replaceRegWith(MI.getOperand(I).getReg(), A[I]);
     MI.eraseFromParent();
     return BB;
   }
@@ -1314,7 +1477,9 @@ SDValue PDP11TargetLowering::lowerCTTZ16(SDValue X, SelectionDAG &DAG) const {
 // нелегального типа):
 //   cttz(x) = w0 ≠ 0 ? cttz(w0) : 16 + (w1 ≠ 0 ? cttz(w1) : 16 + (…))
 // Для x = 0 получается 16·n — ширина типа. Тождество с одним вызовом
-// (ctpop((x − 1) & ~x) целиком) требует вычитания с заёмом — E3.3.
+// (ctpop((x − 1) & ~x) целиком) требует вычитания i32/i64 с заёмом — оно
+// появилось на E3.3 (SUB32/SUB64), но замена меняет CHECK libcalls.ll:
+// кандидат E4.
 // Результат — слово в младшей половине, старшие слова нулевые.
 SDValue
 PDP11TargetLowering::lowerCTTZWide(SDValue Op, SelectionDAG &DAG) const {
@@ -1323,30 +1488,20 @@ PDP11TargetLowering::lowerCTTZWide(SDValue Op, SelectionDAG &DAG) const {
   SDValue X = Op.getOperand(0);
   unsigned NumWords = VT.getSizeInBits() / 16;
 
-  auto Word = [&](unsigned I) {
-    // EXTRACT_ELEMENT выбирает только половину значения: для i64 — каскад
-    // (сначала старшая/младшая i32-половина, затем слово в ней).
-    SDValue Res = X;
-    for (unsigned Half = NumWords / 2; Half > 0; Half /= 2)
-      Res = DAG.getNode(
-          ISD::EXTRACT_ELEMENT, dl,
-          EVT::getIntegerVT(*DAG.getContext(), Res.getValueSizeInBits() / 2),
-          Res, DAG.getConstant((I / Half) & 1, dl, MVT::i16));
-    return Res;
-  };
+  SDValue W[4];
+  getWideWords(DAG, X, NumWords, W);
+
   SDValue Sixteen = DAG.getConstant(16, dl, MVT::i16);
 
   // Самое старшее слово: cttz(w[n−1]) (16, если и оно нулевое).
-  SDValue Res = lowerCTTZ16(Word(NumWords - 1), DAG);
+  SDValue Res = lowerCTTZ16(W[NumWords - 1], DAG);
   // Младшие слова: ненулевое слово даёт свой cttz, иначе к старшему
   // результату прибавляется ещё 16.
   for (unsigned I = NumWords - 1; I-- > 0;) {
     SDValue Else = DAG.getNode(ISD::ADD, dl, MVT::i16, Res, Sixteen);
-    SDValue NonZero =
-        DAG.getSetCC(dl, MVT::i16, Word(I), DAG.getConstant(0, dl, MVT::i16),
-                     ISD::SETNE);
-    Res = DAG.getSelect(dl, MVT::i16, NonZero, lowerCTTZ16(Word(I), DAG),
-                        Else);
+    SDValue NonZero = DAG.getSetCC(
+        dl, MVT::i16, W[I], DAG.getConstant(0, dl, MVT::i16), ISD::SETNE);
+    Res = DAG.getSelect(dl, MVT::i16, NonZero, lowerCTTZ16(W[I], DAG), Else);
   }
   return DAG.getNode(ISD::ZERO_EXTEND, dl, VT, Res);
 }
