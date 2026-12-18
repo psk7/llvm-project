@@ -347,7 +347,13 @@ bool PDP11DAGToDAGISel::SelectAddr(SDValue N, SDValue &Mode, SDValue &Base,
 // его раскрывает eliminateFrameIndex («mov SP|FP,dst»). Сюда попадают только
 // узлы-значения (byval-указатель, копия адреса alloca в регистр при -O0):
 // адреса load/store поглощает ComplexPattern addr раньше (пользователи
-// обходятся до операндов), а «add FI, disp» сворачивает DAGCombiner в FI.
+// обходятся до операндов); «add FI, disp» как значение выбирает паттерн
+// ADDframe (PDP11InstrCodeGen.td) — со СВЕЖИМ TargetFrameIndex через XForm
+// to_tframeindex. Здесь узел морфится/заменяется, и ВСЕ ссылки на него (в
+// том числе операнды уже выбранных machine-узлов) ведут на результат
+// «ADDframe fi, 0» — поэтому никакой паттерн не должен класть в операнд сам
+// узел FrameIndex (дефект E2.6..E3.3 «ADDframe %vreg, imm»;
+// PDP11-STATE-EN.md sec. 3.12).
 void PDP11DAGToDAGISel::selectFrameIndexValue(SDNode *N) {
   assert(N->getValueType(0) == MVT::i16 && "PDP11: FrameIndex — i16-указатель");
   SDLoc dl(N);

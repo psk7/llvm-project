@@ -749,7 +749,9 @@ define i16 @sel_imm(i16 %a, i16 %b, i16 %c) nounwind {
   ret i16 %r
 }
 
-; select of an i32 whose operands are stack-passed arguments is a separate pre-existing
-; defect (not this one): at -O1+ DAGCombiner pushes the select through the two loads and
-; the "add FrameIndex, 2" addresses make ADDframe take a register base (an honest fatal in
-; MCInstLower; reproducers e25fix-sel32.ll/e25fix-sel64a.ll, see PDP11-STATE-EN sec. 3.11).
+; select of an i32 whose operands are stack-passed arguments used to crash at -O1+ at the
+; time of the E2.5 fix (DAGCombiner pushes the select through the two loads, and the
+; "add FrameIndex, 2" addresses made the ADDframe pattern take the raw FrameIndex node as
+; an operand): that was the general ADDframe defect, fixed in the next step -- the
+; regression test is frame-value.ll (PDP11-STATE-EN sec. 3.12). What is pinned here is
+; the diamond of this select.

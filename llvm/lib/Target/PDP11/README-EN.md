@@ -17,16 +17,17 @@ longer updated; this file is maintained instead.
 - **Target triple**: `pdp11-unknown-none-elf`.
 - **Enabling in the build**: `-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=PDP11`.
 
-## Current state (2026-12-17)
+## Current state (2026-12-18)
 
 Stages E0 (architecture registration), E1 (MC layer) and E2 (minimal
 CodeGen) are complete; stage E3 (types i1/i8/i32/i64, shifts,
 multiplication/division, multiword comparisons) has started: steps E3.1
 (libcall names and fallback paths through libcalls), E3.2 (i16 logic:
-and/xor/not/bswap) and E3.3 (multiword ADD/SUB i32/i64) are done, and the
+and/xor/not/bswap) and E3.3 (multiword ADD/SUB i32/i64) are done, the
 critical defect E2.5 (a phi copy between the compare and the conditional
-branch) is fixed; the next steps follow the plan in `PDP11-STATE-EN.md`
-sec. 4.
+branch) and the defect of the `ADDframe` pattern (the address of a frame
+slot with an offset as a value -- it crashed at every opt level) are fixed;
+the next steps follow the plan in `PDP11-STATE-EN.md` sec. 4.
 
 `llc` works in both pipelines (legacy and `-enable-new-pm`) at -O0..-O2:
 
@@ -42,6 +43,9 @@ sec. 4.
 - calls and returns per the ABI (`PDP11.md` sec. 7.2) with result-dependent
   callee-saved registers, full prologue/epilogue (FP = R5, CFI, naked,
   dynamic alloca);
+- the address of a frame slot as a value (`ADDframe` -- "mov SP|FP, Rx; add
+  #off, Rx"), including the fields of locals and of byval arguments and
+  select over stack-passed i32/i64 arguments;
 - pass-through of i32/i64 by words;
 - libcalls for operations without instructions (`PDP11.md` sec. 11,
   `libcalls.ll`): memcpy/memmove/memset, mul/div/rem i16/i32/i64, shifts,
@@ -54,7 +58,7 @@ MC layer: the complete instruction set of the 11/40 base + EIS/FIS/K1801VM1
 -- a hand-written assembler with octal lexing and local labels `n$`,
 assembler output, disassembler, ELF objects with `R_PDP11_*` relocations.
 
-The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (30 tests, the
+The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (31 tests, the
 MachineVerifier in every RUN); the regression over the adjacent sets
 (`MC/PDP11`, `MC/Disassembler/PDP11`, tools, MC X86/MSP430) is green.
 
@@ -66,13 +70,13 @@ operations, jump table, indirectbr, atomics, multiplication with overflow,
 sign extension of i8 -- stage E3; musttail, va_start, invoke/landingpad
 (exceptions are outside the spec's scope), frame > 64K -- fatal.
 
-**Two open defects (pre-existing; found and analyzed while fixing E2.5,
-not fixed yet -- `PDP11-STATE-EN.md` sec. 3.11):** (a) a select of i32/i64
-stack-passed arguments crashes at -O1+ (an honest fatal: `ADDframe` with a
-register base reaches the AsmPrinter; pinned in `unsupported.ll` as
-SEL32ARG); (b) a select diamond inside a call sequence makes the
-MachineVerifier fail at -O2 (legacy pipeline, `-verify-machineinstrs`); the
-final code is correct there.
+**One open defect (pre-existing; found while fixing E2.5 --
+`PDP11-STATE-EN.md` sec. 3.11):** a select diamond inside a call sequence
+makes the MachineVerifier fail at -O2 (legacy pipeline,
+`-verify-machineinstrs`); the final code is correct there. (The second one
+found at the same time -- a crash on "the address of a frame slot with an
+offset as a value", wider than it looked at first -- is fixed:
+`PDP11-STATE-EN.md` sec. 3.12, the test `frame-value.ll`.)
 
 ## Stage history
 
@@ -103,7 +107,12 @@ final code is correct there.
 - The E2.5 fix (2026-12-17) -- "compare + branch" as one pseudo-terminator
   `BRCC_*` / `BRBIT_*` (the select diamond included) expanded by the last
   pass before emission; the test `cmp-branch.ll`; two older defects of
-  select were found and recorded (open).
+  select were found and recorded.
+- The fix of defect (a) (2026-12-18) -- the pattern of `ADDframe` takes a
+  fresh TargetFrameIndex (the XForm `to_tframeindex`) instead of the raw
+  FrameIndex node; the defect covered any "add FI, imm" that stays a value
+  (the address of a local's field in a call, ptrtoint, byval), at every
+  opt level including -O0 -- an honest fatal; the test `frame-value.ll`.
 
 Details and decisions -- `PDP11.md` sec. 20.
 

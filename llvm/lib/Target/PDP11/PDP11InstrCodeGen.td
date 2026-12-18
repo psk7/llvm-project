@@ -187,6 +187,25 @@ def addr : ComplexPattern<iPTR, 3, "SelectAddr", [], []>;
 def andnot : PatFrag<(ops node:$lhs, node:$rhs),
                      (and node:$lhs, (not node:$rhs))>;
 
+// FrameIndex → TargetFrameIndex для паттернов (канон RISCV/Sparc
+// to_tframeindex): СВЕЖИЙ TargetFrameIndex, как в SelectAddr. Дефект
+// E2.6..E3.3 (фикс — PDP11-STATE-EN.md sec. 3.12, тест frame-value.ll):
+// лист frameindex в паттерне ADDframe клал в MI сам узел FrameIndex; когда
+// тот же узел выбирался как ЗНАЧЕНИЕ (PDP11DAGToDAGISel::
+// selectFrameIndexValue — морфинг на месте или замена всех использований),
+// операнд $fi первого ADDframe становился результатом второго:
+// «ADDframe %vreg, imm» без FrameIndex-операнда — PEI его не раскрывает,
+// AsmPrinter даёт честный отказ. Затронуто любое «add FI, imm» как
+// значение: адрес поля локала в вызов, ptrtoint, byval со смещением (все
+// уровни оптимизации, включая -O0); select i32/i64 стековых аргументов
+// (-O1+: DAGCombiner вталкивает смещения загрузок в select адресов).
+// ПРАВИЛО: паттерн не кладёт в операнд MI невыбранный узел FrameIndex —
+// только TargetFrameIndex.
+def to_tframeindex : SDNodeXForm<frameindex, [{
+  return CurDAG->getTargetFrameIndex(N->getIndex(), N->getValueType(0));
+}]>;
+def tfi_leaf : PatLeaf<(frameindex), [{ return true; }], to_tframeindex>;
+
 // MOV: пересылка. Паттерн-«копия» (set $dst, $src) НЕ объявляем:
 // TableGen не умеет отличать её от «узел сам по себе» (RecordNode) и
 // генерирует всесъедающую ветку матчера, перехватывающую ЛЮБЫЕ
@@ -208,13 +227,15 @@ def MOV_ir : PDP11CG<(outs GR16Alloc:$dst), (ins i16imm:$src), "#MOV_ir",
 // адрес кадра уходит в регистр: byval-указатель, копия адреса alloca в
 // виртуальный регистр (-O0), адрес для memcpy. Адреса load/store по-прежнему
 // сворачивает SelectAddr (ComplexPattern addr) — пользователь-память
-// поглощает add(fi,disp) раньше. Второй Pat — «голый» FrameIndex
-// (DAGCombiner сворачивает add(fi,0) в fi). Флаги — как у результата
-// раскрытия (MOV_rr: Defs=[PSW]).
+// поглощает add(fi,disp) раньше. «Голый» FrameIndex выбирает C++
+// (PDP11DAGToDAGISel::selectFrameIndexValue: ADDframe fi, 0); «add FI, disp»
+// как значение — паттерн ниже, со свежим TargetFrameIndex (tfi_leaf, см.
+// перед блоком let Defs). Флаги — как у результата раскрытия (MOV_rr:
+// Defs=[PSW]).
 def ADDframe : PDP11CG<(outs GR16Alloc:$dst), (ins GR16:$fi, i16imm:$off),
                        "#ADDframe",
                        [(set GR16Alloc:$dst,
-                             (add frameindex:$fi, (i16 imm:$off)))]>;
+                             (add tfi_leaf:$fi, (i16 imm:$off)))]>;
 
 // Память (E2.4, §6.1 п.2 «m»): load/store i16. Адрес — тройка cgmem
 // (SelectAddr): глобал даёт @#sym (режим 3, non-PIC §7.4), локал —
