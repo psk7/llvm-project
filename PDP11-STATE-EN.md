@@ -14,28 +14,31 @@
 > `llvm/lib/Target/PDP11/README.md` are FROZEN as of 2026-12-17 (state: E3.3
 > done): a read-only reference for resolving ambiguities; never modify or
 > update them again. `PDP11.md` (the spec, Russian) is not frozen: as before,
-> one row per step is appended to its sec. 20, in Russian, through the UTF-8
-> patcher (`e26-patch.ps1` or a UTF-8 spec). Wherever the older text below
+> one row per step is appended to its sec. 20, in Russian (since 2026-12-18
+> with the `edit` tool -- byte-exact on Cyrillic, sec. 5 item 127; the UTF-8
+> patcher `e26-patch.ps1` remains as a fallback). Wherever the older text below
 > names `PDP11-STATE.md` or the target `README.md` as the file to update, the
 > `-EN` file is meant.
 >
-> Checkpoint updated: **2026-12-18 -- OPEN DEFECT (a) IS FIXED (a separate
-> step after the E2.5 fix, at the user's instruction: the pattern of ADDframe
-> takes a FRESH TargetFrameIndex instead of the raw FrameIndex node; the code
-> and the tests are in the working tree, awaiting the user's commit). The
-> defect proved to be MUCH WIDER than sec. 3.11 had recorded: not only
-> "select of i32/i64 stack-passed arguments at -O1+", but ANY "add FI, imm"
-> that survives as a value -- the address of a field of a local returned or
-> passed to a call, ptrtoint of it, a field of a byval argument -- at EVERY
-> opt level INCLUDING -O0 (an honest fatal in the AsmPrinter, never wrong
-> code). Done before: the E2.5 fix COMMITTED f30341c73e44 ("PDP11 E2.5 fix"),
-> E3.3 -- 0fb9d1062821 (multiword ADD/SUB i32/i64: ADD/ADC and SUB/SBC
-> chains), E3.2 -- a32153213dd8, E3.1 -- 47bbdb45fbf2, STAGE E2 --
-> 88a2c92d6110, the English working documents -- 04572b6c8ae2; the next
-> step -- only on the user's explicit instruction. What the fix is --
-> sec. 3.12. STILL OPEN: defect (b) of sec. 3.11 -- a MachineVerifier failure
-> when a select diamond sits inside a call sequence (-O2, legacy pipeline,
-> with `-verify-machineinstrs`); the final code is correct there.**
+> Checkpoint updated: **2026-12-18 -- OPEN DEFECT (b) IS FIXED (a separate
+> step after the fix of defect (a), at the user's instruction: the three
+> blocks of the select diamond inherit the call frame size at the point of
+> insertion -- the canon of X86/RISCV/AVR; the code and the test are in the
+> working tree, awaiting the user's commit). Done before: the fix of defect
+> (a) COMMITTED 866fd3555b69 ("PDP11 E2.5a fix"), the E2.5 fix --
+> f30341c73e44 ("PDP11 E2.5 fix"), E3.3 -- 0fb9d1062821 (multiword ADD/SUB
+> i32/i64: ADD/ADC and SUB/SBC chains), E3.2 -- a32153213dd8, E3.1 --
+> 47bbdb45fbf2, STAGE E2 -- 88a2c92d6110, the English working documents --
+> 04572b6c8ae2; the next step -- only on the user's explicit instruction.
+> What the fix is -- sec. 3.13. FOUND ON THE WAY OF THIS STEP AND STILL OPEN:
+> defect (c) -- an assertion crash "Instr already indexed" in the pass
+> `machine-sink` (the new PM, -O1..-O3; an assertions build: the user's
+> Debug one and the control build; COMMON LLVM code --
+> `MachineSinking::PerformTrivialForwardCoalescing` erases a COPY without
+> updating the cached SlotIndexesAnalysis, then `SplitCriticalEdge` of the
+> same pass inserts a new instruction at the recycled address); minimal
+> reproducer -- 5 lines (`fixb-probe2.ll: r4_i16_plain`); not wrong code; a
+> proposal -- sec. 3.13. Both defects (a) and (b) of sec. 3.11 are closed.**
 >
 > State: closed are E0 (architecture registration), E1 (MC layer) and E2
 > (minimal CodeGen: i16, calls, frame, load/store, branching -- both llc
@@ -43,22 +46,24 @@
 > (mul/div/rem i16/i32/i64, shifts, bit counting, soft-float f32/f64); E3.2
 > -- i16 logic (and/xor/not/bswap); E3.3 -- multiword ADD/SUB i32/i64
 > (ADD/ADC and SUB/SBC chains, constant forms); the E2.5 fix -- "compare +
-> branch" as one pseudo-terminator; the fix of defect (a) -- sec. 3.12.
-> CodeGen/PDP11 -- 31 tests;
-> regression over the 9 standard paths -- 1143 tests, 0 failures; the
+> branch" as one pseudo-terminator; the fix of defect (a) -- sec. 3.12; the
+> fix of defect (b) -- sec. 3.13.
+> CodeGen/PDP11 -- 32 tests;
+> regression over the 9 standard paths -- 1144 tests, 0 failures; the
 > extended run -- 5652, 0 failures. What has been built and how it is
 > arranged -- sec. 3 (E3.1 -- sec. 3.8, E3.2 -- sec. 3.9, E3.3 -- sec. 3.10,
-> the E2.5 fix -- sec. 3.11, the fix of defect (a) -- sec. 3.12);
+> the E2.5 fix -- sec. 3.11, the fix of defect (a) -- sec. 3.12, the fix of
+> defect (b) -- sec. 3.13);
 > the E3 plan with steps and pitfalls -- sec. 4 (status and deviations -- at
 > the beginning of the corresponding step); API lessons -- sec. 5 (items
 > 81-90 -- E3.1, 91-99 -- E3.2, 100-110 -- E3.3, 111-120 -- the E2.5 fix,
-> 121-128 -- the fix of defect (a));
+> 121-128 -- the fix of defect (a), 129-138 -- the fix of defect (b));
 > environment and scripts --
 > sec. 1 and sec. 6 (the control build was rebuilt on R: after the F:
 > crash). The step-by-step E2 history is condensed in sec. 3.5-3.7 and
 > sec. 4.6 (the full one -- `git show 88a2c92d6110:PDP11-STATE.md`; decisions
-> -- `PDP11.md` sec. 20, rows E3.1-E3.3, the E2.5 fix and the fix of
-> defect (a)).
+> -- `PDP11.md` sec. 20, rows E3.1-E3.3, the E2.5 fix and the fixes of
+> defects (a) and (b)).
 >
 > **Working rule: one step per session -- implementation -> control lit
 > tests -> regression -> fixation (this file, the target's `README-EN.md`,
@@ -135,15 +140,17 @@ after the F: crash)
   strip,ar,dwarfdump,symbolizer}, obj2yaml/yaml2obj
 
 **Mandatory regression for every step -- 9 standard paths** (at the fix of
-defect (a): 1143 tests = 1087 PASS + 55 Unsupported + 1 XFAIL; at the E2.5
+defect (b): 1144 tests = 1088 PASS + 55 Unsupported + 1 XFAIL; at the fix of
+defect (a): 1143 = 1087 + 55 + 1; at the E2.5
 fix: 1142 = 1086 + 55 + 1; at E3.3 it was 1141 =
 1085 + 55 + 1, at E3.2 -- 1138 = 1082 + 55 + 1, at E3.1 -- 1137 = 1081 + 55 +
 1, at E2.7 -- 1136 = 1080 + 55 + 1 --
 `libcalls.ll`, `and-or-xor.ll`, `i32.ll`/`i64.ll`/`i64-carry.ll`,
-`cmp-branch.ll`, `frame-value.ll` were added along the way; Unsupported/XFAIL
+`cmp-branch.ll`, `frame-value.ll`, `select-call.ll` were added along the
+way; Unsupported/XFAIL
 are target-independent, the pre-existing ones;
 the list of Unsupported by name is in the log with `--show-unsupported`, the
-baseline is `R:\etc\temp\opencode\fixa-reg-base.log` (name comparison --
+baseline is `R:\etc\temp\opencode\fixb-reg9.log` (name comparison --
 `e33-regcmp.ps1 -Base <baseline> -Now <log>`; the built-in name comparison in
 `e32-reg9.ps1` does not work -- it prints base=0/now=0, use only its summary);
 run -- `powershell -File R:\etc\temp\opencode\e32-reg9.ps1 -Tag
@@ -158,10 +165,11 @@ The extended run (stage finalization and steps with common code; at E3.3 it was
 run as a check -- the common code did not change): + the PDP11 tests of the
 tools (`llvm\test\tools\...\*pdp11*` -- 10 files), `CodeGen\MSP430`,
 `CodeGen\X86` (the list of paths is `R:\etc\temp\opencode\e31-ext-paths.txt`,
-`-j 20`): at E3.2, E3.3, the E2.5 fix and the fix of defect (a) -- the same
-5652 tests = 5634 PASS + 3 Unsupported + 15 XFAIL, 0 failures (~160 s;
-`fixa-ext.ps1 -Tag <log>`); together with the 9 paths --
-at the fix of defect (a) 6795 = 6721 + 58 + 16 (the E2.5 fix: 6794 = 6720 +
+`-j 20`): at E3.2, E3.3, the E2.5 fix and the fixes of defects (a), (b) --
+the same 5652 tests = 5634 PASS + 3 Unsupported + 15 XFAIL, 0 failures
+(~160 s; `fixa-ext.ps1 -Tag <log>`); together with the 9 paths --
+at the fix of defect (b) 6796 = 6722 + 58 + 16 (at the fix of defect (a)
+6795 = 6721 + 58 + 16; the E2.5 fix: 6794 = 6720 +
 58 + 16; E3.3: 6793 = 6719 + 58 + 16; E3.2: 6790 = 6716 + 58 + 16; E3.1:
 6789; E2.7: 6788). When editing
 `RuntimeLibcalls.td` -- also `llvm\test\TableGen\RuntimeLibcallEmitter*.td`
@@ -175,12 +183,14 @@ when Triple is edited. Before fixating a step -- a sweep of all positive
 CodeGen/PDP11 tests with the verifier at -O0/-O1/-O2 x both pipelines + the
 "double syntax check" at -O2:
 `powershell -File R:\etc\temp\opencode\e31-sweep.ps1` (at the fix of defect
-(a): 156/156 runs, 52/52 round-trip; at the E2.5 fix:
+(b): 162/162 runs, 54/54 round-trip; at the fix of defect (a): 156/156 runs,
+52/52 round-trip; at the E2.5 fix:
 150/150 runs, 50/50 round-trip; at E3.3 -- 144/144 and 48/48), and the hazard
 scan `e33-scan-hazard-all.ps1` (a flag-setting instruction between a compare
 and a Bcc in the asm of every positive test x -O0/-O1/-O2 x both pipelines;
-since the E2.5 fix it must stay at 0: at the fix of defect (a) -- 156/156
-runs, 0 hazards; before it -- 150/150).
+since the E2.5 fix it must stay at 0: at the fix of defect (b) -- 162/162
+runs, 0 hazards; at the fix of defect (a) -- 156/156 runs, 0 hazards; before
+it -- 150/150).
 
 **RUN-line template for a CodeGen test** (mandatory since E2.7: both pipelines
 x -O0/-O2, MachineVerifier, double syntax check; for EIS paths -- additional
@@ -209,8 +219,16 @@ and its branch with CHECK-NEXT and must keep the hazard scan at 0.
 (MIR) and at -O2 (MIROPT), also in both pipelines; the YAML goes to `-o`
 (`-o -` -- to stdout, `-o NUL` -- nowhere). The opt level of the OBJ block
 and of the double syntax check must be THE SAME: both -O0 (the template
-above, `cmp-branch.ll`) or both -O2 (`pointers.ll`, `frame-value.ll`) -- a
-mix compares two different objects (sec. 5 item 125).
+above, `cmp-branch.ll`) or both -O2 (`pointers.ll`, `frame-value.ll`,
+`select-call.ll`) -- a
+mix compares two different objects (sec. 5 item 125). `select-call.ll` (the
+fix of defect (b)) follows `frame-value.ll` (MIR at -O0, MIROPT at -O2); a
+block created inside a call sequence is recognized in the MIR dump by the
+attribute in its header -- `bb.1 (%ir-block.0, call-frame-size 8):` (the
+printer emits it only when nonzero). UNTIL DEFECT (c) IS FIXED (sec. 3.13):
+a new test must not hit it in the new PM at -O2 -- the RUN lines with
+`-enable-new-pm` at -O2 would crash with the assertion "Instr already
+indexed"; the shapes -- sec. 3.13, the probe -- `fixb-probe2.ll`.
 
 **PITFALLS:**
 1. After editing `PDP11BaseInfo.h` ninja does NOT rebuild the dependent TUs
@@ -635,9 +653,11 @@ build).
    and Bcc as two separate instructions -- a phi copy or a spill would get
    between them (MOV sets N/Z). A phi predecessor MAY contain a BRCC (the
    copies are inserted before the pseudo; the history of the select diamond
-   and the RegAllocFast spills -- sec. 5 item 60); a new diamond (select, a
-   multiword compare) must not be created inside a call sequence (open
-   defect (b), sec. 3.11). The COPY pseudo does not declare PSW -- use real
+   and the RegAllocFast spills -- sec. 5 item 60); a new diamond (select,
+   a multiword compare) MAY be created inside a call sequence: the inserter
+   sets the call frame size of EVERY new block (the fix of defect (b), sec.
+   3.13 -- a rule for the inserters of E3.4/E3.5 as well). The COPY pseudo
+   does not declare PSW -- use real
    forms (MOV_rr) inside a flag chain.
 6. Two-address RMW forms: `Constraints = "$src1 = $dst"`.
 7. A new CodeGen form = an InstrMapping row (PDP11MCRel) + a case in MCInstLower +
@@ -972,14 +992,16 @@ build).
   x -O0/-O2 x both pipelines (176 runs, `e25fix-extra.ps1`): 127 are
   compiled, 36 are honest refusals, 13 are not ours (byte loads -- E3.6;
   the module verifier of three of those files; one verifier failure --
-  open defect (b)); the classification is THE SAME before and after the
+  defect (b) -- fixed later, sec. 3.13); the classification is THE SAME before and after the
   fix (checked on the E3.3 build).
 - **Open defects found on the way (both existed BEFORE the fix -- checked
   on the E3.3 build; NOT fixed here -- outside the step; a separate step
   is recommended BEFORE E3.4/E3.5, which will build new diamonds).**
   STATUS 2026-12-18: (a) is FIXED -- sec. 3.12 (its real scope turned out
   wider than written here: ANY "add FI, imm" as a value, at every opt level
-  including -O0); (b) is still open.
+  including -O0); (b) is FIXED too -- sec. 3.13 (at -O1..-O3, any call with
+  at least two arguments: the attribute of the block, not the structure of
+  the sequence).
   - **(a) A crash (an honest fatal) on select of i32/i64 stack-passed
     arguments at -O1/-O2/-O3** (both pipelines; -O0 is not affected -- as
     it looked from these reproducers; FIXED -- sec. 3.12).
@@ -1014,8 +1036,9 @@ build).
     pseudo lies inside a call sequence, duplicate the head of the sequence
     (from ADJCALLSTACKDOWN up to the pseudo) into both arms of the diamond;
     (2026-12-18: (a) was fixed in its own step at the user's instruction,
-    sec. 3.12; (b) is still open -- the recommended next step; it is also
-    where E3.5 will touch the select.
+    sec. 3.12; (b) -- in the next one, sec. 3.13: this proposal was NOT
+    used -- the upstream canon (the block attribute `CallFrameSize`) is
+    enough and does not duplicate instructions).
 
 ### 3.12 Results of the fix of open defect (a) -- the ADDframe pattern takes a fresh TargetFrameIndex (what has been built)
 
@@ -1132,11 +1155,176 @@ build).
   debug-info probe outside the regression (`e25fix-extra.ps1`: 44 files x
   -O0/-O2 x both pipelines) -- 127 compiled / 36 refusals / 13 not ours,
   the same as at the E2.5 fix (none of the 176 runs changed its class).
-- **Open**: defect (b) of sec. 3.11 (a select diamond inside a call
-  sequence -- a MachineVerifier failure at -O2 in the legacy pipeline with
-  `-verify-machineinstrs`; the final code is correct) is NOT touched here;
-  the proposal -- sec. 3.11. Recommended as the next separate step before
-  E3.4/E3.5.
+- **Open** at the time of that step: defect (b) of sec. 3.11 (a select
+  diamond inside a call sequence -- a MachineVerifier failure at -O2 in the
+  legacy pipeline with `-verify-machineinstrs`; the final code is correct)
+  -- NOT touched there; fixed in the next step -- sec. 3.13.
+
+### 3.13 Results of the fix of open defect (b) -- the select diamond inside a call sequence carries the call frame size (what has been built)
+
+- **Target code only, no common LLVM code, no new legalization actions:
+  three lines + a comment in `PDP11TargetLowering::EmitInstrWithCustomInserter`
+  (`PDP11ISelLowering.cpp`).** The three blocks the inserter creates for a
+  `SELECT_cg_*` pseudo (copyT, copyF, merge) get
+  `setCallFrameSize(TII.getCallFrameSizeAt(MI))` -- the canon of X86, RISCV,
+  LoongArch, ARM, AVR, M68k and PPC (their select inserters do exactly this).
+- **The mechanism (sec. 3.11 had only the reproducer).**
+  `MachineBasicBlock::CallFrameSize` is the call frame size at the ENTRY of
+  a block: 0 by default; PEI zeroes it after replacing the pseudos;
+  `MachineBasicBlock::SplitCriticalEdge` copies it from the successor; the
+  MIR printer emits `call-frame-size N` when it is nonzero.
+  `MachineVerifier::verifyStackFrame` walks the function in DFS order,
+  carries the frame state along the path and reports "Call frame size on
+  entry does not match value computed from predecessor" when
+  `(int)MBB->getCallFrameSize() != -BBState.EntryValue`. A block created by
+  a custom inserter is fresh -- 0. At -O1+ the scheduler puts the SELECT
+  pseudo between ADJCALLSTACKDOWN and CALL when its value is an argument of
+  the call; the inserter splits the block at the pseudo:
+  ADJCALLSTACKDOWN stays in the head block, CALL + ADJCALLSTACKUP go to the
+  merge block, which is entered with the frame already set up -- three
+  blocks with 0 where N is required.
+  WHERE the verifier runs: the legacy pipeline -- right after ISel
+  (`TargetPassConfig::printAndVerify("After Instruction Selection")`) and
+  at the end; the new PM -- only at the end (in
+  `CodeGenPassBuilder::addCoreISelPasses` the line
+  `printAndVerify("After Instruction Selection")` is commented out), when
+  PEI has already zeroed the attribute. Hence: the legacy pipeline at
+  -O1/-O2/-O3 with `-verify-machineinstrs` crashes; the new PM does not, and
+  -O0 does not (no scheduler there -- the SELECT precedes the call
+  sequence).
+- **The real scope (wider than "a select as an argument"):** on the PDP-11
+  the first argument goes in R0, the others to the stack, and the call
+  lowering reserves the stack slots -- the frame size is 2 bytes per slot,
+  nonzero for any call with two or more arguments. So it fired for EVERY
+  select/setcc whose diamond the scheduler placed inside the call sequence
+  of such a call: the selected value as the register argument or as a stack
+  one, two selects in one sequence (the head of the second diamond is the
+  merge block of the first), a select used both by the call and after it, a
+  select that is an argument of the second call of a block. With ONE
+  argument (the frame size 0) the diamond inside the sequence is legal as
+  it is (0 == 0). The probe by the mechanism -- `fixb-probe1.ll` (12
+  functions, -O0..-O3 x both pipelines x the verifier): before the fix 21
+  failures of 96 = 15 of (b) (legacy -O1/-O2/-O3: p1, p3, p5, p6, p12) + 6
+  of defect (c) (below); after the fix -- 6, all of them (c). The first
+  reproducer (`llvm/test/DebugInfo/X86/dbg-value-no-crash.ll`) reported
+  "x 60" in one function set.
+- **Not wrong code, in either frame kind.** The attribute is consumed by
+  the verifier and by PEI only: `PEIImpl::replaceFrameIndices` passes
+  `SPAdj = align(MBB.getCallFrameSize())` to `eliminateFrameIndex` when the
+  call frame is NOT reserved -- and the PDP-11 ignores SPAdj there (a
+  dynamic frame always has FP; the slots are addressed from R5). Probed
+  (`fixb-probe3.ll`, `fixb-probe6.ll`: VLA functions with the diamond
+  inside the call sequence, -O0..-O3, both pipelines): "sub #amt, SP"
+  before the compare, "add #amt, SP" after the call -- the frame is
+  allocated once and released once; the reloads in the arms are FP-based.
+- **The proposal of sec. 3.11 (duplicate the head of the call sequence into
+  both arms) was NOT used**: it would duplicate instructions for nothing.
+  `TargetInstrInfo::getCallFrameSizeAt(MI)` searches BACKWARDS in the block
+  of the pseudo for ADJCALLSTACKDOWN (its total size) or ADJCALLSTACKUP
+  (0); if neither is found -- the size at the entry of the block, i.e. of a
+  merge block of an earlier diamond of the same sequence.
+- **Tests**: `select-call.ll` (new, 4 functions, 14 RUN lines; the template
+  of `frame-value.ll`: CHECK at -O0, OPT/OBJ/double syntax check at -O2,
+  MIR at -O0 and MIROPT at -O2, both pipelines): `sel_arg` (the value is
+  the R0 argument of a call with stack arguments; the frame size 8),
+  `sel_two` (two selects -- only the second diamond lies inside the
+  sequence; the frame size 10, taken from the entry of the first merge
+  block), `sel_after` (a select of the call result -- the diamond follows
+  the sequence; no block carries the size), `sel_vla` (a dynamic frame:
+  "sub #10, SP" -- octal, i.e. 8 -- before the compare, "add #10, SP" after
+  the call; the diamond inside the sequence). Pinned: the RUN lines with
+  `-verify-machineinstrs` at -O2; in MIR right after ISel at -O2 the
+  headers `bb.1 (%ir-block.0, call-frame-size 8):` of the three blocks of
+  an inside diamond and NO attribute on the blocks of an outside one; at
+  -O0 -- `MIR-NOT: call-frame-size`; the order "compare + branch, an arm,
+  the call" (OPT); the encodings (OBJ). **Negative control**: on the user's
+  build with the code of the fix of defect (a) 8 of the 14 RUN lines fail
+  (the legacy -O2 ones: "Found 3 machine code errors"; the service lines
+  after them; MIROPT of the new PM: no attribute) -- and what passes there
+  is exactly what must pass: -O0 and OPT of the new PM (no verifier after
+  ISel there, the final code was correct).
+- **Verification**: CodeGen/PDP11 -- 32/32; the 9 paths -- 1144 = 1088 + 55
+  + 1 (the Unsupported list by name is the same, 55/55); the extended run
+  -- 5652 = 5634 + 3 + 15; the asm of the tests against the outputs of the
+  fix-of-(a) control build (`fixb-asmcmp.py` vs `e27-replay-fixa\*.ctl.s`):
+  104 of 104 variants identical -- the fix changes no code; sweep 162/162 +
+  54 round-trips; the hazard scan 162/162 runs, 0 hazards; the debug-info
+  probe (`e25fix-extra.ps1`, classified by `fixb-extra.py`: 44 files x
+  -O0/-O2 x both pipelines) -- 128 compiled / 36 honest refusals / 12 not
+  ours (the former "one verifier failure" is gone; no run hits defect (c));
+  the user's build -- sec. 6.
+- **FOUND ON THE WAY: open defect (c) -- an assertion crash in
+  `machine-sink`, COMMON LLVM code (the new PM, -O1/-O2/-O3).** Not fixed
+  here (a change of common code is the user's decision); a separate step is
+  recommended BEFORE E3.4/E3.5: their new diamonds go through the same
+  passes, and the test template requires -O2 in the new PM.
+  - *What:* `llc -O2 -enable-new-pm` on
+    ```
+    define i16 @r4(i16 %a, i16 %b, i16 %c, i16 %d, i16 %e) {
+      %cc = icmp slt i16 %a, %e
+      %s = select i1 %cc, i16 %c, i16 %d
+      ret i16 %s
+    }
+    ```
+    (`fixb-probe2.ll: r4_i16_plain`; also r5 -- an i32 select of two
+    stack-passed arguments, r7, r8 -- a select of two loads; r1-r3 with a
+    similar shape do NOT fail) ends with
+    `Assertion failed: !mi2iMap.contains(&MI) && "Instr already indexed."`
+    (`SlotIndexes.h`, `insertMachineInstrInMaps`). The first failing pass
+    (a `-stop-after` bisection): `machine-sink`.
+  - *The mechanism (established with a temporary instrumentation of
+    `MachineSink.cpp` / `MachineBasicBlock.cpp` / `MachineFunction.cpp`,
+    reverted with `git checkout`; the diff -- `fixb-instrument.diff`):* in
+    the new PM `MachineSinkingPass::run` takes the CACHED analyses
+    `SlotIndexesAnalysis` / `LiveIntervalsAnalysis` from the MFAM
+    (`getCachedResult`; after `stack-coloring` the indexes are cached; the
+    legacy pass has `getAnalysisIfAvailable` -- null before RA). Inside the
+    same run (1) `MachineSinking::PerformTrivialForwardCoalescing` erases a
+    copy "%d = COPY %s" (the source is defined by a non-copy and has no
+    other non-debug use -- here the vreg of the argument is a copy of its
+    load) with a plain `MI.eraseFromParent()` and no delegate registered --
+    the erased instruction stays in `mi2iMap`; (2) then the pass splits a
+    critical edge (after the MIR `early-tailduplication` the edge
+    head -> merge of the diamond is critical; an instruction of the head
+    used only by the merge PHI -- BreakPHIEdge) WITH this SlotIndexes:
+    `SplitCriticalEdge` indexes the new branch instructions through
+    `SlotIndexUpdateDelegate`; the old BRCC is erased properly (a delegate
+    is registered by then), its address is reused by the new BRCC, and the
+    new BR_cg gets the address of the COPY erased in (1) -- "Instr already
+    indexed". Three ingredients: the cached SlotIndexes at machine-sink, a
+    coalesced copy in the same run, a split in the same run.
+    `early-tailduplication,stack-coloring,machine-sink` on the MIR after
+    ISel fails too (the indexes are not stale: the pass itself makes them
+    so); without `stack-coloring` everything passes.
+  - *Effect:* an assertion crash in an assertions build (the user's Debug
+    one, the control build). Without assertions the stale entry is
+    overwritten and the analysis is invalidated right after the pass
+    (`MachineSinkingPass` does not preserve `SlotIndexesAnalysis`) -- no
+    wrong code.
+  - *Not reproduced beyond the PDP-11:* the analogous shapes on MSP430
+    (`fixb-probe-msp430*.ll`, the build has the target): either the pass has
+    no cached SlotIndexes (an earlier pass erased the copy, which invalidated
+    the index) or there is no critical edge to split -- no crash; not searched
+    further. A quick search found no upstream report
+    (2026-12-18). A precedent in this project: `UnreachableBlockElim.cpp`
+    (upstream candidate No. 1, sec. 6) -- the same family: a common pass and
+    SlotIndexes that it did not maintain.
+  - *Fix proposals:* (A, the right one -- common code
+    `llvm/lib/CodeGen/MachineSink.cpp`) to keep the cached indexes valid at
+    the erase sites of the pass (`PerformTrivialForwardCoalescing` and the
+    other `eraseFromParent` calls): `if (SI) SI->removeMachineInstrFromMaps(MI);`
+    -- what `SlotIndexUpdateDelegate::MF_HandleRemoval` does; or not to
+    hand the cached SlotIndexes/LiveIntervals to this pass at all (it does
+    not preserve them); (B, a target-only workaround, NOT recommended) a
+    tiny PDP-11 machine pass before machine-sink that invalidates the cached
+    analyses. In both cases -- then check that the split indexes the new
+    instructions correctly next to the spliced (sunk) ones.
+- **Rules for the next inserters (E3.4/E3.5):** EVERY block a custom
+  inserter creates gets `setCallFrameSize(TII.getCallFrameSizeAt(MI))` --
+  a select diamond inside a call sequence is legal now and must stay legal;
+  a test for an inserter has a function where the diamond lands inside a
+  call sequence (a call with two or more arguments) and the MIR check of
+  the attribute (`select-call.ll`).
 
 ---
 
@@ -1152,10 +1340,11 @@ build).
 > (results -- sec. 3.8, sec. 3.9), E3.3 -- 2026-12-17 (results -- sec. 3.10;
 > status and deviations -- at the beginning of each step), the E2.5 fix --
 > 2026-12-17 (results -- sec. 3.11), the fix of defect (a) -- 2026-12-18
-> (results -- sec. 3.12); the next step --
-> only on the user's explicit instruction; proposal: defect (b) of sec. 3.11
-> (a select diamond inside a call sequence) -- it is what E3.4/E3.5 will
-> build on.**
+> (results -- sec. 3.12), the fix of defect (b) -- 2026-12-18 (results --
+> sec. 3.13); the next step --
+> only on the user's explicit instruction; proposal: open defect (c) of
+> sec. 3.13 (an assertion crash in `machine-sink`, common code -- the new
+> PM at -O1+) BEFORE E3.4/E3.5: their tests must run in the new PM at -O2.**
 
 ### 4.1 Rules for executing the stage
 
@@ -1612,8 +1801,11 @@ sec. 7.4).
   the pseudo) -- the "compare blocks without PHI" requirement is no longer
   needed. The custom inserter runs in FinalizeISel (SSA): new blocks go
   after thisMBB, the two-address forms -- with different dst/src vregs
-  (sec. 3.7 item 2); the diamonds must not be created inside a call sequence
-  (open defect (b), sec. 3.11 -- to be fixed before this step).
+  (sec. 3.7 item 2); a diamond inside a call sequence is LEGAL since the
+  fix of defect (b) (sec. 3.13): EVERY block the inserter creates gets
+  `setCallFrameSize(TII.getCallFrameSizeAt(MI))`, as the select inserter
+  does; and this step's tests run in the new PM at -O2 -- open defect (c)
+  (sec. 3.13, `machine-sink`) is to be fixed before it.
 - Remove the fatal from LowerOperation(BR_CC) and ReplaceNodeResults(BR_CC)
   (SETCC -- E3.5).
 - Tests: sections of `i32.ll`/`i64.ll`: 10 conditions x {reg,reg}, {reg,imm} x
@@ -1630,8 +1822,8 @@ sec. 7.4).
   "false" -> `clr R`, merged in merge. The branch of the diamond is the same
   BRCC_* (the E2.5 fix, sec. 3.11): the phi copies land before the pseudo,
   extra "fresh" blocks are not needed (the former requirement -- sec. 5 item
-  60); the diamond must not be created inside a call sequence (open defect
-  (b), sec. 3.11 -- fix it before this step).
+  60); a diamond inside a call sequence is legal since the fix of defect
+  (b) (sec. 3.13) -- the inserter sets the call frame size of its blocks.
 - LowerSELECT_CC with a wide condition (the result is i16 or i32/i64) ->
   `SELECT_CC_WIDE`: the compare + a diamond of values (words / pairs of words).
 - SELECT i32/i64: generic Expand -> two SELECT_CC i16 with the SAME condition
@@ -1906,8 +2098,24 @@ types") does not depend on it.
   TST, the E4 optimizations): a flag-producing instruction and its consumer
   must be either one pseudo until the last pass, or a pair of "fresh" blocks
   that no generic pass touches -- "two instructions in one block" is NOT
-  enough. A select diamond must not be created inside a call sequence (open
-  defect (b), sec. 3.11).
+  enough. A select diamond inside a call sequence is legal since the fix of
+  defect (b) (the next bullet).
+- **A custom inserter that creates blocks sets their call frame size** (the
+  fix of defect (b), sec. 3.13): `setCallFrameSize(TII.getCallFrameSizeAt(MI))`
+  on EVERY new block (the canon of X86/RISCV/AVR) -- otherwise the
+  MachineVerifier after ISel (the legacy pipeline, `-verify-machineinstrs`)
+  stops with "Call frame size on entry does not match value computed from
+  predecessor" as soon as the scheduler puts the pseudo inside the call
+  sequence of a call with two or more arguments. In MIR such blocks are
+  recognized by `call-frame-size N` in the header; the new PM does not run
+  the verifier after ISel -- a MIR check of the attribute in a test covers
+  both pipelines (sec. 5 items 129, 130).
+- **Open defect (c): `machine-sink` in the new PM at -O1+ (sec. 3.13).**
+  Until it is fixed, a test whose function has a select and hits the shape
+  (a copy the pass coalesces + a critical edge split in the same run) crashes
+  in the new PM at -O2 with "Instr already indexed" -- the RUN lines with
+  `-enable-new-pm` at -O2 show it at once; check a new test's functions with
+  `fixa-probe.py` (-O0..-O3 x both pipelines) before writing checks.
 - **A pattern never puts the raw FrameIndex node into an MI operand** (the
    fix of defect (a), sec. 3.12): only a fresh TargetFrameIndex (the XForm
    `to_tframeindex`, as SelectAddr and the ADDframe pattern do). The
@@ -1949,7 +2157,7 @@ types") does not depend on it.
 | RMW memory as an operand (ADD_rm...), CMP/TST/BIT over memory, byte RMW in memory (rmw-i8.ll), the register patterns INC/DEC/CLR | register forms | E4 | sec. 9 |
 | atomics (AtomicLoad/Store i16 -> MOV; RMW atomics; `__sync_*`; setMaxAtomicSizeInBitsSupported(16)) | "Cannot select" | E4 | sec. 7.4 |
 | neg i32/i64 with a COM/INC chain (for now "0 - x" is the general SUB form with two "mov #0" and a copy); cttz i32/i64 with a single libcall; select and the overflow intrinsics of i32/i64 -- a target optimization; dead loads at -O0; select over memory (the i32/i64 stack arguments): the loads in the arms of the diamond instead of the addresses in registers (`frame-value.ll: sel_i32/sel_i64`; DAGCombiner's `simplifySelectOps` folds the load offsets into the select of the addresses, sec. 3.12) | generic chains (correct, long); the ADD forms with a constant (`ADD32I`/`ADD64I`) were made in E3.3 | E4 (candidates) | -- |
-| **OPEN DEFECT (b), pre-existing, found in the E2.5 fix: a select diamond inside a call sequence -- a MachineVerifier failure** ("Call frame size on entry does not match value computed from predecessor"; -O2, legacy pipeline, with `-verify-machineinstrs`); the final code is correct (a reserved call frame) | `llvm/test/DebugInfo/X86/dbg-value-no-crash.ll -O2 -verify-machineinstrs` | a separate step BEFORE E3.4/E3.5 (the proposal -- sec. 3.11) -- the recommended next step; defect (a) of the same find was fixed 2026-12-18 (sec. 3.12) | sec. 3.11 |
+| **OPEN DEFECT (c), found while fixing (b): an assertion crash "Instr already indexed" in the pass `machine-sink`** (the new PM, -O1/-O2/-O3; COMMON LLVM code: `MachineSinking::PerformTrivialForwardCoalescing` erases a copy without updating the cached SlotIndexesAnalysis, then `SplitCriticalEdge` of the same pass indexes a new instruction at the recycled address); not wrong code; an assertions build only | `fixb-probe2.ll: r4_i16_plain` (5 lines: a select whose condition compares with a stack-passed argument) | a separate step BEFORE E3.4/E3.5 -- the recommended next step; a common-code fix (the erase sites of `MachineSink.cpp`) or a target-only workaround -- the decision is the user's (the proposals -- sec. 3.13). Both defects of the E2.5 fix, (a) and (b), are closed (sec. 3.12, sec. 3.13) | sec. 3.13 |
 | the full addressing modes (X(R) with a symbolic offset, deferred indirection, @(R)+), auto-increment/decrement, folding a spill into an operand, folding a copy of SP before the outgoing arguments | modes 0/1/6/27/37 | E4 | sec. 9, sec. 10 |
 | varargs (va_start/va_arg), tail calls, interrupt, replacing SOB -> DEC+BNE via BranchRelaxation | fatal / a normal call | E5 | sec. 7.7-7.9, sec. 12 |
 | calling conventions other than ccc/fastcc; inline asm with constraints; FIS builtins (llvm.pdp11.fadd...) | fatal / an AsmPrinter error | E6 | sec. 13, sec. 11 |
@@ -2912,7 +3120,8 @@ into account in sec. 3.7 and sec. 5):
 118. **How to classify a newly found failure: ours or pre-existing?**
     `git stash push --include-untracked` -> rebuild the control build
     (1.5 min) -> run the probes -> `git stash pop` -> rebuild. That is how
-    both open defects of sec. 3.11 were shown to exist on the E3.3 code
+    both defects of sec. 3.11 (now closed -- sec. 3.12, sec. 3.13) were
+    shown to exist on the E3.3 code
     (the crash on select of stack-passed i32, the verifier failure of a
     select inside a call sequence), and the debug-info probe was shown to
     classify identically before and after the fix.
@@ -3017,6 +3226,105 @@ into account in sec. 3.7 and sec. 5):
     wrong** (a three-way alternation, all three fragments present --
     Select-String found them): with a complex regex confirm a negative
     through another tool before concluding.
+129. **A custom inserter that creates blocks sets their call frame size**
+    (the fix of defect (b), sec. 3.13). `MachineBasicBlock::CallFrameSize`
+    is the size of the call frame at the ENTRY of the block (0 by default);
+    `MachineVerifier::verifyStackFrame` carries the frame state along a DFS
+    path and reports "Call frame size on entry does not match value
+    computed from predecessor" on a mismatch; a fresh block of an inserter
+    has 0 while it is entered with the frame set up. The canon of
+    X86/RISCV/AVR: `unsigned CallFrameSize = TII.getCallFrameSizeAt(MI);
+    NewMBB->setCallFrameSize(CallFrameSize);` on every new block (the
+    backward search finds ADJCALLSTACKDOWN/UP in the block, otherwise the
+    entry size of the block -- a second diamond of the same sequence gets
+    the right value). On the PDP-11 any call with two or more arguments has
+    a nonzero frame (only R0 carries an argument).
+130. **Where the MachineVerifier runs.** The legacy pipeline: after ISel
+    (`TargetPassConfig::printAndVerify("After Instruction Selection")`)
+    and at the end (`addMachinePostPasses`). The new PM: only at the end --
+    in `CodeGenPassBuilder::addCoreISelPasses` the line
+    `// printAndVerify("After Instruction Selection");` is commented out;
+    the final `MachineVerifierPass` is added unless `-disable-verify`.
+    So a defect of the state right after ISel is invisible in the new PM's
+    normal run (PEI has repaired the state by then): pin it in MIR
+    (`-stop-after=finalize-isel`, both pipelines), do not rely on the RUN
+    lines alone. `MIRParser` always verifies the parsed machine function
+    (`MF.verify(nullptr, nullptr, &errs())`) -- a MIR dump of a defective
+    state fails on input, in both pipelines, before any pass runs.
+131. **The new PM of `llc` ignores `-run-pass`**: only the legacy flow of
+    `llc.cpp` reads it (`getRunPassNames`); with `-enable-new-pm` the WHOLE
+    pipeline runs -- every "single pass" experiment on a MIR file is a full
+    compile from the parsed body (the pipeline listing in a crash dump
+    shows it). A chosen list of machine passes -- `-p
+    "machine-function(a,b)"` with MIR input (`-passes`/`-p` is "for .mir
+    file only"); `-stop-after=<pass>` from IR works in both pipelines. The
+    pass names differ: `prologue-epilog` (legacy) / `prolog-epilog` (new);
+    `-print-pipeline-passes` prints the list only in the new PM (the legacy
+    output is empty). A bisection by `-stop-after` over the pipeline order
+    -- `fixb-bisect.ps1 -In <ll> -Passes "a,b,..."` (the first FAIL is the
+    pass; the truncated pipeline has no final verifier).
+132. **Defect (c) (open, common code): a pass that erases instructions AND
+    uses a cached SlotIndexes.** `MachineSinkingPass::run` (new PM) takes
+    `SlotIndexesAnalysis`/`LiveIntervalsAnalysis` from the MFAM cache (the
+    legacy pass: `getAnalysisIfAvailable`, null before RA);
+    `PerformTrivialForwardCoalescing` erases a copy with a plain
+    `eraseFromParent()` -- no delegate is registered, the erased address
+    stays in `mi2iMap`; then `SplitCriticalEdge` (BreakPHIEdge after the
+    MIR `early-tailduplication`) indexes the new branches, the allocator
+    recycles the erased address -> `assert(!mi2iMap.contains(&MI) && "Instr
+    already indexed.")`. The pass does not preserve the analysis, so
+    without assertions nothing happens. Diagnosis without symbols: a
+    temporary `errs()` in common code (sec. 5 item 133). The reproducer and
+    the proposals -- sec. 3.13.
+133. **A crash stack without symbols.** The control build has no PDB for
+    `llc.exe` (`llvm-symbolizer` answers `??`; PDBs exist per library only,
+    `-Fdlib\CodeGen\...\LLVMCodeGen.pdb`); there is no gdb/lldb for the
+    Release build. The way out: temporary `errs()` prints in the common
+    sources (`MachineFunction::deleteMachineInstr`: the pointer, the
+    delegate, the MI; `~SlotIndexUpdateDelegate`: the insertions;
+    `MachineSinkingPass::run`: the cached analysis pointers), `fbuild.cmd
+    llc` (3 TUs + the link, ~2 min), then `git checkout -- <files>` and a
+    rebuild to return to the clean baseline (verified: `git status` is
+    empty, the prints are gone). The first edit failed on a line with 9
+    leading spaces, not 10 -- copy oldString from `read`.
+134. **FileCheck: outside `{{ }}` the check text is LITERAL** --
+    parentheses, `+`, `.`, `@` are not metacharacters; a backslash is a
+    literal character too: `bb.1 \(%ir-block.0, call-frame-size 8\):`
+    never matches, `bb.1 (%ir-block.0, call-frame-size 8):` does (as does
+    `blt 50 <sel_arg+0x28>` of `cmp-branch.ll`). Only `{{...}}` and
+    `[[...]]` are regexes. (`fixb-fctest.py` -- the probes.)
+135. **Immediates in the asm are OCTAL** (the project's hook
+    `MCAsmInfo::printInt`, upstream candidate No. 3): `sub #10, SP` is 8
+    (`ADJCALLSTACKDOWN 8`), `#177776` is -2. A false alarm of this step:
+    "the asm prints 10 where the MIR says 8" -- compare an asm immediate
+    with MIR through the octal, or look at the encoded word in the objdump
+    (`c6 e5 08 00`).
+136. **A defect by its mechanism -- and a failing probe is a NEW defect
+    until proven otherwise** (lesson 122, once more). (b) was recorded as
+    "a select as an argument of a call"; the probe by mechanism showed that
+    on the PDP-11 the frame of ANY call with two or more arguments is
+    nonzero -- every select diamond the scheduler puts inside such a
+    sequence. Two probe functions (`p10_i32`, `p11_loads`) failed for
+    another reason (their diamonds stood BEFORE the call sequence) -- that
+    was defect (c). And: take the functions of a test VERBATIM from the
+    probe where the position of the diamond was verified in MIR -- the same
+    select with other arms (`%b, %c` instead of `%a, %b`) made the
+    scheduler put it before the call sequence, and the attribute did not
+    appear.
+137. **PowerShell, once more (items 71, 117).** `--args "-debug-only=x"`:
+    argparse takes the value for an option of its own -- write
+    `--args="-x"`; `$t.log` is a property access (empty + ".log") --
+    `${t}.log`; `& $x = '...'` is a syntax error; a Python `-c "...$..."`
+    or with nested quotes inside a PowerShell string is mangled -- write a
+    script file with the `write` tool instead; `$_.Line` on strings prints
+    nothing; `Select-Object -First/-Last` hides the head/tail of an output
+    -- in a failure read the log file.
+138. **`fixb-run.py`, `fixb-mir.py`, `fixb-err.py`, `fixb-fixb.py`** (a
+    run of llc with the captured output; the MIR after a pass, per block
+    with the attributes; the whole stderr; only the instrumentation lines)
+    -- the tools of this step for "where exactly does it fail"; an explicit
+    `--ver` is needed for `-verify-machineinstrs` (without it a probe is
+    silent about the verifier defects -- the first run of the step).
 
 ---
 
@@ -3034,9 +3342,14 @@ into account in sec. 3.7 and sec. 5):
   before -- since 2026-12-18 with the `edit` tool (byte-exact on Cyrillic,
   sec. 5 item 127; the UTF-8 patchers `e26-patch.ps1` / `e33-patch2.ps1`
   remain as a fallback). Line endings as written: `PDP11-STATE-EN.md` --
-  CRLF, `README-EN.md` -- LF, `PDP11.md` -- LF; git has
+  CRLF, `README-EN.md` -- LF, `PDP11.md` -- LF; in the target sources
+  `PDP11ISelLowering.cpp`, `AsmParser/PDP11AsmParser.cpp` and
+  `MCTargetDesc/PDP11InstPrinter.cpp` are CRLF in the working copy, the
+  rest are LF (`MCTargetDesc/PDP11AsmBackend.cpp` is mixed); git has
   `core.autocrlf=true` (LF in the index), so check `git ls-files --eol`
-  before editing and run `fixa-check.py <files>` after.
+  before editing and run `fixa-check.py <files>` after (it knows the CRLF
+  list; a false "PROBLEMS FOUND" for an unlisted CRLF file means the list,
+  not the file).
 - **Script reference** (`R:\etc\temp\opencode\` -- keep; backup copies in
   `C:\Users\psk\AppData\Local\Temp\opencode\e31-backup-20261216\` (E3.1),
   `...\e32-backup-20261216\` (E3.2) and `...\e33-backup-20261217\` (E3.3);
@@ -3145,8 +3458,8 @@ into account in sec. 3.7 and sec. 5):
     `update_llc_test_checks.py`, the `-stop-after` RUN lines hidden and
     restored; `fixa-lit.ps1 -Test [-V]` -- one lit test (the log is
     `fixa-lit.log`); `fixa-ext.ps1 -Tag` -- the extended run;
-    `fixa-reg9.log` / `fixa-reg-base.log` -- the 9 paths (the new
-    baseline); `fixa-asmcmp.py` -- the asm of all the tests against the
+    `fixa-reg9.log` / `fixa-reg-base.log` -- the 9 paths (the baseline of
+    that step; the current one is `fixb-reg9.log`); `fixa-asmcmp.py` -- the asm of all the tests against the
     outputs of the E2.5-fix control build (`e27-replay-e25fix\*.ctl.s`);
     `fixa-fndiff.py <a.s> <b.s> ...` -- a per-function diff of asm files;
     the negative control -- `e25fix-negctl.ps1 -Bin ... -Test ...`;
@@ -3156,6 +3469,31 @@ into account in sec. 3.7 and sec. 5):
     BOM/NUL/U+FFFD, the EOL style, every line outside the hunks
     byte-identical to HEAD); `fixa-user-build.log` and `e27-replay-fixa\` --
     the user's build and its replay outputs (the asm baseline for the next
+    step).
+  - The fix of defect (b) (2026-12-18; backup --
+    `...\fixb-backup-20261218\`): `fixb-run.py [--triple T] [--levels]
+    O0,O1,O2,O3] [--pms default,legacy,new] [--ver] [--args "-x"] [--out
+    <prefix>] [--kinds] <file.ll>` -- llc with the captured output, rc +
+    the kinds of diagnostics; `fixb-mir.py --in <file> [--levels] [--pms]
+    [--stop-after <pass> | --run-pass a,b] [--out <prefix>] [--grep
+    <regex>]` -- the MIR after a pass: every block header WITH its
+    attributes and every instruction; `fixb-err.py`, `fixb-stack.py`,
+    `fixb-fixb.py`, `fixb-outgrep.py` -- the whole stderr / only the "Stack
+    dump" section / only the instrumentation lines / the stdout lines by a
+    regex; `fixb-bisect.ps1 -In <ll> -Passes "a,b,..." [-Ver]` -- a
+    bisection by `-stop-after`; `fixb-passes.py --mir <mir> --sets "a,b|c"`
+    -- `-p "machine-function(...)"` on MIR (new PM); `fixb-fc.py`,
+    `fixb-fctest.py` -- FileCheck diagnostics / the semantics of its
+    patterns; `fixb-asmcmp.py` -- the asm of all the tests against
+    `e27-replay-fixa\*.ctl.s`; `fixb-extra.py` -- the debug-info probe with
+    a classification of the failures; `fixb-instrument.diff` -- the
+    temporary instrumentation of the common code (reverted); probes
+    `fixb-probe1.ll` (the shapes of (b)), `fixb-probe2.ll` (the reach of
+    (c): `r4_i16_plain` is the minimal reproducer), `fixb-probe3.ll` /
+    `fixb-probe6.ll` (VLA), `fixb-probe4.ll` (the octal false alarm),
+    `fixb-probe-msp430*.ll`; logs `fixb-reg9.log` (the new baseline),
+    `fixb-ext.log`, `fixb-lit-cg.log`, `fixb-user-build.log`;
+    `e27-replay-fixb\` -- the replay outputs (the asm baseline for the next
     step).
   - E3.1 probes (2026-12-16; they live in `R:\etc\temp\opencode` and in the
     backup copy, sec. 1): `e31-classify.ps1 [-Mode classify|cpp|verify
@@ -3178,7 +3516,9 @@ into account in sec. 3.7 and sec. 5):
   -- 229/229), at E3.3 -- 94 of 96 (RUN lines -- 260/260, 29 tests), at
   the E2.5 fix -- 98 of 100 (RUN lines -- 276/276, 30 tests; the build:
   40 steps, 0 warnings), at the fix of defect (a) -- 102 of 104 (RUN lines
-  -- 288/288, 31 tests; the build: 1513 steps, 0 warnings, 0 errors): the
+  -- 288/288, 31 tests; the build: 1513 steps, 0 warnings, 0 errors), at
+  the fix of defect (b) -- 106 of 108 (RUN lines -- 302/302, 32 tests; the
+  build: 18 steps, 0 warnings, 0 errors): the
   only difference is in call.ll at -O2 (farloop: a chain of independent
   "add" -- the same set of lines), the common scheduler gives a different
   order in Debug/clang64 and Release/MSVC; within each build it is
@@ -3198,20 +3538,28 @@ into account in sec. 3.7 and sec. 5):
   `{i32-diag.ll, unsupported.ll}`; `PDP11-STATE.md`; `PDP11.md` (sec. 20).
   No common LLVM code was touched in E3.3. The English working documents
   are committed: 04572b6c8ae2 ("PDP11 English states"). The commit
-  "PDP11 E2.5 fix" (f30341c73e44, 2026-12-17 -- the last committed step):
+  "PDP11 E2.5 fix" (f30341c73e44, 2026-12-17):
   `llvm/lib/Target/PDP11/{PDP11InstrCodeGen.td, PDP11ISelLowering.h,
   PDP11ISelLowering.cpp, PDP11InstrInfo.h, PDP11InstrInfo.cpp, PDP11.h,
   PDP11TargetMachine.cpp, PDP11CodeGenPassBuilder.cpp,
   PDP11PassRegistry.def, CMakeLists.txt}`, `PDP11ExpandBRCC.cpp` (new);
   `llvm/test/CodeGen/PDP11/cmp-branch.ll` (new), `{call.ll, i64.ll,
   unsupported.ll}`; `PDP11-STATE-EN.md`, `llvm/lib/Target/PDP11/README-EN.md`,
-  `PDP11.md` (sec. 20). No common LLVM code was touched there either.
-  **Uncommitted as of 2026-12-18 -- the fix of defect (a)** (awaiting the
-  user's commit): `llvm/lib/Target/PDP11/{PDP11InstrCodeGen.td,
+  `PDP11.md` (sec. 20). No common LLVM code was touched there either. The
+  commit "PDP11 E2.5a fix" (866fd3555b69, 2026-12-18 -- the fix of defect
+  (a), the last committed step): `llvm/lib/Target/PDP11/{PDP11InstrCodeGen.td,
   PDP11ISelDAGToDAG.cpp}`; `llvm/test/CodeGen/PDP11/frame-value.ll` (new),
   `{unsupported.ll, cmp-branch.ll}`; `PDP11-STATE-EN.md`,
   `llvm/lib/Target/PDP11/README-EN.md`, `PDP11.md` (sec. 20). No common LLVM
-  code was touched here either.
+  code was touched there either.
+  **Uncommitted as of 2026-12-18 -- the fix of defect (b)** (awaiting the
+  user's commit): `llvm/lib/Target/PDP11/PDP11ISelLowering.cpp` (+16 lines:
+  the attribute and its comment); `llvm/test/CodeGen/PDP11/select-call.ll`
+  (new); `PDP11-STATE-EN.md`, `llvm/lib/Target/PDP11/README-EN.md`,
+  `PDP11.md` (sec. 20). No common LLVM code was touched here either: the
+  temporary instrumentation of `MachineSink.cpp` / `MachineBasicBlock.cpp`
+  / `MachineFunction.cpp` was reverted with `git checkout` (the diff is
+  kept as `fixb-instrument.diff`).
 - **Common LLVM code touched in E2 and E3 (take it into account when
   updating the baseline, and as upstream candidates):**
   - `llvm/lib/CodeGen/UnreachableBlockElim.cpp` -- a fix of a common bug
@@ -3232,10 +3580,18 @@ into account in sec. 3.7 and sec. 5):
     `llvm/test/tools/UpdateTestChecks/update_llc_test_checks/pdp11-*` (E3.2:
     target support in `update_llc_test_checks.py`, +19 lines) -- **upstream
     candidate No. 4** (together with the target).
+  - FOUND, NOT FIXED (open defect (c), sec. 3.13):
+    `llvm/lib/CodeGen/MachineSink.cpp` -- `MachineSinking::
+    PerformTrivialForwardCoalescing` erases a copy without updating the
+    cached `SlotIndexesAnalysis` that the new-PM pass hands to
+    `SplitCriticalEdge` ("Instr already indexed" at -O1+ in the new PM; not
+    reproduced on MSP430) -- **a candidate for a common fix: No. 5** (the
+    decision is the user's; the precedent -- No. 1, the same family).
 - **Documents:** the working ones to update are this file
   (status/plan/lessons) and `llvm/lib/Target/PDP11/README-EN.md` (brief
   state and pointers); `PDP11.md` sec. 20 is the log (rows E1.4-E1.7,
-  E2.1-E2.7, E3.1-E3.3, the E2.5 fix, the fix of defect (a); further on --
+  E2.1-E2.7, E3.1-E3.3, the E2.5 fix, the fixes of defects (a) and (b);
+  further on --
   one row per step). The
   frozen Russian
   originals are `PDP11-STATE.md` and `llvm/lib/Target/PDP11/README.md`

@@ -25,8 +25,10 @@ multiplication/division, multiword comparisons) has started: steps E3.1
 (libcall names and fallback paths through libcalls), E3.2 (i16 logic:
 and/xor/not/bswap) and E3.3 (multiword ADD/SUB i32/i64) are done, the
 critical defect E2.5 (a phi copy between the compare and the conditional
-branch) and the defect of the `ADDframe` pattern (the address of a frame
-slot with an offset as a value -- it crashed at every opt level) are fixed;
+branch), the defect of the `ADDframe` pattern (the address of a frame
+slot with an offset as a value -- it crashed at every opt level) and the
+defect of a select diamond inside a call sequence (a MachineVerifier
+failure at -O1+) are fixed;
 the next steps follow the plan in `PDP11-STATE-EN.md` sec. 4.
 
 `llc` works in both pipelines (legacy and `-enable-new-pm`) at -O0..-O2:
@@ -39,7 +41,8 @@ the next steps follow the plan in `PDP11-STATE-EN.md` sec. 4.
   stock BranchRelaxation; "compare + branch" is selected as ONE
   pseudo-terminator (`BRCC_*`) that is expanded into CMP/BIT/TST + Bcc by
   the last pass before emission (`PDP11ExpandBRCC`) -- a phi copy or a
-  spill can never get between the compare and its branch;
+  spill can never get between the compare and its branch; the select diamond
+  may lie inside a call sequence (its blocks carry the call frame size);
 - calls and returns per the ABI (`PDP11.md` sec. 7.2) with result-dependent
   callee-saved registers, full prologue/epilogue (FP = R5, CFI, naked,
   dynamic alloca);
@@ -58,7 +61,7 @@ MC layer: the complete instruction set of the 11/40 base + EIS/FIS/K1801VM1
 -- a hand-written assembler with octal lexing and local labels `n$`,
 assembler output, disassembler, ELF objects with `R_PDP11_*` relocations.
 
-The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (31 tests, the
+The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (32 tests, the
 MachineVerifier in every RUN); the regression over the adjacent sets
 (`MC/PDP11`, `MC/Disassembler/PDP11`, tools, MC X86/MSP430) is green.
 
@@ -70,13 +73,17 @@ operations, jump table, indirectbr, atomics, multiplication with overflow,
 sign extension of i8 -- stage E3; musttail, va_start, invoke/landingpad
 (exceptions are outside the spec's scope), frame > 64K -- fatal.
 
-**One open defect (pre-existing; found while fixing E2.5 --
-`PDP11-STATE-EN.md` sec. 3.11):** a select diamond inside a call sequence
-makes the MachineVerifier fail at -O2 (legacy pipeline,
-`-verify-machineinstrs`); the final code is correct there. (The second one
-found at the same time -- a crash on "the address of a frame slot with an
-offset as a value", wider than it looked at first -- is fixed:
-`PDP11-STATE-EN.md` sec. 3.12, the test `frame-value.ll`.)
+**One open defect (found while fixing the previous one -- common LLVM
+code, not the target's; `PDP11-STATE-EN.md` sec. 3.13):** an assertion
+crash "Instr already indexed" in the pass `machine-sink` at -O1..-O3 in
+the new pass manager (`-enable-new-pm`), in an assertions build only --
+`MachineSinking::PerformTrivialForwardCoalescing` erases a copy without
+updating the cached SlotIndexes, then a critical edge split of the same
+pass indexes a new instruction at the recycled address; not wrong code.
+(The two defects found while fixing E2.5 are closed: the crash on "the
+address of a frame slot with an offset as a value" -- sec. 3.12, the test
+`frame-value.ll`; the MachineVerifier failure of a select diamond inside a
+call sequence -- sec. 3.13, the test `select-call.ll`.)
 
 ## Stage history
 
@@ -113,6 +120,15 @@ offset as a value", wider than it looked at first -- is fixed:
   FrameIndex node; the defect covered any "add FI, imm" that stays a value
   (the address of a local's field in a call, ptrtoint, byval), at every
   opt level including -O0 -- an honest fatal; the test `frame-value.ll`.
+- The fix of defect (b) (2026-12-18) -- the blocks of the select diamond
+  inherit the call frame size at the point of insertion (the canon of
+  X86/RISCV/AVR: `setCallFrameSize(TII.getCallFrameSizeAt(MI))`); the
+  defect fired for any select diamond the scheduler placed inside the call
+  sequence of a call with two or more arguments (the legacy pipeline at
+  -O1+ with `-verify-machineinstrs`); not wrong code; the test
+  `select-call.ll`. On the way: an assertion crash in the common pass
+  `machine-sink` (the new PM, -O1+) was found and recorded as an open
+  defect (c).
 
 Details and decisions -- `PDP11.md` sec. 20.
 

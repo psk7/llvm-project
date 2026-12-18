@@ -1351,6 +1351,22 @@ MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
   MachineBasicBlock *copyTMBB = F->CreateMachineBasicBlock(LLVM_BB);
   MachineBasicBlock *copyFMBB = F->CreateMachineBasicBlock(LLVM_BB);
   MachineBasicBlock *mergeMBB = F->CreateMachineBasicBlock(LLVM_BB);
+  // Ромб внутри последовательности вызова (селект — аргумент вызова: планировщик
+  // -O1+ ставит псевдо между ADJCALLSTACKDOWN и CALL): новые блоки входят с уже
+  // выделенным кадром вызова и должны нести его размер (MachineBasicBlock::
+  // CallFrameSize), иначе MachineVerifier после ISel (verifyStackFrame;
+  // legacy-конвейер) падает: «Call frame size on entry does not match value
+  // computed from predecessor» (дефект (b), PDP11-STATE-EN.md sec. 3.13). Канон
+  // X86/RISCV/AVR: размер наследуется от точки вставки — обратный поиск
+  // ADJCALLSTACKDOWN/UP в текущем блоке, иначе размер на входе текущего блока
+  // (так второй ромб в той же последовательности — его голова лежит в блоке
+  // слияния первого — тоже получает верное значение). На код не влияет: при
+  // зарезервированном кадре PEI стирает псевдо и обнуляет атрибут; без резерва
+  // (VLA) SPAdj из него не используется — кадр с FP (§7.3).
+  unsigned CallFrameSize = TII.getCallFrameSizeAt(MI);
+  copyTMBB->setCallFrameSize(CallFrameSize);
+  copyFMBB->setCallFrameSize(CallFrameSize);
+  mergeMBB->setCallFrameSize(CallFrameSize);
   // Layout: thisMBB → copyF (сквозной) → merge; copyT — в конце.
   F->insert(I, copyFMBB);
   F->insert(I, mergeMBB);
