@@ -17,7 +17,7 @@ longer updated; this file is maintained instead.
 - **Target triple**: `pdp11-unknown-none-elf`.
 - **Enabling in the build**: `-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=PDP11`.
 
-## Current state (2026-12-18)
+## Current state (2026-12-21)
 
 Stages E0 (architecture registration), E1 (MC layer) and E2 (minimal
 CodeGen) are complete; stage E3 (types i1/i8/i32/i64, shifts,
@@ -26,9 +26,11 @@ multiplication/division, multiword comparisons) has started: steps E3.1
 and/xor/not/bswap) and E3.3 (multiword ADD/SUB i32/i64) are done, the
 critical defect E2.5 (a phi copy between the compare and the conditional
 branch), the defect of the `ADDframe` pattern (the address of a frame
-slot with an offset as a value -- it crashed at every opt level) and the
+slot with an offset as a value -- it crashed at every opt level), the
 defect of a select diamond inside a call sequence (a MachineVerifier
-failure at -O1+) are fixed;
+failure at -O1+) and the assertion crash in the common pass `machine-sink`
+(the new pass manager; fixed by the backport of the upstream fix) are
+fixed;
 the next steps follow the plan in `PDP11-STATE-EN.md` sec. 4.
 
 `llc` works in both pipelines (legacy and `-enable-new-pm`) at -O0..-O2:
@@ -61,7 +63,7 @@ MC layer: the complete instruction set of the 11/40 base + EIS/FIS/K1801VM1
 -- a hand-written assembler with octal lexing and local labels `n$`,
 assembler output, disassembler, ELF objects with `R_PDP11_*` relocations.
 
-The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (32 tests, the
+The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (33 tests, the
 MachineVerifier in every RUN); the regression over the adjacent sets
 (`MC/PDP11`, `MC/Disassembler/PDP11`, tools, MC X86/MSP430) is green.
 
@@ -73,17 +75,23 @@ operations, jump table, indirectbr, atomics, multiplication with overflow,
 sign extension of i8 -- stage E3; musttail, va_start, invoke/landingpad
 (exceptions are outside the spec's scope), frame > 64K -- fatal.
 
-**One open defect (found while fixing the previous one -- common LLVM
-code, not the target's; `PDP11-STATE-EN.md` sec. 3.13):** an assertion
-crash "Instr already indexed" in the pass `machine-sink` at -O1..-O3 in
-the new pass manager (`-enable-new-pm`), in an assertions build only --
-`MachineSinking::PerformTrivialForwardCoalescing` erases a copy without
-updating the cached SlotIndexes, then a critical edge split of the same
-pass indexes a new instruction at the recycled address; not wrong code.
-(The two defects found while fixing E2.5 are closed: the crash on "the
-address of a frame slot with an offset as a value" -- sec. 3.12, the test
+**No open defects.** (The three defects found at/after the E2.5 fix are
+closed. The two target ones: the crash on "the address of a frame slot
+with an offset as a value" -- `PDP11-STATE-EN.md` sec. 3.12, the test
 `frame-value.ll`; the MachineVerifier failure of a select diamond inside a
-call sequence -- sec. 3.13, the test `select-call.ll`.)
+call sequence -- sec. 3.13, the test `select-call.ll`. The common one,
+defect (c): an assertion crash "Instr already indexed" in the pass
+`machine-sink` at -O1..-O3 in the new pass manager, an assertions build
+only -- `MachineSinking::PerformTrivialForwardCoalescing` erased a copy
+without updating the cached SlotIndexes, then a critical edge split of the
+same pass indexed a new instruction at the recycled address; not wrong
+code. The upstream had found and fixed the same defect independently
+(PR #238888, merged 2026-11-05); our fix is the backport: machine-sink
+passes no SlotIndexes/LiveIntervals to the split, one common file
+`llvm/lib/CodeGen/MachineSink.cpp`, provably behavior-neutral -- the asm
+of every test is byte-identical. The tests: the target's
+`sink-select-crash.ll` + the upstream reproducer line in
+`X86/setuge.ll` -- sec. 3.15.)
 
 ## Stage history
 
@@ -129,6 +137,14 @@ call sequence -- sec. 3.13, the test `select-call.ll`.)
   `select-call.ll`. On the way: an assertion crash in the common pass
   `machine-sink` (the new PM, -O1+) was found and recorded as an open
   defect (c).
+- The fix of defect (c) (2026-12-21) -- a BACKPORT of the upstream fix (the
+  upstream had found the same defect independently: llvm-project PR #238888,
+  merged 2026-11-05): machine-sink passes no SlotIndexes/LiveIntervals to
+  the split at all; one common file `llvm/lib/CodeGen/MachineSink.cpp`
+  (+9/-20), provably behavior-neutral (the asm of every test is
+  byte-identical); the test `sink-select-crash.ll` (the minimal
+  reproducer) + the upstream reproducer line in `X86/setuge.ll`. No open
+  defects remain.
 
 Details and decisions -- `PDP11.md` sec. 20.
 

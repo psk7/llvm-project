@@ -20,25 +20,22 @@
 > names `PDP11-STATE.md` or the target `README.md` as the file to update, the
 > `-EN` file is meant.
 >
-> Checkpoint updated: **2026-12-18 -- OPEN DEFECT (b) IS FIXED (a separate
-> step after the fix of defect (a), at the user's instruction: the three
-> blocks of the select diamond inherit the call frame size at the point of
-> insertion -- the canon of X86/RISCV/AVR; the code and the test are in the
-> working tree, awaiting the user's commit). Done before: the fix of defect
-> (a) COMMITTED 866fd3555b69 ("PDP11 E2.5a fix"), the E2.5 fix --
-> f30341c73e44 ("PDP11 E2.5 fix"), E3.3 -- 0fb9d1062821 (multiword ADD/SUB
-> i32/i64: ADD/ADC and SUB/SBC chains), E3.2 -- a32153213dd8, E3.1 --
-> 47bbdb45fbf2, STAGE E2 -- 88a2c92d6110, the English working documents --
-> 04572b6c8ae2; the next step -- only on the user's explicit instruction.
-> What the fix is -- sec. 3.13. FOUND ON THE WAY OF THIS STEP AND STILL OPEN:
-> defect (c) -- an assertion crash "Instr already indexed" in the pass
-> `machine-sink` (the new PM, -O1..-O3; an assertions build: the user's
-> Debug one and the control build; COMMON LLVM code --
-> `MachineSinking::PerformTrivialForwardCoalescing` erases a COPY without
-> updating the cached SlotIndexesAnalysis, then `SplitCriticalEdge` of the
-> same pass inserts a new instruction at the recycled address); minimal
-> reproducer -- 5 lines (`fixb-probe2.ll: r4_i16_plain`); not wrong code; a
-> proposal -- sec. 3.13. Both defects (a) and (b) of sec. 3.11 are closed.**
+> Checkpoint updated: **2026-12-21 -- DEFECT (c) IS FIXED (the application
+> at the user's instruction, right after the preparation of the same day:
+> the backport of the upstream llvm-project PR #238888 -- machine-sink
+> passes no SlotIndexes/LiveIntervals to the split; ONE common file,
+> `llvm/lib/CodeGen/MachineSink.cpp` +9/-20, provably behavior-neutral; the
+> new test `sink-select-crash.ll` + the upstream reproducer line in
+> `X86/setuge.ll`). All three defects found at/after the E2.5 fix are
+> closed: (a) sec. 3.12, (b) sec. 3.13, (c) sec. 3.15. The code and the
+> tests are in the working tree, awaiting the user's commit. Done before:
+> the fix of defect (b) COMMITTED 1b3dae203931 ("PDP11 E2.5b fix",
+> 2026-12-18); the fix of defect (a) COMMITTED 866fd3555b69 ("PDP11 E2.5a
+> fix"), the E2.5 fix -- f30341c73e44 ("PDP11 E2.5 fix"), E3.3 --
+> 0fb9d1062821 (multiword ADD/SUB i32/i64: ADD/ADC and SUB/SBC chains),
+> E3.2 -- a32153213dd8, E3.1 -- 47bbdb45fbf2, STAGE E2 -- 88a2c92d6110, the
+> English working documents -- 04572b6c8ae2; the next step -- only on the
+> user's explicit instruction (the plan: E3.4, wide comparisons).**
 >
 > State: closed are E0 (architecture registration), E1 (MC layer) and E2
 > (minimal CodeGen: i16, calls, frame, load/store, branching -- both llc
@@ -47,17 +44,19 @@
 > -- i16 logic (and/xor/not/bswap); E3.3 -- multiword ADD/SUB i32/i64
 > (ADD/ADC and SUB/SBC chains, constant forms); the E2.5 fix -- "compare +
 > branch" as one pseudo-terminator; the fix of defect (a) -- sec. 3.12; the
-> fix of defect (b) -- sec. 3.13.
-> CodeGen/PDP11 -- 32 tests;
-> regression over the 9 standard paths -- 1144 tests, 0 failures; the
+> fix of defect (b) -- sec. 3.13; the preparation of the fix of defect (c)
+> -- sec. 3.14, the fix itself -- sec. 3.15.
+> CodeGen/PDP11 -- 33 tests;
+> regression over the 9 standard paths -- 1145 tests, 0 failures; the
 > extended run -- 5652, 0 failures. What has been built and how it is
 > arranged -- sec. 3 (E3.1 -- sec. 3.8, E3.2 -- sec. 3.9, E3.3 -- sec. 3.10,
 > the E2.5 fix -- sec. 3.11, the fix of defect (a) -- sec. 3.12, the fix of
-> defect (b) -- sec. 3.13);
+> defect (b) -- sec. 3.13, the fix of defect (c) -- sec. 3.15);
 > the E3 plan with steps and pitfalls -- sec. 4 (status and deviations -- at
 > the beginning of the corresponding step); API lessons -- sec. 5 (items
 > 81-90 -- E3.1, 91-99 -- E3.2, 100-110 -- E3.3, 111-120 -- the E2.5 fix,
-> 121-128 -- the fix of defect (a), 129-138 -- the fix of defect (b));
+> 121-128 -- the fix of defect (a), 129-138 -- the fix of defect (b), 139-141
+> -- the preparation and the fix of defect (c));
 > environment and scripts --
 > sec. 1 and sec. 6 (the control build was rebuilt on R: after the F:
 > crash). The step-by-step E2 history is condensed in sec. 3.5-3.7 and
@@ -225,10 +224,9 @@ mix compares two different objects (sec. 5 item 125). `select-call.ll` (the
 fix of defect (b)) follows `frame-value.ll` (MIR at -O0, MIROPT at -O2); a
 block created inside a call sequence is recognized in the MIR dump by the
 attribute in its header -- `bb.1 (%ir-block.0, call-frame-size 8):` (the
-printer emits it only when nonzero). UNTIL DEFECT (c) IS FIXED (sec. 3.13):
-a new test must not hit it in the new PM at -O2 -- the RUN lines with
-`-enable-new-pm` at -O2 would crash with the assertion "Instr already
-indexed"; the shapes -- sec. 3.13, the probe -- `fixb-probe2.ll`.
+printer emits it only when nonzero). DEFECT (c) IS FIXED (sec. 3.15): a new
+test MAY hit its shape in the new PM at -O2 (`sink-select-crash.ll` pins
+it); the shapes -- sec. 3.13, the probe -- `fixb-probe2.ll`.
 
 **PITFALLS:**
 1. After editing `PDP11BaseInfo.h` ninja does NOT rebuild the dependent TUs
@@ -1326,6 +1324,155 @@ build).
   call sequence (a call with two or more arguments) and the MIR check of
   the attribute (`select-call.ll`).
 
+### 3.14 Preparation of the fix of open defect (c) (2026-12-21; NO edits made -- stopped before them at the user's instruction)
+
+- **The headline: the upstream has fixed defect (c) INDEPENDENTLY.**
+  llvm-project PR #238888 "[MachineSink] Don't pass LiveIntervals and
+  SlotIndexes to SplitCriticalEdge" (mikolaj-pirog, merged 2026-11-05,
+  commit 328395d9756d; +9/-19 in `llvm/lib/CodeGen/MachineSink.cpp`, +1 RUN
+  line in `llvm/test/CodeGen/X86/setuge.ll`). Their bug report is our
+  defect word for word: "...SlotIndexes were passed to SplitCriticalEdge,
+  which was attempting to update it, but the SI became corrupted in
+  PerformTrivialForwardCoalescing which destroys MI without updating SI"
+  (the new PM; an X86 reproducer). So the fix of (c) is a BACKPORT of an
+  upstream-reviewed change, not an own design and not an upstream
+  submission: upstream candidate No. 5 is reclassified as a backport.
+- **Verified on the control build (post "PDP11 E2.5b fix"):** the
+  reproducer still fires (`fixc-probe.ll` = `fixb-probe2.ll:
+  r4_i16_plain` verbatim: new PM -O1/-O2/-O3 the assert; -O0 and the whole
+  legacy pipeline clean); OUR `llvm/test/CodeGen/X86/setuge.ll` crashes on
+  i686 in the new PM at -O1..-O3 -- the upstream reproducer works verbatim
+  and is a ready negative control (x86_64 clean there); the hand-made
+  i386/x86_64/msp430 shapes (`fixc-probe-i386/-x8664/-msp430.ll`) do NOT
+  fire -- the defect needs the exact ISel shape, so the regression test is
+  PDP11-hosted.
+- **Why the backport is complete (the code study).** A machine pass that
+  changed something returns `getMachineFunctionPassPreservedAnalyses()`
+  (`MachinePassManager.cpp:162`) which preserves ONLY the IR analyses --
+  the first mutating pass after `stack-coloring` (the pass that computes
+  and caches SlotIndexes, `StackColoring.cpp:1200`; it maintains the maps
+  itself, `:521`, and returns `all()` when it changed nothing) invalidates
+  the whole MF analysis cache. Hence machine-sink can hold the cached
+  SlotIndexes ONLY when every pass in between changed nothing -- and then
+  the only source of a stale entry is machine-sink's OWN erase; the
+  erasing neighbors (dead-mi-elimination, machine-cse) cannot poison it
+  (any change of theirs drops the cache first). The pass never READS
+  SI/LIS for a decision (they were only forwarded to
+  `MBB::SplitCriticalEdge`'s index bookkeeping) and does not preserve them
+  -- the bookkeeping was discarded right after the pass; removing SI/LIS
+  closes the whole class and cannot change the asm. The post-RA instance
+  (`PostRAMachineSinking`, `tryToSinkCopy`) never had them;
+  `MachineBasicBlock.h`'s `SplitCriticalEdgeAnalyses {LIS, SI, LV, MLI}`
+  and its other callers are untouched. The family precedent: issue #95865
+  (RISC-V, the greedy RA / InlineSpiller instance) was fixed the same way
+  in 2024 (PR #97011).
+- **The prepared patch (a draft, NOT applied):
+  `R:\etc\temp\opencode\fixc\fixc-patch.diff`** -- the backport adapted to
+  our tree (we KEEP LiveVariables and the LiveInSets parameter; upstream
+  removed those in later PRs -- not ported): 7 regions of MachineSink.cpp
+  (the two includes, the members, the ctor, both wrappers, the split call
+  `{LIS, SI, LV, MLI}` -> `{/*LIS=*/nullptr, /*SI=*/nullptr, LV, MLI}`),
+  ~17 deleted + 2 rewritten lines, ONE file; optionally the setuge.ll +1
+  RUN line (add only if it passes post-fix). The superseded minimal
+  alternative (the sec. 3.13 proposal A: guard the 5 erase sites -- :395
+  the reproducer's, :607/:631/:638 behind `-enable-sink-fold`,
+  :1838 behind the hidden `sink-insts-to-avoid-spills`, where the local
+  `auto SI = SunkInstrs.find(...)` at :1793 SHADOWS the member and a
+  rename would be needed first -- with the PHIElimination canon
+  `if (SI) SI->removeMachineInstrFromMaps(MI);`, `PHIElimination.cpp:
+  293-295`; the API is null-map-safe, `SlotIndexes.cpp:130-131`) is kept in
+  the draft for the record.
+- **The prepared test (a draft): `fixc-test.ll`** -- the PDP11 regression
+  test (`sink-select-crash.ll`), the body VERBATIM from the probe (renamed
+  `sel_crash`; the rename must be re-verified to crash pre-fix -- the
+  negative control), 14 RUN lines of the suite template; the CHECK bodies
+  are generated AFTER the fix (before it the new-PM -O2 OPT line crashes;
+  the MIROPT `-stop-after` lines stop before machine-sink). Pre-fix
+  exactly one RUN line of the 14 fails.
+- **The fix session plan (the application -- only on the user's go):
+  `fixc-notes.md`.** In short: the pre-fix negative controls (the renamed
+  test function, `fixc-probe.ll`, setuge.ll i686 new PM, `fixb-probe1.ll`
+  with its 6 (c)-failures) -> apply the draft region by region -> rebuild
+  (LLVMCodeGen + llc) -> everything clean, `fixb-probe1.ll` 96/96 ->
+  generate the CHECK bodies, place the test, decide the setuge.ll line ->
+  lit: CodeGen/PDP11 (33 with the new test), the 4 X86 machine-sink tests
+  (`fixc-sink-pre.log`, 4/4), setuge.ll -> the full recipe: e32-reg9 +
+  e33-regcmp vs `fixb-reg9.log`, `fixa-ext.ps1` (covers CodeGen/X86 +
+  MSP430), `e31-sweep.ps1`, `e33-scan-hazard-all.ps1` (0 hazards),
+  `fixb-asmcmp.py` vs `e27-replay-fixb` (104/104 byte-identical -- the fix
+  must not change any asm) -> the user's Debug build (`e32-user-build.cmd`
+  + `e27-user-replay.ps1`) -> the fixation (this section gets the
+  results; README-EN closes the defect; `PDP11.md` sec. 20 gets its
+  Russian row).
+- **Weight: LIGHT** -- one common file, ~19 changed lines,
+  upstream-reviewed, provably behavior-neutral. If the user decides to
+  leave the defect as is, the documents stay consistent: this section
+  records the upstream fix and the draft's location, and E3.4/E3.5 keep
+  the known new-PM -O2 crash shape excluded from their tests (the rule of
+  sec. 4.3).
+
+### 3.15 Results of the fix of open defect (c) -- the backport of the upstream PR #238888 (what has been built)
+
+- **Common LLVM code, ONE file: `llvm/lib/CodeGen/MachineSink.cpp`
+  (+9/-20)** -- the backport applied as drafted (sec. 3.14): the pass no
+  longer takes or forwards SlotIndexes/LiveIntervals at all; the deferred
+  splits call `SplitCriticalEdge(Pair.second, {/*LIS=*/nullptr,
+  /*SI=*/nullptr, LV, MLI}, nullptr, &MDTU)`; both wrapper entry points and
+  the ctor lost the parameters; the two includes removed. Our adaptation
+  keeps LiveVariables and the LiveInSets parameter (upstream removed them
+  in later PRs -- not ported). The pass never read the analyses for a
+  decision and did not preserve them -- behavior-neutral by construction;
+  the regression proves it (the asm of every test is byte-identical).
+- **Tests**: `llvm/test/CodeGen/PDP11/sink-select-crash.ll` (new: one
+  function `sel_crash`, the body VERBATIM `fixb-probe2.ll:
+  r4_i16_plain`, 14 RUN lines of the suite template; CHECK/OPT generated
+  with fixa-gen.py, OBJ/MIR/MIROPT written from the real dumps; the MIROPT
+  bodies pin the seed of the defect itself -- `%2:gr16alloc = COPY
+  killed %1`, the copy that PerformTrivialForwardCoalescing used to erase;
+  in the OPT asm the load of the selected value is sunk into the merge
+  ("mov @R0, R0") -- the sinking that used to make the pass split the
+  critical edge). `llvm/test/CodeGen/X86/setuge.ll` (+1 RUN line, the
+  mirror of the upstream commit): `llc -enable-new-pm < %s
+  -mtriple=i686-- | FileCheck %s` -- the upstream reproducer: it crashes
+  on our tree pre-fix and passes with the SAME checks post-fix.
+- **Negative controls (pre-fix, the control build)**: the renamed test
+  function -- new PM -O1/-O2/-O3 the assert, the legacy pipeline clean;
+  OUR `X86/setuge.ll` i686 -- new PM -O1..-O3 the assert;
+  `fixb-probe1.ll` -- 96 runs, 6 failures (all (c)); the USER'S Debug
+  build (still pre-fix): the test function and setuge -- the assert in
+  every new-PM run.
+- **Post-fix (the control build)**: `fixc-probe.ll` 8/8 clean (-O0..-O3 x
+  both pipelines); the test function 3/3; setuge i686 new PM 3/3;
+  `fixb-probe1.ll` 96/96; `fixb-probe2.ll` as a whole file 6/6 clean (the
+  8 "failures" via fixa-probe.py are the splitter's artifact:
+  r6_i32_glob uses a global the per-function split does not carry -- "use
+  of undefined value"; lesson 140).
+- **Regression**: CodeGen/PDP11 -- 33/33 (32 + the new test); the X86
+  subset (4 machine-sink tests + setuge with the new line) -- 5/5; the 9
+  paths -- 1145 = 1089 PASS + 55 Unsupported + 1 XFAIL, 0 failures, the
+  Unsupported names 55/55 the same (e33-regcmp: differences=0); the
+  extended run -- 5652 = 5634 + 3 + 15, 0 failures (the paths do not
+  include CodeGen/PDP11 -- the count is unchanged); the asm of all the
+  tests against the replay of the fix-(b) build (`fixb-asmcmp.py`,
+  old_dir -> e27-replay-fixb): **108 of 108 variants identical -- the fix
+  changes no code**; the sweep -- 168 runs (162 + 6 of the new test) + 56
+  round-trips, 0 failures; the hazard scanner -- 168 runs, 0 hazards; the
+  control build -- 2 steps (the TU + the link), 0 warnings, 0 errors.
+- **The user's Debug build**: rebuilt with LLVMCodeGen
+  (`fixc-user-build.cmd` = e32-user-build.cmd + the common library;
+  MachineSink.cpp + libLLVMCodeGen.dll; llc.exe is NOT relinked -- the
+  import library of the DLL did not change, the fix exports nothing new;
+  ninja's restat turns the rest into no-ops; verified by probing, not by
+  timestamps -- lesson 141): 2 steps, 0 warnings, 0 errors; the same
+  probes all clean; the replay stand -- 316 RUN lines in 33 tests, 0
+  failed; the byte comparison with the control build: 112 variants, 4
+  honest refusals (expected), 2 differences -- the known `call.ll -O2
+  farloop` (leg+npm), the same as before the fix.
+- **The state of the E2.5 defect family: all three closed** -- (a)
+  sec. 3.12, (b) sec. 3.13, (c) this section. The rule of sec. 4.3 is
+  lifted: a new test MAY hit the (c) shape in the new PM at -O2. Upstream
+  candidate No. 5 is closed as "fixed upstream, backported" (sec. 6).
+
 ---
 
 ## 4. E3 STAGE PLAN - types i1/i8/i32/i64, shifts, multiplication/division, multiword comparisons
@@ -2157,7 +2304,7 @@ types") does not depend on it.
 | RMW memory as an operand (ADD_rm...), CMP/TST/BIT over memory, byte RMW in memory (rmw-i8.ll), the register patterns INC/DEC/CLR | register forms | E4 | sec. 9 |
 | atomics (AtomicLoad/Store i16 -> MOV; RMW atomics; `__sync_*`; setMaxAtomicSizeInBitsSupported(16)) | "Cannot select" | E4 | sec. 7.4 |
 | neg i32/i64 with a COM/INC chain (for now "0 - x" is the general SUB form with two "mov #0" and a copy); cttz i32/i64 with a single libcall; select and the overflow intrinsics of i32/i64 -- a target optimization; dead loads at -O0; select over memory (the i32/i64 stack arguments): the loads in the arms of the diamond instead of the addresses in registers (`frame-value.ll: sel_i32/sel_i64`; DAGCombiner's `simplifySelectOps` folds the load offsets into the select of the addresses, sec. 3.12) | generic chains (correct, long); the ADD forms with a constant (`ADD32I`/`ADD64I`) were made in E3.3 | E4 (candidates) | -- |
-| **OPEN DEFECT (c), found while fixing (b): an assertion crash "Instr already indexed" in the pass `machine-sink`** (the new PM, -O1/-O2/-O3; COMMON LLVM code: `MachineSinking::PerformTrivialForwardCoalescing` erases a copy without updating the cached SlotIndexesAnalysis, then `SplitCriticalEdge` of the same pass indexes a new instruction at the recycled address); not wrong code; an assertions build only | `fixb-probe2.ll: r4_i16_plain` (5 lines: a select whose condition compares with a stack-passed argument) | a separate step BEFORE E3.4/E3.5 -- the recommended next step; a common-code fix (the erase sites of `MachineSink.cpp`) or a target-only workaround -- the decision is the user's (the proposals -- sec. 3.13). Both defects of the E2.5 fix, (a) and (b), are closed (sec. 3.12, sec. 3.13) | sec. 3.13 |
+| **CLOSED 2026-12-21: defect (c), found while fixing (b): an assertion crash "Instr already indexed" in the pass `machine-sink`** (the new PM, -O1/-O2/-O3; COMMON LLVM code: `MachineSinking::PerformTrivialForwardCoalescing` erased a copy without updating the cached SlotIndexesAnalysis, then `SplitCriticalEdge` of the same pass indexed a new instruction at the recycled address); not wrong code; an assertions build only | `fixb-probe2.ll: r4_i16_plain` (5 lines: a select whose condition compares with a stack-passed argument) | FIXED 2026-12-21 (sec. 3.15): the upstream had fixed it INDEPENDENTLY (PR #238888, merged 2026-11-05 -- the same defect, word for word); the fix = a BACKPORT, one common file `MachineSink.cpp` +9/-20, provably behavior-neutral (108/108 asm variants identical); the test `sink-select-crash.ll` + the upstream reproducer line in `X86/setuge.ll`. All three defects of the E2.5 family are closed: (a) sec. 3.12, (b) sec. 3.13, (c) sec. 3.15 | sec. 3.15 |
 | the full addressing modes (X(R) with a symbolic offset, deferred indirection, @(R)+), auto-increment/decrement, folding a spill into an operand, folding a copy of SP before the outgoing arguments | modes 0/1/6/27/37 | E4 | sec. 9, sec. 10 |
 | varargs (va_start/va_arg), tail calls, interrupt, replacing SOB -> DEC+BNE via BranchRelaxation | fatal / a normal call | E5 | sec. 7.7-7.9, sec. 12 |
 | calling conventions other than ccc/fastcc; inline asm with constraints; FIS builtins (llvm.pdp11.fadd...) | fatal / an AsmPrinter error | E6 | sec. 13, sec. 11 |
@@ -3325,6 +3472,38 @@ into account in sec. 3.7 and sec. 5):
     -- the tools of this step for "where exactly does it fail"; an explicit
     `--ver` is needed for `-verify-machineinstrs` (without it a probe is
     silent about the verifier defects -- the first run of the step).
+139. **Check the upstream BEFORE preparing a common-code fix** (the
+    preparation of the fix of defect (c), 2026-12-21). The same defect may
+    already be fixed there. The way: the raw file of the current main --
+    `curl.exe -L -s -o <file> https://raw.githubusercontent.com/llvm/
+    llvm-project/main/<path>`; the recent commits of the file --
+    `https://api.github.com/repos/llvm/llvm-project/commits?path=<path>
+    &per_page=20` (JSON; the titles of the last months); the files and the
+    hunks of a PR -- `.../pulls/<N>/files`. That is how PR #238888 turned
+    out to be our defect (c), found upstream independently a month and a
+    half earlier ("the SI became corrupted in
+    PerformTrivialForwardCoalescing which destroys MI without updating
+    SI") -- the prepared own fix (guard the erase sites, sec. 3.13
+    proposal A) was superseded by a backport of an upstream-reviewed
+    change. The upstream reproducer may already sit in the tree: our
+    `llvm/test/CodeGen/X86/setuge.ll` crashes on i686 in the new PM -- a
+    ready negative control.
+140. **`fixa-probe.py` does not carry global definitions** (the fix of
+    defect (c)). The splitter keeps only the header up to the first
+    `define` -- a probe function using a global (`fixb-probe2.ll:
+    r6_i32_glob`) "fails" in EVERY run with "use of undefined value" at
+    all opt levels in both pipelines; that is the probe's artifact, not a
+    defect: compile the whole file with `fixb-run.py` to check such a
+    function.
+141. **A common-code step and the user's shared-lib build** (the fix of
+    defect (c)). `e32-user-build.cmd` is target-only -- for a common
+    CodeGen change take `fixc-user-build.cmd` (the same + LLVMCodeGen).
+    The build relinks `libLLVMCodeGen.dll` but NOT `llc.exe`: the import
+    library does not change (the fix exports nothing new), and ninja's
+    restat turns the remaining targets into no-ops ("no work to do" on
+    the re-run; the log shows only the TU + the DLL link). That the fix
+    is live is verified by PROBING the build's llc, not by exe timestamps
+    (llc.exe still carries the old date -- it loads the new DLL).
 
 ---
 
@@ -3495,6 +3674,24 @@ into account in sec. 3.7 and sec. 5):
     `fixb-ext.log`, `fixb-lit-cg.log`, `fixb-user-build.log`;
     `e27-replay-fixb\` -- the replay outputs (the asm baseline for the next
     step).
+  - The preparation and the fix of defect (c) (2026-12-21; the directory
+    `R:\etc\temp\opencode\fixc\`): `fixc-notes.md` -- the record of the
+    preparation and the plan of the fix session; `fixc-patch.diff` -- the
+    APPLIED patch (the backport of the upstream PR #238888: 7 regions of
+    `MachineSink.cpp`, +9/-20; the superseded erase-site alternative kept
+    in it for the record); `fixc-user-build.cmd` -- the user's build WITH
+    LLVMCodeGen (= e32-user-build.cmd + the common library; for a
+    common-code step); probes `fixc-probe.ll` (the minimal reproducer),
+    `fixc-probe-i386.ll` / `-x8664.ll` / `-msp430.ll` (the same shape on
+    the other targets of the build -- do not fire);
+    `fixc-sink-pre.log` (the pre-fix baseline of the 4 X86 machine-sink
+    tests, 4/4); `fixc-build.log` / `fixc-user-build.log` (0 warnings, 0
+    errors each); `fixc-lit-cg.log` (33/33), `fixc-lit-x86.log` (5/5); the
+    regression logs -- `R:\etc\temp\opencode\fixc-reg9.log` (the new
+    baseline for the 9 paths), `fixc-ext.log`; `e27-replay-fixc\` -- the
+    replay outputs (the asm baseline for the next step); the upstream
+    snapshots (`upstream-MachineSink.cpp`, `upstream-setuge.ll`,
+    `upstream-commits.json`, `upstream-pr238888-files.json`) -- lesson 139.
   - E3.1 probes (2026-12-16; they live in `R:\etc\temp\opencode` and in the
     backup copy, sec. 1): `e31-classify.ps1 [-Mode classify|cpp|verify
     -SetFile <f>]` -- classification of `DefaultRuntimeLibcallImpls` into
@@ -3518,7 +3715,9 @@ into account in sec. 3.7 and sec. 5):
   40 steps, 0 warnings), at the fix of defect (a) -- 102 of 104 (RUN lines
   -- 288/288, 31 tests; the build: 1513 steps, 0 warnings, 0 errors), at
   the fix of defect (b) -- 106 of 108 (RUN lines -- 302/302, 32 tests; the
-  build: 18 steps, 0 warnings, 0 errors): the
+  build: 18 steps, 0 warnings, 0 errors), at the fix of defect (c) -- 110
+  of 112 (RUN lines -- 316/316, 33 tests; the build: 2 steps, 0 warnings,
+  0 errors): the
   only difference is in call.ll at -O2 (farloop: a chain of independent
   "add" -- the same set of lines), the common scheduler gives a different
   order in Debug/clang64 and Release/MSVC; within each build it is
@@ -3547,19 +3746,24 @@ into account in sec. 3.7 and sec. 5):
   unsupported.ll}`; `PDP11-STATE-EN.md`, `llvm/lib/Target/PDP11/README-EN.md`,
   `PDP11.md` (sec. 20). No common LLVM code was touched there either. The
   commit "PDP11 E2.5a fix" (866fd3555b69, 2026-12-18 -- the fix of defect
-  (a), the last committed step): `llvm/lib/Target/PDP11/{PDP11InstrCodeGen.td,
+  (a)): `llvm/lib/Target/PDP11/{PDP11InstrCodeGen.td,
   PDP11ISelDAGToDAG.cpp}`; `llvm/test/CodeGen/PDP11/frame-value.ll` (new),
   `{unsupported.ll, cmp-branch.ll}`; `PDP11-STATE-EN.md`,
   `llvm/lib/Target/PDP11/README-EN.md`, `PDP11.md` (sec. 20). No common LLVM
-  code was touched there either.
-  **Uncommitted as of 2026-12-18 -- the fix of defect (b)** (awaiting the
-  user's commit): `llvm/lib/Target/PDP11/PDP11ISelLowering.cpp` (+16 lines:
-  the attribute and its comment); `llvm/test/CodeGen/PDP11/select-call.ll`
-  (new); `PDP11-STATE-EN.md`, `llvm/lib/Target/PDP11/README-EN.md`,
-  `PDP11.md` (sec. 20). No common LLVM code was touched here either: the
-  temporary instrumentation of `MachineSink.cpp` / `MachineBasicBlock.cpp`
-  / `MachineFunction.cpp` was reverted with `git checkout` (the diff is
-  kept as `fixb-instrument.diff`).
+  code was touched there either. The commit "PDP11 E2.5b fix"
+  (1b3dae203931, 2026-12-18 -- the fix of defect (b), the last committed
+  step): `llvm/lib/Target/PDP11/PDP11ISelLowering.cpp` (+16 lines);
+  `llvm/test/CodeGen/PDP11/select-call.ll` (new); `PDP11-STATE-EN.md`,
+  `llvm/lib/Target/PDP11/README-EN.md`, `PDP11.md` (sec. 20). No common
+  LLVM code was touched there either.
+  **Uncommitted as of 2026-12-21 -- the fix of defect (c)** (awaiting the
+  user's commit): `llvm/lib/CodeGen/MachineSink.cpp` (+9/-20 -- the
+  backport of the upstream PR #238888, sec. 3.15); `llvm/test/CodeGen/X86/
+  setuge.ll` (+1 RUN line -- the upstream reproducer);
+  `llvm/test/CodeGen/PDP11/sink-select-crash.ll` (new);
+  `PDP11-STATE-EN.md`, `llvm/lib/Target/PDP11/README-EN.md`, `PDP11.md`
+  (sec. 20). Common LLVM code IS touched here -- by the user's decision,
+  as a backport of an upstream-reviewed fix.
 - **Common LLVM code touched in E2 and E3 (take it into account when
   updating the baseline, and as upstream candidates):**
   - `llvm/lib/CodeGen/UnreachableBlockElim.cpp` -- a fix of a common bug
@@ -3580,13 +3784,16 @@ into account in sec. 3.7 and sec. 5):
     `llvm/test/tools/UpdateTestChecks/update_llc_test_checks/pdp11-*` (E3.2:
     target support in `update_llc_test_checks.py`, +19 lines) -- **upstream
     candidate No. 4** (together with the target).
-  - FOUND, NOT FIXED (open defect (c), sec. 3.13):
-    `llvm/lib/CodeGen/MachineSink.cpp` -- `MachineSinking::
-    PerformTrivialForwardCoalescing` erases a copy without updating the
-    cached `SlotIndexesAnalysis` that the new-PM pass hands to
-    `SplitCriticalEdge` ("Instr already indexed" at -O1+ in the new PM; not
-    reproduced on MSP430) -- **a candidate for a common fix: No. 5** (the
-    decision is the user's; the precedent -- No. 1, the same family).
+  - CLOSED 2026-12-21 (defect (c), sec. 3.13/3.14/3.15): the upstream had
+    fixed it INDEPENDENTLY -- PR #238888 (merged 2026-11-05) removes
+    SlotIndexes/LiveIntervals from `MachineSink.cpp` altogether ("...the
+    SI became corrupted in PerformTrivialForwardCoalescing which destroys
+    MI without updating SI"). **Upstream candidate No. 5 is CLOSED as
+    "fixed upstream, backported"** (applied 2026-12-21, sec. 3.15: one
+    common file +9/-20 + the PDP11 test + the upstream reproducer line in
+    `X86/setuge.ll`). The family precedent: issue #95865 (RISC-V, the
+    greedy RA / InlineSpiller instance) was fixed in 2024 at its own
+    erase site (PR #97011).
 - **Documents:** the working ones to update are this file
   (status/plan/lessons) and `llvm/lib/Target/PDP11/README-EN.md` (brief
   state and pointers); `PDP11.md` sec. 20 is the log (rows E1.4-E1.7,
