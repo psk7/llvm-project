@@ -22,10 +22,15 @@
 // построения DAG (E2.7): обработка исключений вне объёма (PDP11.md §14.2),
 // а без EH-регистров общий код строил бы неопределённые значения.
 //
+// Маркер широкого сравнения CMP_WIDE2/CMP_WIDE4 (E3.4): копия SETCC' с
+// операндами i32/i64, дожившая до ISel как ЗНАЧЕНИЕ, — честный отказ до
+// E3.5 (условие ветви забирают BRCOND/BR_CC ещё на легализации).
+//
 //===----------------------------------------------------------------------===//
 
 #include "PDP11.h"
 #include "MCTargetDesc/PDP11BaseInfo.h"
+#include "PDP11ISelLowering.h" // reportFatalWideSetcc (маркер CMP_WIDE, E3.4)
 #include "PDP11SelectionDAGInfo.h"
 #include "PDP11TargetMachine.h"
 #include "llvm/ADT/STLExtras.h"
@@ -375,5 +380,13 @@ void PDP11DAGToDAGISel::Select(SDNode *N) {
     selectFrameIndexValue(N);
     return;
   }
+  // Маркер широкого сравнения CMP_WIDE2/4 (E3.4): копия SETCC' с операндами
+  // i32/i64, до ISel дожившая как ЗНАЧЕНИЕ (для условия ветви её забирают
+  // BRCOND/BR_CC ещё на легализации и маркер умирает). Сравнение как
+  // значение — честный отказ до E3.5, а не «Cannot select» и не молчаливое
+  // select_cc-дерево.
+  if (N->getOpcode() == PDP11ISD::CMP_WIDE2 ||
+      N->getOpcode() == PDP11ISD::CMP_WIDE4)
+    reportFatalWideSetcc();
   SelectCode(N);
 }

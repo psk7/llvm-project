@@ -2,6 +2,7 @@
 ; ИНСТРУКЦИЙ — имена описывает PDP11SystemLibrary
 ; (llvm/include/llvm/IR/RuntimeLibcalls.td: libgcc-имена i16/i32/i64,
 ; soft-float f32/f64, память), здесь — все ISD-операции на всех типах.
+; Шаг E3.4 (тот же §4): ветвление по сравнению float — fcmpbr32/fcmpbr64.
 ;
 ; Механика (журнал §20):
 ;   * mul/div/rem i16 — действие LibCall (генерик сам строит вызовы);
@@ -14,7 +15,10 @@
 ;     через ctpop((x − 1) & ~x): «add #-1; bic» + __popcountsi2;
 ;   * sdivrem/udivrem i16 — sdiv + srem (два вызова);
 ;   * soft-float — генерик (SoftenFloat): арифметика, сравнения, load/
-;     store, аргументы и результаты — словами, без целевого кода.
+;     store, аргументы и результаты — словами, без целевого кода; исключение
+;     добавлено на E3.4 — ВЕТВЛЕНИЕ по fcmp (fcmpbr32/fcmpbr64): смягчение
+;     сравнения встроено в цепочку ветви целевым лоуэрингом BRCOND (вызов
+;     libcall'а один), условие — свёртка «результат vs 0» шага E3.4.
 ;
 ; ABI libcalls — общий C (§7.2): первый аргумент ≤ i16 → R0, расщеплённые
 ; аргументы — стек от младшего слова, снимает вызывающий («add #N, SP»;
@@ -527,6 +531,52 @@ define i16 @fcmp64(double %a, double %b) nounwind {
   %c = fcmp une double %a, %b
   %r = select i1 %c, i16 5, i16 6
   ret i16 %r
+}
+
+; --- soft-float: ВЕТВЛЕНИЕ по сравнению (E3.4) — тот же libcall сравнения,
+; а условие ветви — «сравнение i32 результата с нулём» (смягчение softenSet-
+; CCOperands встроено в цепочку ветви; вызов один): olt → __ltsf2, результат
+; < 0; une → __eqdf2, OR слов результата ≠ 0. Инверсия построителя (t —
+; следующий блок) и свёртки против нуля дают «cmp #-1, R1; blt» без цепочки.
+define i16 @fcmpbr32(float %a, float %b) nounwind {
+; CHECK-LABEL: fcmpbr32:
+; CHECK:      jsr PC, __ltsf2
+; CHECK-NEXT: cmp #-1, R1
+; CHECK-NEXT: blt .LBB
+; CHECK-NEXT: br .LBB
+; CHECK-NOT:  jsr PC,
+; OPT-LABEL:  fcmpbr32:
+; OPT:        jsr PC, __ltsf2
+; OPT-NEXT:   cmp #-1, R1
+; OPT-NEXT:   blt .LBB
+; OPT-NOT:    jsr PC,
+  %c = fcmp olt float %a, %b
+  br i1 %c, label %t, label %f
+t:
+  ret i16 1
+f:
+  ret i16 0
+}
+define i16 @fcmpbr64(double %a, double %b) nounwind {
+; CHECK-LABEL: fcmpbr64:
+; CHECK:      jsr PC, __eqdf2
+; CHECK-NEXT: bis R1, R0
+; CHECK-NEXT: tst R0
+; CHECK-NEXT: beq .LBB
+; CHECK-NEXT: br .LBB
+; CHECK-NOT:  jsr PC,
+; OPT-LABEL:  fcmpbr64:
+; OPT:        jsr PC, __eqdf2
+; OPT-NEXT:   bis R0, R1
+; OPT-NEXT:   tst R1
+; OPT-NEXT:   beq .LBB
+; OPT-NOT:    jsr PC,
+  %c = fcmp une double %a, %b
+  br i1 %c, label %t, label %f
+t:
+  ret i16 1
+f:
+  ret i16 0
 }
 
 ; --- soft-float: преобразования float ↔ int ---

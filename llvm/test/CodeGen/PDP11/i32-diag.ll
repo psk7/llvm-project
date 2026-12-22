@@ -1,13 +1,15 @@
-; ЭТАПЫ E2.7/E3.3 (PDP11-STATE.md §4): ЧЕСТНАЯ ДИАГНОСТИКА «ДО E3.4/E3.5» ДЛЯ
-; СРАВНЕНИЙ i32/i64 (рамки E2: легален только i16, §7.4) и позитивный контроль
-; сквозной передачи i32/i64.
+; ЭТАПЫ E2.7/E3.3/E3.4 (PDP11-STATE.md §4): ЧЕСТНАЯ ДИАГНОСТИКА «ДО E3.5» ДЛЯ
+; СРАВНЕНИЙ i32/i64 КАК ЗНАЧЕНИЯ (рамки E2: легален только i16, §7.4) и
+; позитивный контроль сквозной передачи i32/i64.
 ;
-; Сравнения SETCC/BR_CC перехватываются на расширении операндов
-; (PDP11TargetLowering::LowerOperation) ДО генерик-расщепления, которое дало
-; бы нецелевые select_cc-деревья вместо пословных CMP. Полная реализация —
-; шаги E3.4/E3.5. Арифметика ADD/SUB i32/i64 (бывшие секции add32/sub64
-; этого файла) реализована на E3.3 — цепочки ADD/ADC и SUB/SBC, позитивные
-; тесты i32.ll, i64.ll, i64-carry.ll.
+; Сравнение как значение (SETCC) перехватывается на типовой легализации:
+; копия SETCC, в которую легализация продвигает i1-результат, заменяется
+; целевым узлом-маркером, доживающим до ISel (PDP11DAGToDAGISel) — ДО
+; генерик-расщепления, которое дало бы нецелевые select_cc-деревья вместо
+; пословных CMP. Полная реализация значения — шаг E3.5. Ветвление по
+; сравнению (бывшая секция br64 этого файла) сделана на E3.4 — i32.ll,
+; i64.ll; арифметика ADD/SUB i32/i64 (бывшие секции add32/sub64) — на E3.3:
+; цепочки ADD/ADC и SUB/SBC, позитивные тесты i32.ll, i64.ll, i64-carry.ll.
 ;
 ; Что остаётся ЛЕГАЛЬНЫМ (положительный контроль, секция legal):
 ; генерик-сплит load/store i32/i64 и сквозная передача аргументов и
@@ -18,8 +20,12 @@
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/cmp32.ll 2>&1 | FileCheck %s --check-prefix=CMP
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -o - %t/cmp32.ll 2>&1 | FileCheck %s --check-prefix=CMP
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -enable-new-pm -o - %t/cmp32.ll 2>&1 | FileCheck %s --check-prefix=CMP
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/br64.ll 2>&1 | FileCheck %s --check-prefix=CMP
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -o - %t/br64.ll 2>&1 | FileCheck %s --check-prefix=CMP
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/cmp64.ll 2>&1 | FileCheck %s --check-prefix=CMP
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -o - %t/cmp64.ll 2>&1 | FileCheck %s --check-prefix=CMP
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -enable-new-pm -o - %t/cmp64.ll 2>&1 | FileCheck %s --check-prefix=CMP
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/both.ll 2>&1 | FileCheck %s --check-prefix=CMP
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -o - %t/both.ll 2>&1 | FileCheck %s --check-prefix=CMP
+; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -enable-new-pm -o - %t/both.ll 2>&1 | FileCheck %s --check-prefix=CMP
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -o - %t/legal.ll | FileCheck %s --check-prefix=LEGAL
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -enable-new-pm -o - %t/legal.ll | FileCheck %s --check-prefix=LEGAL
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -filetype=obj -o %t.o %t/legal.ll
@@ -28,7 +34,7 @@
 ; RUN: llvm-mc -triple=pdp11-unknown-none-elf -filetype=obj -o %t.o %t.s
 ; RUN: llvm-objdump -d -r %t.o | FileCheck %s --check-prefix=OBJ
 
-; CMP: LLVM ERROR: PDP11: сравнения i32/i64 {{.*}}E3
+; CMP: LLVM ERROR: PDP11: сравнения i32/i64 как значение {{.*}}E3.5
 
 ; Сквозная передача: %x словами 2(SP)/4(SP) → R0/R1, без пролога.
 ; LEGAL-LABEL: passthrough:
@@ -86,20 +92,27 @@ define i16 @f(i32 %a, i32 %b) nounwind {
   ret i16 %z
 }
 
-;--- br64.ll
-define void @f(i64 %a, i64 %b) nounwind {
-  %c = icmp eq i64 %a, %b
-  br i1 %c, label %t, label %e
-
-t:
-  call void @side()
-  ret void
-
-e:
-  ret void
+;--- cmp64.ll
+define i16 @f(i64 %a, i64 %b) nounwind {
+  %c = icmp ult i64 %a, %b
+  %z = sext i1 %c to i16
+  ret i16 %z
 }
 
-declare void @side()
+; Ветвление по сравнению (E3.4) вместе со ЗНАЧЕНИЕМ того же сравнения:
+; ветвь скомпилировалась бы, но значение всё равно обязано отказать честно
+; (маркер доживает до ISel), а не получить неверный код.
+;--- both.ll
+define i16 @f(i32 %a, i32 %b) nounwind {
+entry:
+  %c = icmp slt i32 %a, %b
+  br i1 %c, label %t, label %f
+t:
+  %z = zext i1 %c to i16
+  ret i16 %z
+f:
+  ret i16 0
+}
 
 ;--- legal.ll
 @g = global i32 0

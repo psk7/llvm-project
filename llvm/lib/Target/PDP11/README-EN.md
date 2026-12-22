@@ -17,13 +17,15 @@ longer updated; this file is maintained instead.
 - **Target triple**: `pdp11-unknown-none-elf`.
 - **Enabling in the build**: `-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=PDP11`.
 
-## Current state (2026-12-21)
+## Current state (2026-12-22)
 
 Stages E0 (architecture registration), E1 (MC layer) and E2 (minimal
 CodeGen) are complete; stage E3 (types i1/i8/i32/i64, shifts,
 multiplication/division, multiword comparisons) has started: steps E3.1
 (libcall names and fallback paths through libcalls), E3.2 (i16 logic:
-and/xor/not/bswap) and E3.3 (multiword ADD/SUB i32/i64) are done, the
+and/xor/not/bswap), E3.3 (multiword ADD/SUB i32/i64) and E3.4 (branching
+on comparisons i32/i64 -- word-wise CMP + Bcc chains; branching on fcmp
+and on the overflow bit included) are done, the
 critical defect E2.5 (a phi copy between the compare and the conditional
 branch), the defect of the `ADDframe` pattern (the address of a frame
 slot with an offset as a value -- it crashed at every opt level), the
@@ -39,6 +41,13 @@ the next steps follow the plan in `PDP11-STATE-EN.md` sec. 4.
   load/store, globals and pointers; i32/i64 and/or/xor -- word-wise; i32/i64
   add/sub -- ADD/ADC and SUB/SBC chains (`PDP11.md` sec. 7.4), constant
   forms;
+- branching on comparisons i32/i64 (`PDP11.md` sec. 7.4) -- a chain of
+  "CMP word; Bcc" blocks: the high word in a signed condition, the next
+  ones in unsigned, one analyzable pseudo-terminator per block (so the
+  stock BranchRelaxation and the block placement work with the chain);
+  comparisons against 0/-1 fold into one compare; branching on fcmp and
+  on the overflow bit of `llvm.{u,s}add/sub.with.overflow` go through the
+  same chains;
 - branching, comparisons, select, switch (as a chain of compares), the
   stock BranchRelaxation; "compare + branch" is selected as ONE
   pseudo-terminator (`BRCC_*`) that is expanded into CMP/BIT/TST + Bcc by
@@ -68,9 +77,10 @@ MachineVerifier in every RUN); the regression over the adjacent sets
 (`MC/PDP11`, `MC/Disassembler/PDP11`, tools, MC X86/MSP430) is green.
 
 **Known limits** -- all of them are honest diagnostics (the executable list
-is `llvm/test/CodeGen/PDP11/unsupported.ll`): i32/i64 comparisons (fatal
-"until E3.4/E3.5"; branching on fcmp and the overflow bit of
-`llvm.{u,s}add/sub.with.overflow` arrive at the same point), byte
+is `llvm/test/CodeGen/PDP11/unsupported.ll`): i32/i64 comparisons AS A
+VALUE (setcc/select; a fatal until E3.5; the overflow bit of
+`llvm.{u,s}add/sub.with.overflow` as a value arrives at the same point),
+byte
 operations, jump table, indirectbr, atomics, multiplication with overflow,
 sign extension of i8 -- stage E3; musttail, va_start, invoke/landingpad
 (exceptions are outside the spec's scope), frame > 64K -- fatal.
@@ -145,6 +155,15 @@ of every test is byte-identical. The tests: the target's
   byte-identical); the test `sink-select-crash.ll` (the minimal
   reproducer) + the upstream reproducer line in `X86/setuge.ll`. No open
   defects remain.
+- E3.4 (2026-12-22) -- branching on comparisons i32/i64: target nodes
+  BR_CC_WIDE2/WIDE4 -> pseudos BRCCW* expanded by a custom inserter into
+  chains of compare blocks (one BRCC per block); three Custom actions
+  because the SETCC result is i1 in this LLVM (BR_CC, BRCOND -- it also
+  takes `br (fcmp)` -- and a marker for the value of a comparison, an
+  honest fatal until E3.5). Along the way: the OBJ block of `i64.ll`
+  turned out to be dead since E3.3 (no RUN line) -- restored; the new
+  functions are verified not only by lit but by EXECUTING their object
+  code against the IR semantics (1.5 million cases).
 
 Details and decisions -- `PDP11.md` sec. 20.
 

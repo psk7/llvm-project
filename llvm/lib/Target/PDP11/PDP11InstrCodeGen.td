@@ -17,7 +17,10 @@
 // E3.2 (логика i16: BIC_ir с инверсией маски, псевдо AND_rr/XOR_ir —
 // «COM; BIC» и «MOV #imm; XOR», XOR_rr, паттерны COM_r/SWAB_r),
 // E3.3 (многословные ADD/SUB i32/i64: узлы ADD32/ADD64/SUB32/SUB64,
-// псевдо с цепочками ADD/ADC и SUB/SBC, формы ADC_r/SBC_r).
+// псевдо с цепочками ADD/ADC и SUB/SBC, формы ADC_r/SBC_r),
+// E3.4 (ветвление по сравнению i32/i64: узлы BR_CC_WIDE2/BR_CC_WIDE4,
+// псевдо BRCCW2/BRCCW2I/BRCCW4/BRCCW4I — цепочка блоков «CMP слова;
+// Bcc» от EmitInstrWithCustomInserter).
 // Фикс дефекта E2.5: «сравнение + ветвь» — ОДИН псевдо-терминатор
 // (BRCC_rr/BRCC_ir/BRCC_r/BRBIT_rr/BRBIT_ir) до последнего прохода перед
 // эмитом; операнды сравнения — в узлах BR_CC/SELECT_CC (узла CMP нет).
@@ -32,7 +35,8 @@
 // ВАЖНО (MSVC): файл обязан содержать хотя бы один SDNode — пустую таблицу
 // описаний (PDP11GenSDNodeInfo.inc, массив нулевого размера) MSVC не
 // компилирует; узлы объявлены: Wrapper (E2.1), RET_GLUE (E2.3),
-// BR_CC/SELECT_CC (E2.5), CALL (E2.6), ADD32/SUB32/ADD64/SUB64 (E3.3).
+// BR_CC/SELECT_CC (E2.5), CALL (E2.6), ADD32/SUB32/ADD64/SUB64 (E3.3),
+// BR_CC_WIDE2/BR_CC_WIDE4, CMP_WIDE2/CMP_WIDE4 (E3.4).
 //
 //===----------------------------------------------------------------------===//
 
@@ -80,6 +84,68 @@ def SDT_PDP11SelectCC : SDTypeProfile<1, 5, [SDTCisSameAs<0, 1>,
 def PDP11brcc     : SDNode<"PDP11ISD::BR_CC", SDT_PDP11BrCC,
                             [SDNPHasChain]>;
 def PDP11selectcc : SDNode<"PDP11ISD::SELECT_CC", SDT_PDP11SelectCC>;
+
+// Сравнение i32/i64 для ВЕТВЛЕНИЯ (E3.4, §7.4): узел BR_CC_WIDE2/BR_CC_WIDE4
+// → псевдо BRCCW2/BRCCW4 (и формы …I — вторая операнда константой; см.
+// «Управление потоком»). Строит lowerWideBrCC (PDP11ISelLowering.cpp) на
+// типовой легализации из BR_CC/BRCOND с широким сравнением. Раскрывает
+// EmitInstrWithCustomInserter цепочкой блоков «CMP слова; Bcc» по одному
+// анализируемому псевдо-терминатору BRCC_* на блок: старшее слово —
+// знаковое условие, при равенстве — следующее слово с беззнаковым; в
+// младшем слове ровно одна ветвь, исход «все слова равны» — fallthrough.
+// Операнды профиля (цепочка исключена — как у SDT_PDP11BrCC): цель
+// (OtherVT), условие $cc, слова a0..a{n-1} первой операнды, слова
+// b0..b{n-1} второй. Два точных профиля (2/4 слова), не вариадик — как
+// SDT_PDP11BinW2/W4; все слова — i16 (константа и регистр для матчера
+// неразличимы).
+def SDT_PDP11BrCCW2 : SDTypeProfile<0, 6, [SDTCisVT<0, OtherVT>,
+                                           SDTCisVT<1, i16>,
+                                           SDTCisVT<2, i16>,
+                                           SDTCisVT<3, i16>,
+                                           SDTCisVT<4, i16>,
+                                           SDTCisVT<5, i16>]>;
+def SDT_PDP11BrCCW4 : SDTypeProfile<0, 10, [SDTCisVT<0, OtherVT>,
+                                            SDTCisVT<1, i16>,
+                                            SDTCisVT<2, i16>,
+                                            SDTCisVT<3, i16>,
+                                            SDTCisVT<4, i16>,
+                                            SDTCisVT<5, i16>,
+                                            SDTCisVT<6, i16>,
+                                            SDTCisVT<7, i16>,
+                                            SDTCisVT<8, i16>,
+                                            SDTCisVT<9, i16>]>;
+def PDP11brccw2 : SDNode<"PDP11ISD::BR_CC_WIDE2", SDT_PDP11BrCCW2,
+                          [SDNPHasChain]>;
+def PDP11brccw4 : SDNode<"PDP11ISD::BR_CC_WIDE4", SDT_PDP11BrCCW4,
+                          [SDNPHasChain]>;
+
+// Маркер широкого сравнения (E3.4/E3.5). Результат SETCC в DAG — i1
+// (нелегален): типовая легализация сначала продвигает его в копию SETCC'
+// (i16, те же i32/i64-операнды) и посещает её независимо от того, жива ли
+// она. lowerWideSetcc заменяет копию этим узлом: слова операндов легальны,
+// условие — CondCode, результат i16 фиктивен. Для условия ветви копия
+// мертва — BRCOND/BR_CC уже забраны lowerWideBrcond/lowerWideBrCC по
+// ИСХОДНОМУ узлу, и маркер удаляется вместе с ней; доживший до ISel маркер
+// — сравнение как ЗНАЧЕНИЕ, честный отказ до E3.5
+// (PDP11DAGToDAGISel::Select). Паттернов нет.
+def SDT_PDP11CmpW2 : SDTypeProfile<1, 5, [SDTCisVT<0, i16>,
+                                          SDTCisVT<1, OtherVT>,
+                                          SDTCisVT<2, i16>,
+                                          SDTCisVT<3, i16>,
+                                          SDTCisVT<4, i16>,
+                                          SDTCisVT<5, i16>]>;
+def SDT_PDP11CmpW4 : SDTypeProfile<1, 9, [SDTCisVT<0, i16>,
+                                         SDTCisVT<1, OtherVT>,
+                                         SDTCisVT<2, i16>,
+                                         SDTCisVT<3, i16>,
+                                         SDTCisVT<4, i16>,
+                                         SDTCisVT<5, i16>,
+                                         SDTCisVT<6, i16>,
+                                         SDTCisVT<7, i16>,
+                                         SDTCisVT<8, i16>,
+                                         SDTCisVT<9, i16>]>;
+def PDP11cmpw2 : SDNode<"PDP11ISD::CMP_WIDE2", SDT_PDP11CmpW2>;
+def PDP11cmpw4 : SDNode<"PDP11ISD::CMP_WIDE4", SDT_PDP11CmpW4>;
 
 // Вызов (E2.6, §7.2/§7.3; канон MSP430ISD::CALL): цепочка + адрес
 // вызываемого (i16: TargetGlobalAddress/TargetExternalSymbol/константа/
@@ -663,6 +729,64 @@ def BRBIT_ir : PDP11BrccCG<"BRBIT_ir",
                                        (and_su GR16Alloc:$dst, imm:$src),
                                        (i16 0))]>;
 
+// Сравнение i32/i64 + ветвь (E3.4, §7.4): псевдо BRCCW2/BRCCW4 (слова обеих
+// операндов в регистрах) и BRCCW2I/BRCCW4I (вторая операнда — константа:
+// её слова — непосредственные операнды; нулевое слово станет «TST»).
+// ВНИМАНИЕ, отличие от семейства: операнд $cc здесь — ISD::CondCode всего
+// сравнения, а НЕ опкод Bcc_cg (у цепочки условий много — по одному на
+// слово). Псевдо живёт до FinalizeISel и раскрывается
+// EmitInstrWithCustomInserter в ЦЕПОЧКУ блоков «CMP слова; Bcc» — по
+// одному анализируемому псевдо-терминатору BRCC_* на блок (анализируемость
+// каждого блока обязательна: BranchRelaxation релаксирует только
+// анализируемые условия); поэтому сам флагов не ставит и не читает
+// (Uses/Defs пусты), isBranch/isTerminator — как у терминатора-ветви.
+// Операнды: $cc, n слов a lo…hi, n слов b lo…hi, $target — метка MBB
+// (последний операнд, конвенция семейства); ложный путь — второй преемник
+// блока ISel.
+class PDP11BrccWideCG<string mc, dag ins, list<dag> pattern>
+  : PDP11CG<(outs), ins, !strconcat("#", mc), pattern> {
+  let isBranch = 1;
+  let isTerminator = 1;
+  let usesCustomInserter = 1;
+}
+
+def BRCCW2  : PDP11BrccWideCG<"BRCCW2",
+                              (ins i16imm:$cc, GR16Alloc:$a0, GR16Alloc:$a1,
+                                   GR16Alloc:$b0, GR16Alloc:$b1,
+                                   cgbrtarget:$target),
+                              [(PDP11brccw2 bb:$target, imm:$cc,
+                                            GR16Alloc:$a0, GR16Alloc:$a1,
+                                            GR16Alloc:$b0, GR16Alloc:$b1)]>;
+def BRCCW2I : PDP11BrccWideCG<"BRCCW2I",
+                              (ins i16imm:$cc, GR16Alloc:$a0, GR16Alloc:$a1,
+                                   i16imm:$b0, i16imm:$b1,
+                                   cgbrtarget:$target),
+                              [(PDP11brccw2 bb:$target, imm:$cc,
+                                            GR16Alloc:$a0, GR16Alloc:$a1,
+                                            (i16 imm:$b0), (i16 imm:$b1))]>;
+def BRCCW4  : PDP11BrccWideCG<"BRCCW4",
+                              (ins i16imm:$cc, GR16Alloc:$a0, GR16Alloc:$a1,
+                                   GR16Alloc:$a2, GR16Alloc:$a3,
+                                   GR16Alloc:$b0, GR16Alloc:$b1,
+                                   GR16Alloc:$b2, GR16Alloc:$b3,
+                                   cgbrtarget:$target),
+                              [(PDP11brccw4 bb:$target, imm:$cc,
+                                            GR16Alloc:$a0, GR16Alloc:$a1,
+                                            GR16Alloc:$a2, GR16Alloc:$a3,
+                                            GR16Alloc:$b0, GR16Alloc:$b1,
+                                            GR16Alloc:$b2, GR16Alloc:$b3)]>;
+def BRCCW4I : PDP11BrccWideCG<"BRCCW4I",
+                              (ins i16imm:$cc, GR16Alloc:$a0, GR16Alloc:$a1,
+                                   GR16Alloc:$a2, GR16Alloc:$a3,
+                                   i16imm:$b0, i16imm:$b1,
+                                   i16imm:$b2, i16imm:$b3,
+                                   cgbrtarget:$target),
+                              [(PDP11brccw4 bb:$target, imm:$cc,
+                                            GR16Alloc:$a0, GR16Alloc:$a1,
+                                            GR16Alloc:$a2, GR16Alloc:$a3,
+                                            (i16 imm:$b0), (i16 imm:$b1),
+                                            (i16 imm:$b2), (i16 imm:$b3))]>;
+
 // Дальний безусловный переход (BranchRelaxation, §12): цель — метка
 // MBB; строит insertIndirectBranch при выходе BR_cg за ±256 байт
 // (fixupUnconditionalBranch). MC-форма — канонический JMP с rel-
@@ -833,7 +957,8 @@ def : Pat<(i16 (PDP11Wrapper tblockaddress:$src)), (MOV_ir tblockaddress:$src)>;
 
 //===----------------------------------------------------------------------===//
 // Далее по плану (PDP11-STATE.md §4):
-//   E3.4–E3.14 — сравнения i32/i64 (пословные CMP), байтовые формы (§7.5),
+//   E3.5–E3.14 — сравнения i32/i64 как значение (setcc/select; ветвление
+//          сделано на E3.4 — узлы BR_CC_WIDE2/4 выше), байтовые формы (§7.5),
 //          сдвиги командами (§8, E3.10–12), RMW/память как операнд
 //          арифметики (§9), фолды (INC/DEC/CLR), быстрые случаи setcc §7.6
 //          (SXT / CLR;CMP;ADC); отрицание i32/i64 цепочкой COM/INC и

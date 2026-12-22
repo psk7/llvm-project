@@ -13,8 +13,9 @@
 //   * регистровый класс i16 — GR16Alloc (§7.4);
 //   * i1/i8 → Promote к i16 (действие по умолчанию), i32/i64 → Expand;
 //     ADD/SUB i32/i64 — Custom → целевые узлы ADD32/ADD64/SUB32/SUB64
-//     (цепочки ADD/ADC и SUB/SBC, E3.3), сравнения — диагностика «до
-//     E3.4/E3.5» (§7.4: пословные CMP);
+//     (цепочки ADD/ADC и SUB/SBC, E3.3); сравнение i32/i64 — Custom:
+//     условие ветви → BR_CC_WIDE2/BR_CC_WIDE4 (цепочка блоков «CMP слова;
+//     Bcc», E3.4), значение — диагностика «до E3.5» (§7.4);
 //   * адреса — PDP11ISD::Wrapper (§7.4, паттерны MOV_ir «#sym» +
 //     SelectAddr в режимы 37/6);
 //   * load/store i16 — паттерны MOV_rm/mr/im + спиллы MOV_mr/rm.
@@ -52,6 +53,10 @@
 //   * многословные ADD/SUB i32/i64 (E3.3, §7.4): ReplaceNodeResults строит
 //     узлы ADD32/SUB32/ADD64/SUB64 (слова lo…hi) → псевдо; цепочки
 //     ADD/ADC и SUB/SBC собирает EmitInstrWithCustomInserter.
+//   * ветвление по сравнению i32/i64 (E3.4, §7.4): lowerWideBrCC строит
+//     узел BR_CC_WIDE2/BR_CC_WIDE4 (слова lo…hi; свёртки против 0/−1
+//     сужают сравнение до BR_CC i16) → псевдо BRCCW*; цепочку блоков
+//     «CMP слова; Bcc» собирает EmitInstrWithCustomInserter.
 //
 //===----------------------------------------------------------------------===//
 
@@ -65,6 +70,12 @@ namespace llvm {
 
 class PDP11Subtarget;
 
+/// Честный отказ за сравнение i32/i64 как ЗНАЧЕНИЕ (setcc/select) — этап
+/// E3.5 (ветвление по сравнению — E3.4). Ставят ReplaceNodeResults (SETCC
+/// с нелегальным результатом — защитная ветвь) и PDP11DAGToDAGISel::Select
+/// (доживший до ISel маркер CMP_WIDE2/4 — lowerWideSetcc в .cpp).
+[[noreturn]] void reportFatalWideSetcc();
+
 class PDP11TargetLowering : public TargetLowering {
 public:
   explicit PDP11TargetLowering(const TargetMachine &TM,
@@ -77,9 +88,12 @@ public:
   ///   * BR_CC/SETCC/SELECT_CC i16 — сравнения (E2.5): EmitCMP → TargetCC,
   ///     ветви/селект — целевые узлы с операндами сравнения
   ///     (BRCC_*/SELECT_cg_*);
-  ///   * SETCC/BR_CC i32/i64 — фатальная диагностика «до E3.4/E3.5»:
-  ///     генерик-расщепление даёт нецелевые select_cc-деревья вместо
-  ///     пословных CMP; ADD/SUB i32/i64 — ReplaceNodeResults (E3.3);
+  ///   * BR_CC i32/i64 и BRCOND с i1-условием «setcc i32/i64» (E3.4):
+  ///     lowerWideBrCC/lowerWideBrcond — перехват на типовой легализации,
+  ///     до генерик-расщепления с его select_cc-деревьями: целевой узел
+  ///     BR_CC_WIDE2/4 → цепочка блоков (прочие i1-условия — пустой
+  ///     результат, генерик); SETCC i32/i64 — фатальная диагностика «до
+  ///     E3.5»; ADD/SUB i32/i64 — ReplaceNodeResults (E3.3);
   ///   * FRAMEADDR/RETURNADDR/STACKSAVE/STACKRESTORE/DYNAMIC_STACKALLOC
   ///     (E2.6) — кадровые узлы; VASTART — честный отказ (varargs — E5).
   /// Незарегистрированные узлы → пустой результат (генерик, канон
@@ -140,6 +154,10 @@ public:
   ///   * ADD32/ADD64/SUB32/SUB64 (и формы …I) → цепочки ADD/ADC и SUB/SBC
   ///     (E3.3, §7.4): перенос из младшего слова разносится по всем
   ///     старшим до прибавления следующего слова;
+  ///   * BRCCW2/BRCCW2I/BRCCW4/BRCCW4I → цепочка блоков «CMP слова; Bcc»
+  ///     (E3.4, §7.4): по одному BRCC_* на блок, старшее слово — в
+  ///     исходном условии, младшие — беззнаковые; возвращает последний
+  ///     блок цепочки;
   ///   * SELECT_cg_* → ромб CFG (MSP430-канон Select16): BRCC_*
   ///     «сравнение + B<cc>» → блок «истина», fallthrough — «ложь», слияние
   ///     PHI.
@@ -197,7 +215,9 @@ public:
   /// llvm.ctlz/cttz(x, i1 false) дешевле спекулировать, чем ветвиться:
   /// libcall подсчёта нулей даёт ширину типа для нулевого аргумента, а
   /// CodeGenPrepare (despeculateCountZeros) иначе превращает вызов в
-  /// «icmp eq x, 0» + ветвление + phi — сравнение i32/i64 (E3.4/E3.5).
+  /// «icmp eq x, 0» + ветвление + phi — сравнение i32/i64 (ветвление по
+  /// нему есть с E3.4, но это чистый расход команд). Хуки оставлены;
+  /// пересмотр — кандидат E3.14.
   bool isCheapToSpeculateCttz(Type *Ty) const override;
   bool isCheapToSpeculateCtlz(Type *Ty) const override;
 
