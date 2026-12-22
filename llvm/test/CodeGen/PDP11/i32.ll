@@ -28,8 +28,8 @@
 ;     прямое «brcond (setcc)» DAGCombiner сворачивает в BR_CC, инверсию
 ;     построителя («истинный адресат — следующий блок») перехватывает BRCOND,
 ;     копию SETCC (результат сравнения — i1, типовая легализация продвигает
-;     его в копию) заменяет маркер — значение сравнения до E3.5 честно
-;     отклоняется, а для ветви копия мертва;
+;     его в копию) заменяет целевой узел значения SELECT_CC_WIDE (E3.5; для
+;     ветви копия мертва — сравнение забрано по исходному узлу);
 ;   * лоуэринг: константа с первого места меняется местами; сравнения с 0/−1
 ;     сужаются до старшего слова («slt/ge 0», «gt/le −1») или OR слов («eq/ne
 ;     0») — это обычная ветвь i16 (E2.5); прочее — целевой узел BR_CC_WIDE2 →
@@ -50,6 +50,40 @@
 ; раскрытия (RUN с -stop-after=pdp11-expand-brcc, -O0, оба пайплайна, префикс
 ; EXP) в каждом блоке пара «CMP/TST + Bcc» вплотную, phi-копии — перед
 ; сравнением.
+;
+; ШАГ E3.5 (PDP11-STATE.md §4): СРАВНЕНИЕ i32 КАК ЗНАЧЕНИЕ — ЦЕПОЧКА + РОМБ ЗНАЧЕНИЙ.
+;
+; Механика (журнал §20, PDP11.md §7.4/§7.6):
+;   * SETCC для i32 (копия SETCC', результат i16: zext, i1-аргумент/возврат) и
+;     SELECT_CC с операндами i32 (результат i16: select по icmp, sext i1 из
+;     DAGCombiner) — Custom на РАСШИРЕНИИ ОПЕРАНДОВ; SELECT с результатом
+;     i32/i64 — Custom на РАСШИРЕНИИ РЕЗУЛЬТАТА (ReplaceNodeResults): условие
+;     «широкое сравнение» → ОДНА цепочка и PHI на слово (форма узла M2/M4),
+;     иное условие — генерик (ромбы по словам на значении 0/1);
+;   * лоуэринг: подготовка prepareWideCmp (своп константы; свёртки против
+;     0/−1 сужают сравнение до i16 — обычный ромб select, без цепочки) →
+;     целевой узел SELECT_CC_WIDE2 → псевдо SELCCW2/2I/2M2/2M2I (…I — вторая
+;     операнда константой, …M2/…M4 — 2/4 результата);
+;   * раскрытие (FinalizeISel): та же цепочка блоков «CMP слова; Bcc», что у
+;     BRCCW2 (инверсии построителя нет: сначала «слово решает истину», затем
+;     «решает ложь»), адресаты ветвей — плечи ромба значений: исход «все
+;     слова равны» — fallthrough в merge (PHI значения, хвост блока), другое
+;     плечо («br merge») переносит своё значение копией в свежий vreg — иначе
+;     Early Tail Duplication сворачивает «голую ветвь» в предков (их два и
+;     больше) до phi-node-elimination, и PHIElimination расчепляет
+;     критические рёбра по устаревшему кэшу SlotIndexes нового PM;
+;   * генерическая маска «and x, 1» промоции zext снимается хуком
+;     computeKnownBitsForTargetNode (узел — значение 0/1): в MIR нет BIC;
+;     свёртки «значение сравнения через сдвиг» («(x < 0) ? A : 0 → and (srl
+;     x, bw−1), A» — у нас libcall сдвига) запрещены хуком
+;     shouldAvoidTransformToShift (канон MSP430).
+;
+; Критерий шага E3.5 — MIR сразу после ISel (RUN с -stop-after=finalize-isel,
+; оба пайплайна): значение сравнения i32 = раскрывшаяся цепочка BRCC_* + PHI
+; в merge, без SELCCW, select-ромбов и SETCC; после последнего прохода
+; раскрытия (RUN с -stop-after=pdp11-expand-brcc, -O0, оба пайплайна, префикс
+; EXP) в каждом блоке цепочки пара «CMP/TST + Bcc» вплотную, сравнение —
+; по одному на слово.
 ;
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -o - %s | FileCheck %s --check-prefix=CHECK
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -enable-new-pm -o - %s | FileCheck %s --check-prefix=CHECK
@@ -3008,4 +3042,3573 @@ loop:
   br i1 %c, label %loop, label %f
 f:
   ret void
+}
+
+
+; --- cmp i32: ЗНАЧЕНИЕ сравнения (E3.5) --------------------------------------
+; Значение сравнения i32 (zext/sext, select, i1-аргумент и i1-возврат, бит
+; переполнения, булевы операции над сравнениями) — та же ЦЕПОЧКА блоков
+; «CMP слова; Bcc», что и для ветвления (E3.4), но адресаты цепочки — плечи
+; ромба, как у select i16 (E2.5):
+;   thisMBB: [селект-псевдо SELCCW*]  → цепочка → блок исхода «все слова
+;   равны» (fallthrough) → merge (PHI значения, хвост блока) → другое плечо
+;   («br merge»). Каждый блок цепочки — ОДИН псевдо-терминатор BRCC_*;
+; в -O2 раскладка блоков переставляет цепочку; материализация значений —
+; генерические проходы (константы «mov #1 / mov #0» стоят перед
+; сравнением, в плечо попадает копия «mov R3, R0; br merge»). Инверсии
+; построителя DAG здесь нет (ветви нет): для слова i сначала «слово решает
+; истину» (Tcc →
+; плечо T), затем «решает ложь» (Fcc → плечо F).
+; Лоуэринг (узел SELECT_CC_WIDE — «select_cc» с пословным сравнением):
+;   * zext i1 → i16: результат SETCC в DAG — i1; типовая легализация продвигает
+;     его в копию SETCC' и обрастает генерической маской «and x, 1» (промоция
+;     ZERO_EXTEND). Копия заменяется узлом «select_cc(1, 0)», а хук
+;     computeKnownBitsForTargetNode объявляет узел значением 0/1 — DAGCombiner
+;     снимает маску (в MIR нет BIC);
+;   * sext i1 → i16: DAGCombiner сворачивает «sext (setcc)» в
+;     «select_cc(−1, 0)» ещё ДО типовой легализации — тот же узел;
+;   * select по icmp i32 (плечи i16) — DAGCombiner сворачивает «select
+;     (setcc)» в SELECT_CC, перехват на расширении операндов — тот же узел;
+;   * результат i32/i64 (select/sext → i32/i64) — ReplaceNodeResults(SELECT):
+;     ОДНА цепочка и PHI на каждое слово (формы SELCCW*M2/M4), а не по
+;     селект-ромбу на слово;
+;   * i1-аргумент вызова и i1-возврат — само значение 0/1 (промоция по
+;     соглашению о вызове, без маски); store i1 — байтовая запись (E3.6).
+; Сравнения «slt/ge 0» и «gt/le −1» сворачиваются до старшего слова («slt 0»
+; → «tst hi; blt»), «eq/ne 0» — OR слов («bis lo, hi; tst; bne»): тогда
+; обычный ромб select i16 (E2.5), без цепочки. DAGCombiner канонизует
+; условия с константами («ult 65535» → «ule 65534», «0x12345678 < a» →
+; беззнаковое «ugt»), а его свёртки «значение сравнения через сдвиг»
+; («(x < 0) ? A : 0 → and (srl x, bw−1), A» — у нас libcall сдвига)
+; запрещены хуком shouldAvoidTransformToShift (канон MSP430). Числа в
+; asm — восьмеричные. Флаги CMP = «первый операнд − второй» (§1.3); в
+; I-форме «cmp #imm, a; Bcc» условие относится к «imm vs a».
+declare void @sink1(i1)
+declare void @sink32(i32)
+
+; zext → i16: 0/1, все десять условий. slt: «cmp hi; blt T | cmp hi; bgt F |
+; cmp lo; bcs T | → F». В MIR сразу после ISel: цепочка из трёх BRCC_rr
+; (383 = BLT_cg, 363 = BGT_cg, 357 = BCS_cg), в merge — PHI значения, плечи —
+; материализованные константы (плечо с явной ветвью переносит своё значение
+; копией в свежий vreg — см. emitWideSelectChain); без SELCCW, без
+; select-ромбов i16 и без BIC.
+; MIR-LABEL: name: cmp_val_z_slt
+; MIR-DAG:   [[BHI:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 2, implicit-def dead $psw
+; MIR-DAG:   [[AHI:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.3, 2, implicit-def dead $psw
+; MIR-DAG:   [[ONE:%[0-9]+]]:gr16alloc = MOV_ir 1
+; MIR-DAG:   [[ZERO:%[0-9]+]]:gr16alloc = MOV_ir 0
+; MIR:       BRCC_rr 383, [[AHI]], [[BHI]], [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR-NOT:   BRCC
+; MIR:       BRCC_rr 363, [[AHI]], [[BHI]], [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR-NOT:   BRCC
+; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR-NOT:   BRCC
+; MIR:       [[DST:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], [[ZERO]], [[F]]
+; MIR-NEXT:  $r0 = COPY [[DST]]
+; MIR-NEXT:  RET
+; MIR:       [[TC:%[0-9]+]]:gr16alloc = COPY [[ONE]]
+; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
+; MIR-NOT:   SELCCW
+; MIR-NOT:   SELECT_cg
+; После последнего прохода раскрытия — в каждом блоке цепочки пара «CMP; Bcc»
+; вплотную (EXP); сравнений ровно три; плечо с явной ветвью («br merge») —
+; после merge.
+; EXP-LABEL: name: cmp_val_z_slt
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_z_slt(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_z_slt:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB38_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB38_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB38_6
+; CHECK-NEXT:  .LBB38_4:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB38_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB38_6:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB38_5
+;
+; OPT-LABEL: cmp_val_z_slt:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R2
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov #1, R3
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bge .LBB38_2
+; OPT-NEXT:  .LBB38_1:
+; OPT-NEXT:    mov R3, R0
+; OPT-NEXT:    br .LBB38_4
+; OPT-NEXT:  .LBB38_2:
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bgt .LBB38_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    bcs .LBB38_1
+; OPT-NEXT:  .LBB38_4:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp slt i32 %a, %b
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+
+; sgt: «cmp hi; bgt T | cmp hi; blt F | cmp lo; bhi T | → F».
+; EXP-LABEL: name: cmp_val_z_sgt
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_z_sgt(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_z_sgt:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB39_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB39_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bhi .LBB39_6
+; CHECK-NEXT:  .LBB39_4:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB39_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB39_6:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB39_5
+;
+; OPT-LABEL: cmp_val_z_sgt:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R2
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov #1, R3
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    ble .LBB39_2
+; OPT-NEXT:  .LBB39_1:
+; OPT-NEXT:    mov R3, R0
+; OPT-NEXT:    br .LBB39_4
+; OPT-NEXT:  .LBB39_2:
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    blt .LBB39_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    bhi .LBB39_1
+; OPT-NEXT:  .LBB39_4:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp sgt i32 %a, %b
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+
+; sle: «cmp hi; blt T | cmp hi; bgt F | cmp lo; bhi F | → T».
+; EXP-LABEL: name: cmp_val_z_sle
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_z_sle(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_z_sle:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB40_4
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB40_6
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bhi .LBB40_6
+; CHECK-NEXT:  .LBB40_4:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB40_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB40_6:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB40_5
+;
+; OPT-LABEL: cmp_val_z_sle:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R3
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov #0, R2
+; OPT-NEXT:    mov #1, R0
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    blt .LBB40_4
+; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bgt .LBB40_3
+; OPT-NEXT:  ; %bb.2:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    blos .LBB40_4
+; OPT-NEXT:  .LBB40_3:
+; OPT-NEXT:    mov R2, R0
+; OPT-NEXT:  .LBB40_4:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp sle i32 %a, %b
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+
+; sge: «cmp hi; bgt T | cmp hi; blt F | cmp lo; bcs F | → T».
+; EXP-LABEL: name: cmp_val_z_sge
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_z_sge(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_z_sge:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB41_4
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB41_6
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB41_6
+; CHECK-NEXT:  .LBB41_4:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB41_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB41_6:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB41_5
+;
+; OPT-LABEL: cmp_val_z_sge:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R3
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov #0, R2
+; OPT-NEXT:    mov #1, R0
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bgt .LBB41_4
+; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    blt .LBB41_3
+; OPT-NEXT:  ; %bb.2:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    bcc .LBB41_4
+; OPT-NEXT:  .LBB41_3:
+; OPT-NEXT:    mov R2, R0
+; OPT-NEXT:  .LBB41_4:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp sge i32 %a, %b
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+
+; ult: «cmp hi; bcs T | cmp hi; bhi F | cmp lo; bcs T | → F».
+; EXP-LABEL: name: cmp_val_z_ult
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_z_ult(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_z_ult:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB42_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bhi .LBB42_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB42_6
+; CHECK-NEXT:  .LBB42_4:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB42_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB42_6:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB42_5
+;
+; OPT-LABEL: cmp_val_z_ult:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R2
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov #1, R3
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bcc .LBB42_2
+; OPT-NEXT:  .LBB42_1:
+; OPT-NEXT:    mov R3, R0
+; OPT-NEXT:    br .LBB42_4
+; OPT-NEXT:  .LBB42_2:
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bhi .LBB42_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    bcs .LBB42_1
+; OPT-NEXT:  .LBB42_4:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp ult i32 %a, %b
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+
+; ugt: «cmp hi; bhi T | cmp hi; bcs F | cmp lo; bhi T | → F».
+; EXP-LABEL: name: cmp_val_z_ugt
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_z_ugt(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_z_ugt:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bhi .LBB43_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB43_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bhi .LBB43_6
+; CHECK-NEXT:  .LBB43_4:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB43_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB43_6:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB43_5
+;
+; OPT-LABEL: cmp_val_z_ugt:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R2
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov #1, R3
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    blos .LBB43_2
+; OPT-NEXT:  .LBB43_1:
+; OPT-NEXT:    mov R3, R0
+; OPT-NEXT:    br .LBB43_4
+; OPT-NEXT:  .LBB43_2:
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bcs .LBB43_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    bhi .LBB43_1
+; OPT-NEXT:  .LBB43_4:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp ugt i32 %a, %b
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+
+; ule: «cmp hi; bcs T | cmp hi; bhi F | cmp lo; bhi F | → T».
+; EXP-LABEL: name: cmp_val_z_ule
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_z_ule(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_z_ule:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB44_4
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bhi .LBB44_6
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bhi .LBB44_6
+; CHECK-NEXT:  .LBB44_4:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB44_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB44_6:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB44_5
+;
+; OPT-LABEL: cmp_val_z_ule:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R3
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov #0, R2
+; OPT-NEXT:    mov #1, R0
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bcs .LBB44_4
+; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bhi .LBB44_3
+; OPT-NEXT:  ; %bb.2:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    blos .LBB44_4
+; OPT-NEXT:  .LBB44_3:
+; OPT-NEXT:    mov R2, R0
+; OPT-NEXT:  .LBB44_4:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp ule i32 %a, %b
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+
+; uge: «cmp hi; bhi T | cmp hi; bcs F | cmp lo; bcs F | → T».
+; EXP-LABEL: name: cmp_val_z_uge
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_z_uge(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_z_uge:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bhi .LBB45_4
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB45_6
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB45_6
+; CHECK-NEXT:  .LBB45_4:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB45_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB45_6:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB45_5
+;
+; OPT-LABEL: cmp_val_z_uge:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R3
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov #0, R2
+; OPT-NEXT:    mov #1, R0
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bhi .LBB45_4
+; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bcs .LBB45_3
+; OPT-NEXT:  ; %bb.2:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    bcc .LBB45_4
+; OPT-NEXT:  .LBB45_3:
+; OPT-NEXT:    mov R2, R0
+; OPT-NEXT:  .LBB45_4:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp uge i32 %a, %b
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+
+; eq: «cmp hi; bne F | cmp lo; bne F | → T».
+; EXP-LABEL: name: cmp_val_z_eq
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BNE_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BNE_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_z_eq(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_z_eq:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bne .LBB46_5
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bne .LBB46_5
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB46_4:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB46_5:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB46_4
+;
+; OPT-LABEL: cmp_val_z_eq:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R2
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R3
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov #1, R4
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bne .LBB46_3
+; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:    cmp R3, R1
+; OPT-NEXT:    bne .LBB46_3
+; OPT-NEXT:  ; %bb.2:
+; OPT-NEXT:    mov R4, R0
+; OPT-NEXT:  .LBB46_3:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp eq i32 %a, %b
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+
+; ne: «cmp hi; bne T | cmp lo; bne T | → F».
+; EXP-LABEL: name: cmp_val_z_ne
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BNE_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BNE_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_z_ne(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_z_ne:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bne .LBB47_5
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bne .LBB47_5
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB47_4:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB47_5:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB47_4
+;
+; OPT-LABEL: cmp_val_z_ne:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R2
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov #0, R3
+; OPT-NEXT:    mov #1, R0
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bne .LBB47_3
+; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    bne .LBB47_3
+; OPT-NEXT:  ; %bb.2:
+; OPT-NEXT:    mov R3, R0
+; OPT-NEXT:  .LBB47_3:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp ne i32 %a, %b
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+
+; sext → i16: −1/0. Та же цепочка, плечи — «mov #-1» и «mov #0».
+; MIR-LABEL: name: cmp_val_s_slt
+; MIR-DAG:   [[BHI:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 2, implicit-def dead $psw
+; MIR-DAG:   [[AHI:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.3, 2, implicit-def dead $psw
+; MIR-DAG:   [[NEG:%[0-9]+]]:gr16alloc = MOV_ir -1
+; MIR-DAG:   [[ZERO:%[0-9]+]]:gr16alloc = MOV_ir 0
+; MIR:       BRCC_rr 383, [[AHI]], [[BHI]], [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR-NOT:   BRCC
+; MIR:       BRCC_rr 363, [[AHI]], [[BHI]], [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR-NOT:   BRCC
+; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR-NOT:   BRCC
+; MIR:       [[DST:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], [[ZERO]], [[F]]
+; MIR-NEXT:  $r0 = COPY [[DST]]
+; MIR-NEXT:  RET
+; MIR:       %{{[0-9]+}}:gr16alloc = COPY [[NEG]]
+; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
+; MIR-NOT:   SELECT_cg
+; MIR-NOT:   SELCCW
+; EXP-LABEL: name: cmp_val_s_slt
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_s_slt(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_s_slt:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #-1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB48_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB48_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB48_6
+; CHECK-NEXT:  .LBB48_4:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB48_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB48_6:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB48_5
+;
+; OPT-LABEL: cmp_val_s_slt:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R2
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov #-1, R3
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bge .LBB48_2
+; OPT-NEXT:  .LBB48_1:
+; OPT-NEXT:    mov R3, R0
+; OPT-NEXT:    br .LBB48_4
+; OPT-NEXT:  .LBB48_2:
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bgt .LBB48_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    bcs .LBB48_1
+; OPT-NEXT:  .LBB48_4:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp slt i32 %a, %b
+  %s = sext i1 %c to i16
+  ret i16 %s
+}
+
+; EXP-LABEL: name: cmp_val_s_uge
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_s_uge(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_s_uge:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #-1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bhi .LBB49_4
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB49_6
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB49_6
+; CHECK-NEXT:  .LBB49_4:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB49_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB49_6:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB49_5
+;
+; OPT-LABEL: cmp_val_s_uge:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R3
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov #0, R2
+; OPT-NEXT:    mov #-1, R0
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bhi .LBB49_4
+; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bcs .LBB49_3
+; OPT-NEXT:  ; %bb.2:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    bcc .LBB49_4
+; OPT-NEXT:  .LBB49_3:
+; OPT-NEXT:    mov R2, R0
+; OPT-NEXT:  .LBB49_4:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp uge i32 %a, %b
+  %s = sext i1 %c to i16
+  ret i16 %s
+}
+
+; EXP-LABEL: name: cmp_val_s_ne
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BNE_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BNE_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_s_ne(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_s_ne:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #-1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bne .LBB50_5
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bne .LBB50_5
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB50_4:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB50_5:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB50_4
+;
+; OPT-LABEL: cmp_val_s_ne:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R2
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov #0, R3
+; OPT-NEXT:    mov #-1, R0
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bne .LBB50_3
+; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    bne .LBB50_3
+; OPT-NEXT:  ; %bb.2:
+; OPT-NEXT:    mov R3, R0
+; OPT-NEXT:  .LBB50_3:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp ne i32 %a, %b
+  %s = sext i1 %c to i16
+  ret i16 %s
+}
+
+; --- значение шире слова: одна цепочка, слова результата — PHI -----------
+
+; zext → i32: {0/1, 0} — младшее слово даёт ромб, старшее — нуль.
+; EXP-LABEL: name: cmp_val_z32_slt
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i32 @cmp_val_z32_slt(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_z32_slt:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 20(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB51_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB51_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB51_6
+; CHECK-NEXT:  .LBB51_4:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB51_5:
+; CHECK-NEXT:    mov 12(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB51_6:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB51_5
+;
+; OPT-LABEL: cmp_val_z32_slt:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 20(SP), R3
+; OPT-NEXT:    mov 16(SP), R2
+; OPT-NEXT:    mov 14(SP), R5
+; OPT-NEXT:    mov 12(SP), R4
+; OPT-NEXT:    mov #0, R1
+; OPT-NEXT:    mov #1, R0
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    blt .LBB51_4
+; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bgt .LBB51_3
+; OPT-NEXT:  ; %bb.2:
+; OPT-NEXT:    cmp R4, R2
+; OPT-NEXT:    bcs .LBB51_4
+; OPT-NEXT:  .LBB51_3:
+; OPT-NEXT:    mov R1, R0
+; OPT-NEXT:  .LBB51_4:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    rts PC
+  %c = icmp slt i32 %a, %b
+  %z = zext i1 %c to i32
+  ret i32 %z
+}
+
+; sext → i32: {−1/0, −1/0} — ОДНА цепочка и два PHI (форма M2: по слову на
+; результат), плечи — «mov #-1» ×2 и «mov #0» ×2. ult: «cmp hi; bcs T |
+; cmp hi; bhi F | cmp lo; bcs T | → F».
+; MIR-LABEL: name: cmp_val_s32_ult
+; MIR-DAG:   [[NEG:%[0-9]+]]:gr16alloc = MOV_ir -1
+; MIR-DAG:   [[ZERO:%[0-9]+]]:gr16alloc = MOV_ir 0
+; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR-NOT:   BRCC
+; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR-NOT:   BRCC
+; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR-NOT:   BRCC
+; MIR:       [[DLO:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], [[ZERO]], [[F]]
+; MIR-NEXT:  [[DHI:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], [[ZERO]], [[F]]
+; MIR-NEXT:  $r0 = COPY [[DLO]]
+; MIR-NEXT:  $r1 = COPY [[DHI]]
+; MIR-NEXT:  RET
+; MIR:       [[TC:%[0-9]+]]:gr16alloc = COPY [[NEG]]
+; MIR-NEXT:  %{{[0-9]+}}:gr16alloc = COPY [[NEG]]
+; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
+; MIR-NOT:   SELECT_cg
+; MIR-NOT:   SELCCW
+; EXP-LABEL: name: cmp_val_s32_ult
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i32 @cmp_val_s32_ult(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_s32_ult:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    sub #20, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #-1, R0
+; CHECK-NEXT:    mov R0, 16(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB52_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bhi .LBB52_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 6(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB52_6
+; CHECK-NEXT:  .LBB52_4:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB52_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #20, SP
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB52_6:
+; CHECK-NEXT:    mov 16(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB52_5
+;
+; OPT-LABEL: cmp_val_s32_ult:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 20(SP), R2
+; OPT-NEXT:    mov 16(SP), R1
+; OPT-NEXT:    mov 14(SP), R5
+; OPT-NEXT:    mov 12(SP), R4
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov #-1, R3
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bcc .LBB52_2
+; OPT-NEXT:  .LBB52_1:
+; OPT-NEXT:    mov R3, R0
+; OPT-NEXT:    br .LBB52_4
+; OPT-NEXT:  .LBB52_2:
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bhi .LBB52_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    bcs .LBB52_1
+; OPT-NEXT:  .LBB52_4:
+; OPT-NEXT:    mov R0, R1
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    rts PC
+  %c = icmp ult i32 %a, %b
+  %s = sext i1 %c to i32
+  ret i32 %s
+}
+
+; zext → i64: {0/1, 0, 0, 0}.
+; EXP-LABEL: name: cmp_val_z64_slt
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i64 @cmp_val_z64_slt(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_z64_slt:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 20(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB53_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB53_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB53_6
+; CHECK-NEXT:  .LBB53_4:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB53_5:
+; CHECK-NEXT:    mov 12(SP), R3 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R3, R1
+; CHECK-NEXT:    mov R3, R2
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB53_6:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB53_5
+;
+; OPT-LABEL: cmp_val_z64_slt:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 14(SP), R3
+; OPT-NEXT:    mov 12(SP), R2
+; OPT-NEXT:    mov 10(SP), R5
+; OPT-NEXT:    mov 6(SP), R4
+; OPT-NEXT:    mov #0, R1
+; OPT-NEXT:    mov #1, R0
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    blt .LBB53_4
+; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bgt .LBB53_3
+; OPT-NEXT:  ; %bb.2:
+; OPT-NEXT:    cmp R4, R2
+; OPT-NEXT:    bcs .LBB53_4
+; OPT-NEXT:  .LBB53_3:
+; OPT-NEXT:    mov R1, R0
+; OPT-NEXT:  .LBB53_4:
+; OPT-NEXT:    mov R1, R2
+; OPT-NEXT:    mov R1, R3
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    rts PC
+  %c = icmp slt i32 %a, %b
+  %z = zext i1 %c to i64
+  ret i64 %z
+}
+
+; --- с константой: границы слов ---------------------------------------------
+; Вторая операнда — константа (псевдо SELCCW2I): нулевое слово — «tst»
+; (BRCC_r), ненулевое — «cmp #imm» (BRCC_ir, константа — источник, условие
+; свопнуто). «sgt 65536» (слова 0 и 1):
+; «cmp #1, hi; blt T | cmp #1, hi; bgt F | tst lo; bhi T | → F».
+; EXP-LABEL: name: cmp_val_z_imm_sgt
+; EXP-NOT:   CMP_rr
+; EXP-NOT:   CMP_ir -1
+; EXP:       CMP_ir 1,
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_ir 1,
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       TST_r
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_z_imm_sgt(i32 %a) nounwind {
+; CHECK-LABEL: cmp_val_z_imm_sgt:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    sub #12, SP
+; CHECK-NEXT:    mov 16(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 14(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp #1, R0
+; CHECK-NEXT:    blt .LBB54_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp #1, R0
+; CHECK-NEXT:    bgt .LBB54_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 4(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bhi .LBB54_6
+; CHECK-NEXT:  .LBB54_4:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB54_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #12, SP
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB54_6:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB54_5
+;
+; OPT-LABEL: cmp_val_z_imm_sgt:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov 12(SP), R3
+; OPT-NEXT:    mov 10(SP), R2
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov #1, R1
+; OPT-NEXT:    cmp #1, R3
+; OPT-NEXT:    bge .LBB54_2
+; OPT-NEXT:  .LBB54_1:
+; OPT-NEXT:    mov R1, R0
+; OPT-NEXT:    br .LBB54_4
+; OPT-NEXT:  .LBB54_2:
+; OPT-NEXT:    cmp #1, R3
+; OPT-NEXT:    bgt .LBB54_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    tst R2
+; OPT-NEXT:    bhi .LBB54_1
+; OPT-NEXT:  .LBB54_4:
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp sgt i32 %a, 65536
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+
+; «ult 65535» приходит как «ule 65534» (слова −2 и 0); младшее слово —
+; «lo <=u −2» = «lo <u −1»: «tst hi; bcs T | tst hi; bhi F | cmp #-1, lo;
+; bhi T | → F».
+; EXP-LABEL: name: cmp_val_z_imm_ule
+; EXP-NOT:   CMP_rr
+; EXP:       TST_r
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       TST_r
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       CMP_ir -1,
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_z_imm_ule(i32 %a) nounwind {
+; CHECK-LABEL: cmp_val_z_imm_ule:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    sub #12, SP
+; CHECK-NEXT:    mov 16(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 14(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bcs .LBB55_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bhi .LBB55_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 4(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp #-1, R0
+; CHECK-NEXT:    bhi .LBB55_6
+; CHECK-NEXT:  .LBB55_4:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB55_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #12, SP
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB55_6:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB55_5
+;
+; OPT-LABEL: cmp_val_z_imm_ule:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov 12(SP), R3
+; OPT-NEXT:    mov 10(SP), R2
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov #1, R1
+; OPT-NEXT:    tst R3
+; OPT-NEXT:    bcc .LBB55_2
+; OPT-NEXT:  .LBB55_1:
+; OPT-NEXT:    mov R1, R0
+; OPT-NEXT:    br .LBB55_4
+; OPT-NEXT:  .LBB55_2:
+; OPT-NEXT:    tst R3
+; OPT-NEXT:    bhi .LBB55_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    cmp #-1, R2
+; OPT-NEXT:    bhi .LBB55_1
+; OPT-NEXT:  .LBB55_4:
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp ult i32 %a, 65535
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+
+; «eq −1» (оба слова ненулевые): «cmp #-1, hi; bne F | cmp #-1, lo; bne F |
+; → T».
+; EXP-LABEL: name: cmp_val_z_imm_eq
+; EXP-NOT:   CMP_rr
+; EXP-NOT:   TST_r
+; EXP:       CMP_ir -1,
+; EXP-NEXT:  BNE_cg %bb.
+; EXP:       CMP_ir -1,
+; EXP-NEXT:  BNE_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_z_imm_eq(i32 %a) nounwind {
+; CHECK-LABEL: cmp_val_z_imm_eq:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    sub #12, SP
+; CHECK-NEXT:    mov 16(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 14(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp #-1, R0
+; CHECK-NEXT:    bne .LBB56_5
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 4(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp #-1, R0
+; CHECK-NEXT:    bne .LBB56_5
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB56_4:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #12, SP
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB56_5:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB56_4
+;
+; OPT-LABEL: cmp_val_z_imm_eq:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov 12(SP), R3
+; OPT-NEXT:    mov 10(SP), R1
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov #1, R2
+; OPT-NEXT:    cmp #-1, R3
+; OPT-NEXT:    bne .LBB56_3
+; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:    cmp #-1, R1
+; OPT-NEXT:    bne .LBB56_3
+; OPT-NEXT:  ; %bb.2:
+; OPT-NEXT:    mov R2, R0
+; OPT-NEXT:  .LBB56_3:
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp eq i32 %a, -1
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+
+; константа на первом месте: «305419896 < a» = «a > 305419896» приходит как
+; беззнаковое «ugt 305419896» (слова 22136 и 4660): «cmp #4660, hi; blt T |
+; cmp #4660, hi; bgt F | cmp #22136, lo; bcs T | → F».
+; EXP-LABEL: name: cmp_val_z_imm_swapped
+; EXP-NOT:   CMP_rr
+; EXP-NOT:   TST_r
+; EXP:       CMP_ir 4660,
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_ir 4660,
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_ir 22136,
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_z_imm_swapped(i32 %a) nounwind {
+; CHECK-LABEL: cmp_val_z_imm_swapped:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    sub #12, SP
+; CHECK-NEXT:    mov 16(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 14(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp #11064, R0
+; CHECK-NEXT:    blt .LBB57_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp #11064, R0
+; CHECK-NEXT:    bgt .LBB57_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 4(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp #53170, R0
+; CHECK-NEXT:    bcs .LBB57_6
+; CHECK-NEXT:  .LBB57_4:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB57_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #12, SP
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB57_6:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB57_5
+;
+; OPT-LABEL: cmp_val_z_imm_swapped:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov 12(SP), R3
+; OPT-NEXT:    mov 10(SP), R2
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov #1, R1
+; OPT-NEXT:    cmp #11064, R3
+; OPT-NEXT:    bge .LBB57_2
+; OPT-NEXT:  .LBB57_1:
+; OPT-NEXT:    mov R1, R0
+; OPT-NEXT:    br .LBB57_4
+; OPT-NEXT:  .LBB57_2:
+; OPT-NEXT:    cmp #11064, R3
+; OPT-NEXT:    bgt .LBB57_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    cmp #53170, R2
+; OPT-NEXT:    bcs .LBB57_1
+; OPT-NEXT:  .LBB57_4:
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp slt i32 305419896, %a
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+
+; --- свёртки против нуля: обычный ромб select i16, без цепочки ---------------
+
+; --- свёртки против нуля: обычный ромб select i16, без цепочки ---------------
+; «slt 0»: знак живёт в старшем слове — свёртка до сравнения i16, обычный
+; ромб select i16 (E2.5), без цепочки: «tst hi; blt T | → F». Свёртка
+; «значение сравнения через сдвиг» генерического DAGCombiner'а («(x < 0) ?
+; A : 0 → and (srl x, bw−1), A» — libcall сдвига) запрещена хуком
+; shouldAvoidTransformToShift (канон MSP430).
+; MIR-LABEL: name: cmp_val_z_vs0_slt
+; MIR:       BRCC_r 383, killed %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BR_cg %bb.{{[0-9]+}}
+; MIR-NOT:   SELCCW
+; EXP-LABEL: name: cmp_val_z_vs0_slt
+; EXP-NOT:   CMP_rr
+; EXP-NOT:   CMP_ir
+; EXP:       TST_r
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_z_vs0_slt(i32 %a) nounwind {
+; CHECK-LABEL: cmp_val_z_vs0_slt:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #6, SP
+; CHECK-NEXT:    mov 14(SP), R0
+; CHECK-NEXT:    mov 12(SP), R1
+; CHECK-NEXT:    mov #0, R1
+; CHECK-NEXT:    mov R1, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R1
+; CHECK-NEXT:    mov R1, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    blt .LBB58_3
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB58_2:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #6, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB58_3:
+; CHECK-NEXT:    mov 4(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB58_2
+;
+; OPT-LABEL: cmp_val_z_vs0_slt:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov 4(SP), R0
+; OPT-NEXT:    tst R0
+; OPT-NEXT:    bge .LBB58_2
+; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:    mov #1, R0
+; OPT-NEXT:    rts PC
+; OPT-NEXT:  .LBB58_2:
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    rts PC
+  %c = icmp slt i32 %a, 0
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+
+; «ne 0»: OR слов — «bis lo, hi; tst; bne T | → F».
+; EXP-LABEL: name: cmp_val_z_vs0_ne
+; EXP-NOT:   CMP_rr
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       BIS_rr
+; EXP:       TST_r
+; EXP-NEXT:  BNE_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_z_vs0_ne(i32 %a) nounwind {
+; CHECK-LABEL: cmp_val_z_vs0_ne:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #6, SP
+; CHECK-NEXT:    mov 14(SP), R1
+; CHECK-NEXT:    mov 12(SP), R0
+; CHECK-NEXT:    bis R1, R0
+; CHECK-NEXT:    mov #0, R1
+; CHECK-NEXT:    mov R1, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R1
+; CHECK-NEXT:    mov R1, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB59_3
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB59_2:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #6, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB59_3:
+; CHECK-NEXT:    mov 4(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB59_2
+;
+; OPT-LABEL: cmp_val_z_vs0_ne:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov 6(SP), R0
+; OPT-NEXT:    mov 4(SP), R1
+; OPT-NEXT:    bis R0, R1
+; OPT-NEXT:    tst R1
+; OPT-NEXT:    beq .LBB59_2
+; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:    mov #1, R0
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+; OPT-NEXT:  .LBB59_2:
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp ne i32 %a, 0
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+
+; --- select: плечи — регистры и константы ----------------------------------
+
+; select по slt, плечи — аргументы: PHI в merge выбирает x или y.
+; EXP-LABEL: name: cmp_val_sel_rr
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_sel_rr(i32 %a, i32 %b, i16 %x, i16 %y) nounwind {
+; CHECK-LABEL: cmp_val_sel_rr:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 34(SP), R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 32(SP), R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB60_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB60_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB60_6
+; CHECK-NEXT:  .LBB60_4:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB60_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB60_6:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB60_5
+;
+; OPT-LABEL: cmp_val_sel_rr:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R1
+; OPT-NEXT:    mov 20(SP), R2
+; OPT-NEXT:    mov 16(SP), R3
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov SP, R0
+; OPT-NEXT:    add #26, R0
+; OPT-NEXT:    mov SP, R5
+; OPT-NEXT:    add #24, R5
+; OPT-NEXT:    cmp R3, R1
+; OPT-NEXT:    bge .LBB60_2
+; OPT-NEXT:  .LBB60_1:
+; OPT-NEXT:    mov R5, R0
+; OPT-NEXT:    br .LBB60_4
+; OPT-NEXT:  .LBB60_2:
+; OPT-NEXT:    cmp R3, R1
+; OPT-NEXT:    bgt .LBB60_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    cmp R4, R2
+; OPT-NEXT:    bcs .LBB60_1
+; OPT-NEXT:  .LBB60_4:
+; OPT-NEXT:    mov @R0, R0
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp slt i32 %a, %b
+  %r = select i1 %c, i16 %x, i16 %y
+  ret i16 %r
+}
+
+; EXP-LABEL: name: cmp_val_sel_ne_rr
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BNE_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BNE_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_sel_ne_rr(i32 %a, i32 %b, i16 %x, i16 %y) nounwind {
+; CHECK-LABEL: cmp_val_sel_ne_rr:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 34(SP), R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 32(SP), R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bne .LBB61_5
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bne .LBB61_5
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB61_4:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB61_5:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB61_4
+;
+; OPT-LABEL: cmp_val_sel_ne_rr:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R1
+; OPT-NEXT:    mov 20(SP), R2
+; OPT-NEXT:    mov 16(SP), R3
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov SP, R5
+; OPT-NEXT:    add #26, R5
+; OPT-NEXT:    mov SP, R0
+; OPT-NEXT:    add #24, R0
+; OPT-NEXT:    cmp R3, R1
+; OPT-NEXT:    bne .LBB61_3
+; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:    cmp R4, R2
+; OPT-NEXT:    bne .LBB61_3
+; OPT-NEXT:  ; %bb.2:
+; OPT-NEXT:    mov R5, R0
+; OPT-NEXT:  .LBB61_3:
+; OPT-NEXT:    mov @R0, R0
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp ne i32 %a, %b
+  %r = select i1 %c, i16 %x, i16 %y
+  ret i16 %r
+}
+
+; EXP-LABEL: name: cmp_val_sel_const
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_sel_const(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_sel_const:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #4, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #3, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB62_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bhi .LBB62_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB62_6
+; CHECK-NEXT:  .LBB62_4:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB62_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB62_6:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB62_5
+;
+; OPT-LABEL: cmp_val_sel_const:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R2
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov #4, R0
+; OPT-NEXT:    mov #3, R3
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bcc .LBB62_2
+; OPT-NEXT:  .LBB62_1:
+; OPT-NEXT:    mov R3, R0
+; OPT-NEXT:    br .LBB62_4
+; OPT-NEXT:  .LBB62_2:
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bhi .LBB62_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    bcs .LBB62_1
+; OPT-NEXT:  .LBB62_4:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp ult i32 %a, %b
+  %r = select i1 %c, i16 3, i16 4
+  ret i16 %r
+}
+
+; --- select с результатом i32/i64: ОДНА цепочка, PHI на каждое слово -------
+
+; --- select с результатом i32/i64: ОДНА цепочка, PHI на каждое слово -------
+; «cmp hi; bcs T | cmp hi; bhi F | cmp lo; bcs T | → F», в merge два PHI
+; (lo, hi), плечо с явной ветвью переносит оба слова копиями.
+; MIR-LABEL: name: cmp_val_sel32
+; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR-NOT:   BRCC
+; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR-NOT:   BRCC
+; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR-NOT:   BRCC
+; MIR:       [[DLO:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], %{{[0-9]+}}, [[F]]
+; MIR-NEXT:  [[DHI:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], %{{[0-9]+}}, [[F]]
+; MIR-NEXT:  $r0 = COPY [[DLO]]
+; MIR-NEXT:  $r1 = COPY [[DHI]]
+; MIR-NEXT:  RET
+; MIR:       %{{[0-9]+}}:gr16alloc = COPY %{{[0-9]+}}
+; MIR-NEXT:  %{{[0-9]+}}:gr16alloc = COPY %{{[0-9]+}}
+; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
+; MIR-NOT:   SELECT_cg
+; MIR-NOT:   SELCCW
+; EXP-LABEL: name: cmp_val_sel32
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i32 @cmp_val_sel32(i32 %a, i32 %b, i32 %x, i32 %y) nounwind {
+; CHECK-LABEL: cmp_val_sel32:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    sub #24, SP
+; CHECK-NEXT:    mov 44(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 42(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 40(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 36(SP), R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 34(SP), R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 32(SP), R0
+; CHECK-NEXT:    mov R0, 16(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 20(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 22(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 20(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 14(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB63_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 20(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 14(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bhi .LBB63_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 22(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 16(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB63_6
+; CHECK-NEXT:  .LBB63_4:
+; CHECK-NEXT:    mov 4(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 6(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R1, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB63_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #24, SP
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB63_6:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 12(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R1, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB63_5
+;
+; OPT-LABEL: cmp_val_sel32:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    sub #4, SP
+; OPT-NEXT:    mov 24(SP), R4
+; OPT-NEXT:    mov 22(SP), R0
+; OPT-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; OPT-NEXT:    mov 20(SP), R5
+; OPT-NEXT:    mov 16(SP), R0
+; OPT-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; OPT-NEXT:    mov 34(SP), R1
+; OPT-NEXT:    mov 32(SP), R0
+; OPT-NEXT:    mov 30(SP), R3
+; OPT-NEXT:    mov 26(SP), R2
+; OPT-NEXT:    cmp R5, R4
+; OPT-NEXT:    bcc .LBB63_2
+; OPT-NEXT:  .LBB63_1:
+; OPT-NEXT:    mov R2, R0
+; OPT-NEXT:    mov R3, R1
+; OPT-NEXT:    br .LBB63_4
+; OPT-NEXT:  .LBB63_2:
+; OPT-NEXT:    cmp R5, R4
+; OPT-NEXT:    bhi .LBB63_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    mov 2(SP), R4 ; 2-byte Folded Reload
+; OPT-NEXT:    mov 0(SP), R5 ; 2-byte Folded Reload
+; OPT-NEXT:    cmp R5, R4
+; OPT-NEXT:    bcs .LBB63_1
+; OPT-NEXT:  .LBB63_4:
+; OPT-NEXT:    add #4, SP
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    rts PC
+  %c = icmp ult i32 %a, %b
+  %r = select i1 %c, i32 %x, i32 %y
+  ret i32 %r
+}
+
+; i64-результат: четыре PHI, цепочка та же (сравнение i32).
+; EXP-LABEL: name: cmp_val_sel64
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i64 @cmp_val_sel64(i32 %a, i32 %b, i64 %x, i64 %y) nounwind {
+; CHECK-LABEL: cmp_val_sel64:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    sub #40, SP
+; CHECK-NEXT:    mov 70(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 66(SP), R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 64(SP), R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 62(SP), R0
+; CHECK-NEXT:    mov R0, 16(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 60(SP), R0
+; CHECK-NEXT:    mov R0, 20(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 56(SP), R0
+; CHECK-NEXT:    mov R0, 22(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 54(SP), R0
+; CHECK-NEXT:    mov R0, 24(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 52(SP), R0
+; CHECK-NEXT:    mov R0, 26(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 50(SP), R0
+; CHECK-NEXT:    mov R0, 30(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 46(SP), R0
+; CHECK-NEXT:    mov R0, 32(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 44(SP), R0
+; CHECK-NEXT:    mov R0, 34(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 42(SP), R0
+; CHECK-NEXT:    mov R0, 36(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 34(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 30(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB64_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 34(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 30(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB64_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 36(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 32(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB64_6
+; CHECK-NEXT:  .LBB64_4:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 12(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 14(SP), R2 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 16(SP), R3 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R3, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R2, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R1, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB64_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R2 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 6(SP), R3 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #40, SP
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB64_6:
+; CHECK-NEXT:    mov 20(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 22(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 24(SP), R2 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 26(SP), R3 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R3, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R2, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R1, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB64_5
+;
+; OPT-LABEL: cmp_val_sel64:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    sub #14, SP
+; OPT-NEXT:    mov 30(SP), R3
+; OPT-NEXT:    mov 26(SP), R0
+; OPT-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; OPT-NEXT:    mov 24(SP), R5
+; OPT-NEXT:    mov 22(SP), R0
+; OPT-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; OPT-NEXT:    mov 50(SP), R0
+; OPT-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; OPT-NEXT:    mov 46(SP), R2
+; OPT-NEXT:    mov 44(SP), R1
+; OPT-NEXT:    mov 42(SP), R0
+; OPT-NEXT:    mov 40(SP), R4
+; OPT-NEXT:    mov R4, 12(SP) ; 2-byte Folded Spill
+; OPT-NEXT:    mov 36(SP), R4
+; OPT-NEXT:    mov R4, 6(SP) ; 2-byte Folded Spill
+; OPT-NEXT:    mov 34(SP), R4
+; OPT-NEXT:    mov R4, 10(SP) ; 2-byte Folded Spill
+; OPT-NEXT:    mov 32(SP), R4
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bge .LBB64_2
+; OPT-NEXT:  .LBB64_1:
+; OPT-NEXT:    mov R4, R0
+; OPT-NEXT:    mov 10(SP), R1 ; 2-byte Folded Reload
+; OPT-NEXT:    mov 6(SP), R2 ; 2-byte Folded Reload
+; OPT-NEXT:    mov 12(SP), R3 ; 2-byte Folded Reload
+; OPT-NEXT:    br .LBB64_5
+; OPT-NEXT:  .LBB64_2:
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bgt .LBB64_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    mov 2(SP), R3 ; 2-byte Folded Reload
+; OPT-NEXT:    mov 0(SP), R5 ; 2-byte Folded Reload
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bcs .LBB64_1
+; OPT-NEXT:  .LBB64_4:
+; OPT-NEXT:    mov 4(SP), R3 ; 2-byte Folded Reload
+; OPT-NEXT:  .LBB64_5:
+; OPT-NEXT:    add #14, SP
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    rts PC
+  %c = icmp slt i32 %a, %b
+  %r = select i1 %c, i64 %x, i64 %y
+  ret i64 %r
+}
+
+; --- i1-аргумент вызова и i1-возврат: значение 0/1 в R0 ---------------------
+
+; EXP-LABEL: name: cmp_val_arg
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BNE_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BNE_cg %bb.
+; EXP:       CALL @sink1
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define void @cmp_val_arg(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_arg:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bne .LBB65_5
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bne .LBB65_5
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB65_4:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    jsr PC, sink1
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB65_5:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB65_4
+;
+; OPT-LABEL: cmp_val_arg:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R2
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov #0, R3
+; OPT-NEXT:    mov #1, R0
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bne .LBB65_3
+; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    bne .LBB65_3
+; OPT-NEXT:  ; %bb.2:
+; OPT-NEXT:    mov R3, R0
+; OPT-NEXT:  .LBB65_3:
+; OPT-NEXT:    jsr PC, sink1
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp ne i32 %a, %b
+  call void @sink1(i1 %c)
+  ret void
+}
+
+; EXP-LABEL: name: cmp_val_ret
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i1 @cmp_val_ret(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_ret:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB66_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB66_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bhi .LBB66_6
+; CHECK-NEXT:  .LBB66_4:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB66_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB66_6:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB66_5
+;
+; OPT-LABEL: cmp_val_ret:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R2
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov #1, R3
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    ble .LBB66_2
+; OPT-NEXT:  .LBB66_1:
+; OPT-NEXT:    mov R3, R0
+; OPT-NEXT:    br .LBB66_4
+; OPT-NEXT:  .LBB66_2:
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    blt .LBB66_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    bhi .LBB66_1
+; OPT-NEXT:  .LBB66_4:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp sgt i32 %a, %b
+  ret i1 %c
+}
+
+; --- бит переполнения llvm.uadd.with.overflow как ЗНАЧЕНИЕ: «(a + b) <u a» --
+; (бывший честный отказ unsupported.ll: uaddov).
+; EXP-LABEL: name: cmp_val_uaddov
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_uaddov(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_uaddov:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    mov R2, -(SP)
+; CHECK-NEXT:    mov R3, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 34(SP), R1
+; CHECK-NEXT:    mov 32(SP), R3
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R2
+; CHECK-NEXT:    mov R2, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    add R3, R2
+; CHECK-NEXT:    mov R2, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    adc R0
+; CHECK-NEXT:    add R1, R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB67_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bhi .LBB67_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB67_6
+; CHECK-NEXT:  .LBB67_4:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB67_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R3
+; CHECK-NEXT:    mov (SP)+, R2
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB67_6:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB67_5
+;
+; OPT-LABEL: cmp_val_uaddov:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R0
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R3
+; OPT-NEXT:    mov 14(SP), R2
+; OPT-NEXT:    add R2, R1
+; OPT-NEXT:    mov R3, R5
+; OPT-NEXT:    adc R5
+; OPT-NEXT:    add R0, R5
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov #1, R4
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bcc .LBB67_2
+; OPT-NEXT:  .LBB67_1:
+; OPT-NEXT:    mov R4, R0
+; OPT-NEXT:    br .LBB67_4
+; OPT-NEXT:  .LBB67_2:
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bhi .LBB67_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    cmp R1, R2
+; OPT-NEXT:    bcs .LBB67_1
+; OPT-NEXT:  .LBB67_4:
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %r = call { i32, i1 } @llvm.uadd.with.overflow.i32(i32 %a, i32 %b)
+  %v = extractvalue { i32, i1 } %r, 1
+  %z = zext i1 %v to i16
+  ret i16 %z
+}
+
+; --- булевы операции над сравнениями: две цепочки, «COM; BIC» --------------
+
+; EXP-LABEL: name: cmp_val_and
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_and(i32 %a, i32 %b, i32 %c, i32 %d) nounwind {
+; CHECK-LABEL: cmp_val_and:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #32, SP
+; CHECK-NEXT:    mov 54(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 52(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 50(SP), R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 46(SP), R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 44(SP), R0
+; CHECK-NEXT:    mov R0, 16(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 42(SP), R0
+; CHECK-NEXT:    mov R0, 20(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 40(SP), R0
+; CHECK-NEXT:    mov R0, 22(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 36(SP), R0
+; CHECK-NEXT:    mov R0, 24(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 26(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 30(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 22(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 16(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB68_12
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 22(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 16(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB68_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 24(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 20(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB68_12
+; CHECK-NEXT:  .LBB68_4:
+; CHECK-NEXT:    mov 26(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB68_5:
+; CHECK-NEXT:    mov 4(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.6:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 6(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB68_11
+; CHECK-NEXT:  ; %bb.7:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 6(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bhi .LBB68_9
+; CHECK-NEXT:  ; %bb.8:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 10(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB68_11
+; CHECK-NEXT:  .LBB68_9:
+; CHECK-NEXT:    mov 26(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB68_10:
+; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 0(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    com R1
+; CHECK-NEXT:    bic R1, R0
+; CHECK-NEXT:    add #32, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB68_11:
+; CHECK-NEXT:    mov 30(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB68_10
+; CHECK-NEXT:  .LBB68_12:
+; CHECK-NEXT:    mov 30(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB68_5
+;
+; OPT-LABEL: cmp_val_and:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    tst -(SP)
+; OPT-NEXT:    mov 34(SP), R3
+; OPT-NEXT:    mov 32(SP), R2
+; OPT-NEXT:    mov 30(SP), R5
+; OPT-NEXT:    mov 26(SP), R4
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov #1, R1
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bcc .LBB68_2
+; OPT-NEXT:  .LBB68_1:
+; OPT-NEXT:    mov R1, R2
+; OPT-NEXT:    br .LBB68_5
+; OPT-NEXT:  .LBB68_2:
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bhi .LBB68_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    cmp R4, R2
+; OPT-NEXT:    bcs .LBB68_1
+; OPT-NEXT:  .LBB68_4:
+; OPT-NEXT:    mov R0, R2
+; OPT-NEXT:  .LBB68_5:
+; OPT-NEXT:    mov 24(SP), R4
+; OPT-NEXT:    mov 22(SP), R3
+; OPT-NEXT:    mov R3, 0(SP) ; 2-byte Folded Spill
+; OPT-NEXT:    mov 20(SP), R3
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    cmp R3, R4
+; OPT-NEXT:    bge .LBB68_7
+; OPT-NEXT:  .LBB68_6:
+; OPT-NEXT:    mov R1, R0
+; OPT-NEXT:    br .LBB68_9
+; OPT-NEXT:  .LBB68_7:
+; OPT-NEXT:    cmp R3, R4
+; OPT-NEXT:    bgt .LBB68_9
+; OPT-NEXT:  ; %bb.8:
+; OPT-NEXT:    mov 0(SP), R3 ; 2-byte Folded Reload
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bcs .LBB68_6
+; OPT-NEXT:  .LBB68_9:
+; OPT-NEXT:    com R2
+; OPT-NEXT:    bic R2, R0
+; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %x = icmp slt i32 %a, %b
+  %y = icmp ult i32 %c, %d
+  %z = and i1 %x, %y
+  %r = zext i1 %z to i16
+  ret i16 %r
+}
+
+; --- значение и дальше по цепочке: store, арифметика ------------------------
+
+; EXP-LABEL: name: cmp_val_store32
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define void @cmp_val_store32(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_store32:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB69_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB69_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB69_6
+; CHECK-NEXT:  .LBB69_4:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB69_5:
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, @#g
+; CHECK-NEXT:    mov #0, @#g+2
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB69_6:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB69_5
+;
+; OPT-LABEL: cmp_val_store32:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R2
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R5
+; OPT-NEXT:    mov 14(SP), R4
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov #1, R3
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bge .LBB69_2
+; OPT-NEXT:  .LBB69_1:
+; OPT-NEXT:    mov R3, R0
+; OPT-NEXT:    br .LBB69_4
+; OPT-NEXT:  .LBB69_2:
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bgt .LBB69_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    cmp R4, R1
+; OPT-NEXT:    bcs .LBB69_1
+; OPT-NEXT:  .LBB69_4:
+; OPT-NEXT:    mov R0, @#g
+; OPT-NEXT:    mov #0, @#g+2
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp slt i32 %a, %b
+  %z = zext i1 %c to i32
+  store volatile i32 %z, ptr @g
+  ret void
+}
+
+; EXP-LABEL: name: cmp_val_zext_add
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BHI_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i32 @cmp_val_zext_add(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_zext_add:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    sub #16, SP
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 22(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 20(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB70_4
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB70_6
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bhi .LBB70_6
+; CHECK-NEXT:  .LBB70_4:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB70_5:
+; CHECK-NEXT:    mov 12(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #5, R0
+; CHECK-NEXT:    adc R1
+; CHECK-NEXT:    add #16, SP
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB70_6:
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB70_5
+;
+; OPT-LABEL: cmp_val_zext_add:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 20(SP), R3
+; OPT-NEXT:    mov 16(SP), R2
+; OPT-NEXT:    mov 14(SP), R5
+; OPT-NEXT:    mov 12(SP), R4
+; OPT-NEXT:    mov #0, R1
+; OPT-NEXT:    mov #1, R0
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    blt .LBB70_4
+; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:    cmp R5, R3
+; OPT-NEXT:    bgt .LBB70_3
+; OPT-NEXT:  ; %bb.2:
+; OPT-NEXT:    cmp R4, R2
+; OPT-NEXT:    blos .LBB70_4
+; OPT-NEXT:  .LBB70_3:
+; OPT-NEXT:    mov R1, R0
+; OPT-NEXT:  .LBB70_4:
+; OPT-NEXT:    add #5, R0
+; OPT-NEXT:    adc R1
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    rts PC
+  %c = icmp sle i32 %a, %b
+  %z = zext i1 %c to i32
+  %r = add i32 %z, 5
+  ret i32 %r
+}
+
+; --- ветвление И значение одного сравнения (бывший i32-diag.ll: both) -------
+; В блоке entry две цепочки: сначала значение (для t), затем ветвь.
+; EXP-LABEL: name: cmp_val_both
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_both(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_both:
+; CHECK:       ; %bb.0: ; %entry
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    sub #20, SP
+; CHECK-NEXT:    mov 32(SP), R0
+; CHECK-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 24(SP), R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #1, R0
+; CHECK-NEXT:    mov R0, 16(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1: ; %entry
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB71_9
+; CHECK-NEXT:  ; %bb.2: ; %entry
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB71_4
+; CHECK-NEXT:  ; %bb.3: ; %entry
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 6(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB71_9
+; CHECK-NEXT:  .LBB71_4: ; %entry
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB71_5: ; %entry
+; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.6: ; %entry
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB71_11
+; CHECK-NEXT:  ; %bb.7: ; %entry
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB71_10
+; CHECK-NEXT:  ; %bb.8: ; %entry
+; CHECK-NEXT:    mov 12(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 6(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB71_10
+; CHECK-NEXT:    br .LBB71_11
+; CHECK-NEXT:  .LBB71_9: ; %entry
+; CHECK-NEXT:    mov 16(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB71_5
+; CHECK-NEXT:  .LBB71_10: ; %t
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    bic #177776, R0
+; CHECK-NEXT:    add #20, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB71_11: ; %f
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    add #20, SP
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+;
+; OPT-LABEL: cmp_val_both:
+; OPT:       ; %bb.0: ; %entry
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    mov 22(SP), R2
+; OPT-NEXT:    mov 20(SP), R1
+; OPT-NEXT:    mov 16(SP), R4
+; OPT-NEXT:    mov 14(SP), R3
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov #1, R5
+; OPT-NEXT:    cmp R4, R2
+; OPT-NEXT:    bge .LBB71_2
+; OPT-NEXT:  .LBB71_1: ; %entry
+; OPT-NEXT:    mov R5, R0
+; OPT-NEXT:    br .LBB71_4
+; OPT-NEXT:  .LBB71_2: ; %entry
+; OPT-NEXT:    cmp R4, R2
+; OPT-NEXT:    bgt .LBB71_4
+; OPT-NEXT:  ; %bb.3: ; %entry
+; OPT-NEXT:    cmp R3, R1
+; OPT-NEXT:    bcs .LBB71_1
+; OPT-NEXT:  .LBB71_4: ; %entry
+; OPT-NEXT:    cmp R4, R2
+; OPT-NEXT:    ble .LBB71_6
+; OPT-NEXT:  .LBB71_5: ; %f
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    br .LBB71_8
+; OPT-NEXT:  .LBB71_6: ; %entry
+; OPT-NEXT:    cmp R4, R2
+; OPT-NEXT:    blt .LBB71_8
+; OPT-NEXT:  ; %bb.7: ; %entry
+; OPT-NEXT:    cmp R3, R1
+; OPT-NEXT:    bcc .LBB71_5
+; OPT-NEXT:  .LBB71_8: ; %t
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+entry:
+  %c = icmp slt i32 %a, %b
+  br i1 %c, label %t, label %f
+
+t:
+  %z = zext i1 %c to i16
+  ret i16 %z
+
+f:
+  ret i16 0
+}
+
+; --- select в последовательности вызова: значение — стековый аргумент ------
+; (селект-псевдо внутри callseq: новые блоки несут размер кадра вызова —
+; правило фикса дефекта (b)).
+; EXP-LABEL: name: cmp_val_sel_call
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       CALL @sink32
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define void @cmp_val_sel_call(i32 %a, i32 %b) nounwind {
+; CHECK-LABEL: cmp_val_sel_call:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    mov R2, -(SP)
+; CHECK-NEXT:    sub #20, SP
+; CHECK-NEXT:    mov 34(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 32(SP), R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 30(SP), R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 26(SP), R0
+; CHECK-NEXT:    mov R0, 16(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 10(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB72_6
+; CHECK-NEXT:  ; %bb.2:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 10(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB72_4
+; CHECK-NEXT:  ; %bb.3:
+; CHECK-NEXT:    mov 16(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 12(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB72_6
+; CHECK-NEXT:  .LBB72_4:
+; CHECK-NEXT:    mov 10(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 12(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R1, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB72_5:
+; CHECK-NEXT:    mov 4(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 6(SP), R2 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov SP, R0
+; CHECK-NEXT:    mov R2, 2(R0)
+; CHECK-NEXT:    mov R1, @R0
+; CHECK-NEXT:    jsr PC, sink32
+; CHECK-NEXT:    add #20, SP
+; CHECK-NEXT:    mov (SP)+, R2
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+; CHECK-NEXT:  .LBB72_6:
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 16(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R1, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB72_5
+;
+; OPT-LABEL: cmp_val_sel_call:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    sub #4, SP
+; OPT-NEXT:    mov 22(SP), R1
+; OPT-NEXT:    mov 20(SP), R0
+; OPT-NEXT:    mov 16(SP), R2
+; OPT-NEXT:    mov 14(SP), R3
+; OPT-NEXT:    cmp R2, R1
+; OPT-NEXT:    bge .LBB72_2
+; OPT-NEXT:  .LBB72_1:
+; OPT-NEXT:    mov R3, R0
+; OPT-NEXT:    mov R2, R1
+; OPT-NEXT:    br .LBB72_4
+; OPT-NEXT:  .LBB72_2:
+; OPT-NEXT:    cmp R2, R1
+; OPT-NEXT:    bgt .LBB72_4
+; OPT-NEXT:  ; %bb.3:
+; OPT-NEXT:    cmp R3, R0
+; OPT-NEXT:    bcs .LBB72_1
+; OPT-NEXT:  .LBB72_4:
+; OPT-NEXT:    mov SP, R2
+; OPT-NEXT:    mov R1, 2(R2)
+; OPT-NEXT:    mov R0, @R2
+; OPT-NEXT:    jsr PC, sink32
+; OPT-NEXT:    add #4, SP
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+  %c = icmp slt i32 %a, %b
+  %r = select i1 %c, i32 %a, i32 %b
+  call void @sink32(i32 %r)
+  ret void
+}
+
+; --- select в цикле: значение через PHI обратного ребра --------------------
+; EXP-LABEL: name: cmp_val_sel_loop
+; EXP-NOT:   CMP_ir
+; EXP-NOT:   TST_r
+; EXP:       BR_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BGT_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BCS_cg %bb.
+; EXP:       CMP_rr
+; EXP-NEXT:  BLT_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP:       BR_cg %bb.
+; EXP-NOT:   CMP
+define i16 @cmp_val_sel_loop(i32 %a, i32 %b, i16 %n) nounwind {
+; CHECK-LABEL: cmp_val_sel_loop:
+; CHECK:       ; %bb.0: ; %entry
+; CHECK-NEXT:    mov R1, -(SP)
+; CHECK-NEXT:    mov R2, -(SP)
+; CHECK-NEXT:    mov R3, -(SP)
+; CHECK-NEXT:    sub #26, SP
+; CHECK-NEXT:    mov 44(SP), R0
+; CHECK-NEXT:    mov R0, 10(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 42(SP), R0
+; CHECK-NEXT:    mov R0, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 40(SP), R0
+; CHECK-NEXT:    mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 36(SP), R0
+; CHECK-NEXT:    mov R0, 16(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    mov 46(SP), R1
+; CHECK-NEXT:    mov R1, 20(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 22(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 24(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB73_1
+; CHECK-NEXT:  .LBB73_1: ; %loop
+; CHECK-NEXT:    ; =>This Inner Loop Header: Depth=1
+; CHECK-NEXT:    mov 22(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 24(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R1, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  ; %bb.2: ; %loop
+; CHECK-NEXT:    ; in Loop: Header=BB73_1 Depth=1
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 10(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB73_7
+; CHECK-NEXT:  ; %bb.3: ; %loop
+; CHECK-NEXT:    ; in Loop: Header=BB73_1 Depth=1
+; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 10(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bgt .LBB73_5
+; CHECK-NEXT:  ; %bb.4: ; %loop
+; CHECK-NEXT:    ; in Loop: Header=BB73_1 Depth=1
+; CHECK-NEXT:    mov 16(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 12(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    bcs .LBB73_7
+; CHECK-NEXT:  .LBB73_5: ; %loop
+; CHECK-NEXT:    ; in Loop: Header=BB73_1 Depth=1
+; CHECK-NEXT:    mov 4(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:  .LBB73_6: ; %loop
+; CHECK-NEXT:    ; in Loop: Header=BB73_1 Depth=1
+; CHECK-NEXT:    mov 20(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R2 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R3 ; 2-byte Folded Reload
+; CHECK-NEXT:    add R3, R2
+; CHECK-NEXT:    mov R2, 0(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    add #1, R0
+; CHECK-NEXT:    mov R0, R3
+; CHECK-NEXT:    mov R3, 22(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R2, 24(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    cmp R0, R1
+; CHECK-NEXT:    blt .LBB73_1
+; CHECK-NEXT:    br .LBB73_8
+; CHECK-NEXT:  .LBB73_7: ; %loop
+; CHECK-NEXT:    ; in Loop: Header=BB73_1 Depth=1
+; CHECK-NEXT:    mov 6(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    br .LBB73_6
+; CHECK-NEXT:  .LBB73_8: ; %exit
+; CHECK-NEXT:    mov 0(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    add #26, SP
+; CHECK-NEXT:    mov (SP)+, R3
+; CHECK-NEXT:    mov (SP)+, R2
+; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    rts PC
+;
+; OPT-LABEL: cmp_val_sel_loop:
+; OPT:       ; %bb.0: ; %entry
+; OPT-NEXT:    mov R1, -(SP)
+; OPT-NEXT:    mov R2, -(SP)
+; OPT-NEXT:    mov R3, -(SP)
+; OPT-NEXT:    mov R4, -(SP)
+; OPT-NEXT:    mov R5, -(SP)
+; OPT-NEXT:    sub #6, SP
+; OPT-NEXT:    mov 30(SP), R1
+; OPT-NEXT:    mov 26(SP), R0
+; OPT-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
+; OPT-NEXT:    mov 24(SP), R3
+; OPT-NEXT:    mov 22(SP), R0
+; OPT-NEXT:    mov R0, 0(SP) ; 2-byte Folded Spill
+; OPT-NEXT:    mov #0, R5
+; OPT-NEXT:    mov 32(SP), R0
+; OPT-NEXT:    mov R0, 4(SP) ; 2-byte Folded Spill
+; OPT-NEXT:    mov R5, R0
+; OPT-NEXT:    br .LBB73_3
+; OPT-NEXT:  .LBB73_1: ; %loop
+; OPT-NEXT:    ; in Loop: Header=BB73_3 Depth=1
+; OPT-NEXT:    mov R5, R4
+; OPT-NEXT:  .LBB73_2: ; %loop
+; OPT-NEXT:    ; in Loop: Header=BB73_3 Depth=1
+; OPT-NEXT:    add R4, R0
+; OPT-NEXT:    add #1, R5
+; OPT-NEXT:    mov 4(SP), R2 ; 2-byte Folded Reload
+; OPT-NEXT:    cmp R5, R2
+; OPT-NEXT:    bge .LBB73_7
+; OPT-NEXT:  .LBB73_3: ; %loop
+; OPT-NEXT:    ; =>This Inner Loop Header: Depth=1
+; OPT-NEXT:    cmp R3, R1
+; OPT-NEXT:    blt .LBB73_1
+; OPT-NEXT:  ; %bb.4: ; %loop
+; OPT-NEXT:    ; in Loop: Header=BB73_3 Depth=1
+; OPT-NEXT:    cmp R3, R1
+; OPT-NEXT:    bgt .LBB73_6
+; OPT-NEXT:  ; %bb.5: ; %loop
+; OPT-NEXT:    ; in Loop: Header=BB73_3 Depth=1
+; OPT-NEXT:    mov 2(SP), R4 ; 2-byte Folded Reload
+; OPT-NEXT:    mov 0(SP), R2 ; 2-byte Folded Reload
+; OPT-NEXT:    cmp R2, R4
+; OPT-NEXT:    bcs .LBB73_1
+; OPT-NEXT:  .LBB73_6: ; %loop
+; OPT-NEXT:    ; in Loop: Header=BB73_3 Depth=1
+; OPT-NEXT:    mov R0, R4
+; OPT-NEXT:    br .LBB73_2
+; OPT-NEXT:  .LBB73_7: ; %exit
+; OPT-NEXT:    add #6, SP
+; OPT-NEXT:    mov (SP)+, R5
+; OPT-NEXT:    mov (SP)+, R4
+; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    rts PC
+entry:
+  br label %loop
+
+loop:
+  %i = phi i16 [ 0, %entry ], [ %inext, %loop ]
+  %acc = phi i16 [ 0, %entry ], [ %anext, %loop ]
+  %p = icmp slt i32 %a, %b
+  %v = select i1 %p, i16 %i, i16 %acc
+  %anext = add i16 %acc, %v
+  %inext = add i16 %i, 1
+  %done = icmp sge i16 %inext, %n
+  br i1 %done, label %exit, label %loop
+
+exit:
+  ret i16 %anext
 }

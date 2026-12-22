@@ -46,8 +46,12 @@
 // цепочки ADD/ADC и SUB/SBC собирает EmitInstrWithCustomInserter.
 // Ветвление по сравнению i32/i64 (E3.4, §7.4): типовая легализация строит
 // целевой узел BR_CC_WIDE2/BR_CC_WIDE4 (слова операндов) → псевдо; цепочку
-// блоков «CMP слова; Bcc» собирает EmitInstrWithCustomInserter (сравнение
-// как ЗНАЧЕНИЕ — E3.5).
+// блоков «CMP слова; Bcc» собирает EmitInstrWithCustomInserter.
+// Значение сравнения (E3.5, §7.4/§7.6): zext/sext/select/аргумент-результат
+// i1 — узел SELECT_CC_WIDE («select_cc» с пословным сравнением: плечи —
+// слова значений, 1/0 или −1/0 для материализации) → псевдо SELCCW*; та же
+// цепочка блоков + ромб значений (PHI в merge). Хук known-bits объявляет
+// узел значением 0/1 (снимает генерическую маску «and x, 1» промоции).
 //
 //===----------------------------------------------------------------------===//
 
@@ -68,6 +72,7 @@
 #include "llvm/IR/RuntimeLibcalls.h"
 #include "llvm/IR/Type.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/KnownBits.h"
 
 // Регистры PDP11 (PDP11::R0..R7): GET_REGINFO_HEADER (объявления классов)
 // приходит через PDP11Subtarget.h → PDP11InstrInfo.h → PDP11RegisterInfo.h;
@@ -87,7 +92,7 @@ using namespace llvm;
 // llvm.{s,u}mul.with.overflow: generic-раскладки для этой цели не работают
 // (для i16 они идут по i8-половинам — нелегальный тип; для i32/i64 — через
 // ADD/SETCC/UMULO-цепочки). Честный отказ с владельцем: полное произведение
-// i16 — E3.8, цепочки переноса и generic-сравнения — E3.3–E3.5/E3.14.
+// i16 — E3.8, цепочки переноса и generic-сравнения — E3.14.
 [[noreturn]] static void reportFatalMulOverflow(bool IsSigned, EVT VT) {
   report_fatal_error(
       Twine("PDP11: llvm.") + (IsSigned ? "s" : "u") + "mul.with.overflow.i" +
@@ -96,28 +101,34 @@ using namespace llvm;
       "цепочки переноса); см. PDP11-STATE.md §4");
 }
 
-// Сравнение i32/i64 как ЗНАЧЕНИЕ (setcc → zext/sext/select): молчаливое
-// генерик-расщепление строит select_cc-дерево вместо пословных CMP —
-// честный отказ с владельцем (материализация флага — E3.5). Ставит его
-// PDP11DAGToDAGISel::Select — живой маркер CMP_WIDE2/4 (см. lowerWideSetcc).
+// Сравнение i32/i64 как ЗНАЧЕНИЕ реализовано (E3.5: lowerWideSetcc /
+// lowerWideSelectCC / ReplaceNodeResults). Защитная ветвь ReplaceNodeResults
+// (SETCC с нелегальным РЕЗУЛЬТАТОМ) недостижима: результат SETCC в DAG — i1,
+// его продвигает генерик (PromoteIntRes_SETCC), Custom-действия на i1 нет.
 namespace llvm {
 [[noreturn]] void reportFatalWideSetcc() {
   report_fatal_error(
-      "PDP11: сравнения i32/i64 как значение (setcc/select) будут "
-      "реализованы на этапе E3.5 (пословные CMP и материализация флага, "
-      "§7.4/§7.6; ветвление по сравнению — E3.4); см. PDP11-STATE.md §4");
+      "PDP11: внутренняя ошибка — SETCC i32/i64 с нелегальным результатом "
+      "(защитная ветвь ReplaceNodeResults); см. PDP11.md §7.4");
 }
 } // end namespace llvm
 
-// Ветвление по сравнению i32/i64 и копия SETCC' — определения после
-// getWideWords: lowerWideBrCC — целевой узел BR_CC_WIDE2/4, lowerWideBrcond
-// — вход через BRCOND с i1-условием (setcc и инверсии setcc),
-// lowerWideSetcc — копия SETCC' → маркер CMP_WIDE2/4.
+// Ветвление по сравнению i32/i64 и его значение — определения после
+// getWideWords и prepareWideCmp: lowerWideBrCC — целевой узел BR_CC_WIDE2/4
+// (ветвь), lowerWideBrcond — вход через BRCOND с i1-условием (setcc и
+// инверсии setcc), lowerWideSetcc — копия SETCC' → узел материализации 0/1,
+// lowerWideSelectCC — SELECT_CC с широкими операндами, lowerWideSelectCond —
+// select/sext → i32/i64 (ReplaceNodeResults).
 static SDValue lowerWideBrCC(SDValue Chain, ISD::CondCode CC, SDValue LHS,
                              SDValue RHS, SDValue Dest, SelectionDAG &DAG);
 static SDValue lowerWideBrcond(SDValue Op, SelectionDAG &DAG,
                                const TargetLowering &TLI);
 static SDValue lowerWideSetcc(SDValue Op, SelectionDAG &DAG);
+static SDValue lowerWideSelectCC(SDValue Op, SelectionDAG &DAG);
+static void lowerWideSelectCond(SDNode *N, SDValue Cond, SDValue TrueV,
+                                SDValue FalseV,
+                                SmallVectorImpl<SDValue> &Results,
+                                SelectionDAG &DAG);
 
 // CC-таблицы PDP11CallingConv.td: CC_PDP11, RetCC_PDP11 (после
 // using namespace llvm — .inc использует имена MVT::/ISD:: напрямую,
@@ -197,17 +208,29 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
   //   * SETCC (сравниваемые i32/i64) — Custom (E3.4/E3.5): результат SETCC
   //     в DAG — i1, легализатор сначала продвигает его в копию SETCC' и
   //     посещает её (расширение операндов → LowerOperation) независимо от
-  //     того, жива ли она. lowerWideSetcc заменяет копию маркером
-  //     CMP_WIDE2/CMP_WIDE4 (легальные слова операндов): для условия ветви
-  //     копия мертва (сравнение уже забрали BR_CC/BRCOND по исходному узлу),
-  //     для значения маркер доживает до ISel — честный отказ до E3.5
-  //     (молчаливое генерик-расщепление IntegerExpandSetCCOperands
-  //     противоречит ТЗ: строит select_cc-деревья вместо пословных CMP).
+  //     того, жива ли она. lowerWideSetcc заменяет копию узлом
+  //     SELECT_CC_WIDE2/4 с плечами 1/0 (легальные слова операндов): для
+  //     условия ветви копия мертва (сравнение уже забрали BR_CC/BRCOND по
+  //     исходному узлу), как значение узел — материализация 0/1 (цепочка
+  //     блоков + ромб значений, E3.5). Генерик-расщепление
+  //     IntegerExpandSetCCOperands не используется: строит select_cc-деревья
+  //     вместо пословных CMP;
+  //   * SELECT_CC {i32,i64} — Custom (E3.5): перехват на РАСШИРЕНИИ ОПЕРАНДОВ
+  //     — select по icmp i32/i64 с плечами i16 и sext i1 → i16 приходят из
+  //     DAGCombiner как SELECT_CC с широкими операндами и результатом i16 →
+  //     lowerWideSelectCC: тот же узел с плечами селекта;
+  //   * SELECT {i32,i64} — Custom (E3.5): перехват на РАСШИРЕНИИ РЕЗУЛЬТАТА
+  //     (ReplaceNodeResults): select и sext → i32/i64 с условием «сравнение
+  //     i32/i64» — ОДНА цепочка и PHI на каждое слово (формы узла M2/M4);
+  //     иное условие (сравнение i16, произвольное булево) — пустой результат,
+  //     генерик (ромбы по словам на значении 0/1).
   for (MVT VT : {MVT::i32, MVT::i64}) {
-    setOperationAction(ISD::ADD,   VT, Custom);
-    setOperationAction(ISD::SUB,   VT, Custom);
-    setOperationAction(ISD::SETCC, VT, Custom);
-    setOperationAction(ISD::BR_CC, VT, Custom);
+    setOperationAction(ISD::ADD,       VT, Custom);
+    setOperationAction(ISD::SUB,       VT, Custom);
+    setOperationAction(ISD::SETCC,     VT, Custom);
+    setOperationAction(ISD::BR_CC,     VT, Custom);
+    setOperationAction(ISD::SELECT_CC, VT, Custom);
+    setOperationAction(ISD::SELECT,    VT, Custom);
   }
 
   // Операции без инструкций — libcall'ы (E3.1, §11; имена —
@@ -238,7 +261,8 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
                      Custom);
   // Подсчёт битов: имён для i16 и для cttz нет (есть только __clzsi2/
   // __clzdi2 и __popcountsi2/__popcountdi2), а generic-раскладка i32/i64
-  // строит ADD/SETCC-цепочки (сравнение i32 как значение — E3.5). Custom:
+  // строит ADD/SETCC-цепочки (каждое сравнение i32 — цепочка блоков, E3.5:
+  // чистый расход команд). Custom:
   // ctpop/ctlz — libcall с результатом int; cttz — ctpop((x − 1) & ~x).
   setOperationAction(
       {ISD::CTPOP, ISD::CTLZ, ISD::CTLZ_ZERO_POISON, ISD::CTTZ,
@@ -275,6 +299,47 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
   // псевдо AND_rr/XOR_ir (EmitInstrWithCustomInserter), XOR_rr, COM_r,
   // SWAB_r; i32/i64 and/or/xor — генерик-расщепление пословно.
   // Прочие целевые отклонения (владельцы): атомики (§7.4) — E4.
+}
+
+// Известные биты целевых узлов (E3.5): результат SELECT_CC_WIDE — одно из
+// двух значений, бит известен, если он одинаково известен в обоих плечах.
+// Для материализации 0/1 (плечи 1 и 0) старшие биты известны нулевыми —
+// DAGCombiner убирает генерическую маску «and x, 1», которой типовая
+// легализация обрастает промоцию zext i1 (SimplifyDemandedBits: «If the LHS
+// already has zeros where RHSC does, this 'and' is dead»).
+void PDP11TargetLowering::computeKnownBitsForTargetNode(
+    const SDValue Op, KnownBits &Known, const APInt &DemandedElts,
+    const SelectionDAG &DAG, unsigned Depth) const {
+  Known.resetAll();
+  // Индексы SDNode-операндов (результаты не считаются): t0..t{m-1},
+  // f0..f{m-1}, $cc, … — для многорезультатных форм слово результата R
+  // выбирает t_R и f_R.
+  unsigned TIdx, FIdx;
+  switch (Op.getOpcode()) {
+  case PDP11ISD::SELECT_CC_WIDE2:
+  case PDP11ISD::SELECT_CC_WIDE4:
+    TIdx = 0;
+    FIdx = 1;
+    break;
+  case PDP11ISD::SELECT_CC_WIDE2_M2:
+  case PDP11ISD::SELECT_CC_WIDE4_M2:
+    TIdx = Op.getResNo();
+    FIdx = 2 + TIdx;
+    break;
+  case PDP11ISD::SELECT_CC_WIDE2_M4:
+  case PDP11ISD::SELECT_CC_WIDE4_M4:
+    TIdx = Op.getResNo();
+    FIdx = 4 + TIdx;
+    break;
+  default:
+    return;
+  }
+  KnownBits KT =
+      DAG.computeKnownBits(Op.getNode()->getOperand(TIdx), DemandedElts, Depth + 1);
+  KnownBits KF =
+      DAG.computeKnownBits(Op.getNode()->getOperand(FIdx), DemandedElts, Depth + 1);
+  Known.Zero = KT.Zero & KF.Zero;
+  Known.One = KT.One & KF.One;
 }
 
 //===----------------------------------------------------------------------===//
@@ -640,6 +705,18 @@ bool PDP11TargetLowering::isCheapToSpeculateCtlz(Type *Ty) const {
   return Ty->isIntegerTy() && Ty->getIntegerBitWidth() <= 64;
 }
 
+// Сдвиги — libcall'ы (§8; команды — E3.10–E3.12), поэтому генерические
+// свёртки «значение сравнения через сдвиг» DAGCombiner'а здесь дороже
+// цепочки CMP/Bcc: «(x < 0) ? A : 0 → and (srl x, bw−1), A» (сюда попадает и
+// материализация setcc 0/1, и «sext (setcc x, 0, lt)», и select по знаку),
+// «x < 0x100000000 → (x >> 32) < 1», «select c, 16, 0 → shl c, 4»,
+// smax/smin через sra. Канон MSP430 (там — своя граница по Amount):
+// запрещаем все; пересмотр — вместе с командами сдвига.
+bool PDP11TargetLowering::shouldAvoidTransformToShift(EVT VT,
+                                                      unsigned Amount) const {
+  return true;
+}
+
 /// LowerCCCArguments - transform physical registers into virtual registers and
 /// generate load operations for arguments places on the stack.
 SDValue PDP11TargetLowering::LowerCCCArguments(
@@ -787,9 +864,9 @@ SDValue PDP11TargetLowering::LowerBlockAddress(SDValue Op,
 // Точка входа Custom-легализации для узлов с ЛЕГАЛЬНЫМИ типами
 // (GlobalAddress/ExternalSymbol/BlockAddress, BR_CC/SETCC/SELECT_CC
 // i16, кадровые узлы — SelectionDAGLegalize) и узлов с нелегальными
-// ОПЕРАНДАМИ (BR_CC i32/i64, BRCOND с i1-условием, SETCC i32/i64 —
-// типовой легализатор через LowerOperationWrapper: ветвление — E3.4,
-// значение — отказ до E3.5). Пустой результат — «не хочу
+// ОПЕРАНДАМИ (BR_CC i32/i64, BRCOND с i1-условием, SETCC и SELECT_CC с
+// операндами i32/i64 — типовой легализатор через LowerOperationWrapper:
+// ветвление — E3.4, значение — E3.5). Пустой результат — «не хочу
 // кастомизировать» → генерик (канон MSP430).
 SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
                                             SelectionDAG &DAG) const {
@@ -819,14 +896,19 @@ SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
                            Op.getOperand(4), DAG);
     return LowerBR_CC(Op, DAG);
   case ISD::SETCC:
-    // i16 — ромб SELECT_cg; i32/i64 — копия SETCC' условия ветви или
-    // значения → маркер CMP_WIDE2/4 (lowerWideSetcc): ветвь забирают
-    // BRCOND/BR_CC, доживший до ISel маркер — честный отказ до E3.5.
+    // i16 — ромб SELECT_cg; i32/i64 — копия SETCC' (zext i1 → значение 0/1,
+    // i1-аргумент/возврат): lowerWideSetcc — узел «select_cc(1, 0)» с
+    // пословным сравнением (E3.5); для условия ветви копия мертва.
     if (Op.getOperand(0).getValueType() == MVT::i16)
       return LowerSETCC(Op, DAG);
     return lowerWideSetcc(Op, DAG);
   case ISD::SELECT_CC:
-    return LowerSELECT_CC(Op, DAG);
+    // Сравнение i16 — ромб SELECT_cg (E2.5); операнды i32/i64 при результате
+    // i16 (select по icmp i32/i64, sext i1 → i16 из DAGCombiner) —
+    // lowerWideSelectCC (E3.5): цепочка + ромб значений.
+    if (Op.getOperand(0).getValueType() == MVT::i16)
+      return LowerSELECT_CC(Op, DAG);
+    return lowerWideSelectCC(Op, DAG);
   case ISD::SHL:
   case ISD::SRA:
   case ISD::SRL:
@@ -889,6 +971,22 @@ static void getWideWords(SelectionDAG &DAG, SDValue V, unsigned NumWords,
   }
 }
 
+// Контракт ReplaceNodeResults — по одному значению на результат исходного
+// узла (LegalizeTypes.cpp, CustomLowerNode: Results.size() ==
+// N->getNumValues()): слова упаковываются в BUILD_PAIR, легализатор
+// расщепляет его на те же слова (канон ARM ExpandREAD_REGISTER, AArch64).
+static SDValue packWideWords(SelectionDAG &DAG, const SDLoc &dl, EVT VT,
+                             SDValue Res, unsigned NumWords) {
+  if (NumWords == 2)
+    return DAG.getNode(ISD::BUILD_PAIR, dl, VT, Res.getValue(0),
+                       Res.getValue(1));
+  SDValue Lo = DAG.getNode(ISD::BUILD_PAIR, dl, MVT::i32, Res.getValue(0),
+                           Res.getValue(1));
+  SDValue Hi = DAG.getNode(ISD::BUILD_PAIR, dl, MVT::i32, Res.getValue(2),
+                           Res.getValue(3));
+  return DAG.getNode(ISD::BUILD_PAIR, dl, VT, Lo, Hi);
+}
+
 // ADD/SUB i32/i64 (E3.3, §7.4): целевой узел ADD32/ADD64/SUB32/SUB64 —
 // результат слова lo…hi, операнды — слова a0…, b0… (цепочки ADD/ADC и
 // SUB/SBC строит EmitInstrWithCustomInserter; генерик-расщепление через
@@ -931,63 +1029,38 @@ static void lowerWideAddSub(SDNode *N, SmallVectorImpl<SDValue> &Results,
                   Is64 ? DAG.getVTList(MVT::i16, MVT::i16, MVT::i16, MVT::i16)
                        : DAG.getVTList(MVT::i16, MVT::i16),
                   Ops);
-  // Контракт ReplaceNodeResults — по одному значению на результат исходного
-  // узла (LegalizeTypes.cpp, CustomLowerNode: Results.size() ==
-  // N->getNumValues()): слова упаковываются в BUILD_PAIR, легализатор
-  // расщепляет его на те же слова (канон ARM ExpandREAD_REGISTER, AArch64).
-  SDValue Pair;
-  if (NumWords == 2) {
-    Pair =
-        DAG.getNode(ISD::BUILD_PAIR, dl, VT, Res.getValue(0), Res.getValue(1));
-  } else {
-    SDValue Lo = DAG.getNode(ISD::BUILD_PAIR, dl, MVT::i32, Res.getValue(0),
-                             Res.getValue(1));
-    SDValue Hi = DAG.getNode(ISD::BUILD_PAIR, dl, MVT::i32, Res.getValue(2),
-                             Res.getValue(3));
-    Pair = DAG.getNode(ISD::BUILD_PAIR, dl, VT, Lo, Hi);
-  }
-  Results.push_back(Pair);
+  Results.push_back(packWideWords(DAG, dl, VT, Res, NumWords));
 }
 
-// Ветвление по сравнению i32/i64 (E3.4, §7.4: «CMP старшего слова — со
-// знаковым переходом; при равенстве — CMP следующего слова с беззнаковым»).
-// Перехват на РАСШИРЕНИИ ОПЕРАНДОВ типовой легализации — раньше
-// генерик-расщепления SETCC (IntegerExpandSetCCOperands), которое строит
-// select_cc-дерево. Два входа (нижний строит узел, верхний — вход через
-// BRCOND):
-//   * константа на первом месте — поменять операнды местами (своп, не
-//     инверсия — как EmitCMP);
+// Подготовка широкого сравнения (общее для ветви — E3.4 — и значения — E3.5):
+//   * константа на первом месте меняется местами (своп, не инверсия — как
+//     EmitCMP; у BR_CC это делает DAGCombiner/построитель);
+//   * слова операндов — A/B (индекс 0 — младшее; константы сворачиваются в
+//     слова-константы);
 //   * свёртки против 0/−1 — те же, что генерик делает для select по icmp
 //     i32/i64 (libcalls.ll fcmp32/fcmp64): «slt/ge 0», «gt/le −1» — знак
 //     живёт в старшем слове; «eq/ne 0» — OR всех слов. Сравнение сужается
-//     до i16: узел BR_CC, дальше путь E2.5 (LowerBR_CC на операционной
-//     легализации);
-//   * иначе — целевой узел BR_CC_WIDE2/BR_CC_WIDE4 (слова a lo…hi, b
-//     lo…hi; вторая операнда целиком константа → её слова imm: псевдо …I);
-//     цепочку блоков строит EmitInstrWithCustomInserter.
-static SDValue lowerWideBrCC(SDValue Chain, ISD::CondCode CC, SDValue LHS,
-                             SDValue RHS, SDValue Dest,
-                             SelectionDAG &DAG) {
+//     до i16: возвращается true, NarrowL/NarrowR — операнды сравнения i16,
+//     дальше путь E2.5 (BR_CC/SELECT_CC i16 на операционной легализации),
+//     без цепочки.
+static bool prepareWideCmp(SelectionDAG &DAG, SDValue &LHS, SDValue &RHS,
+                           ISD::CondCode &CC, unsigned NumWords, SDValue *A,
+                           SDValue *B, SDValue &NarrowL, SDValue &NarrowR) {
   SDLoc dl(LHS);
-  EVT VT = LHS.getValueType();
-  assert((VT == MVT::i32 || VT == MVT::i64) &&
-         "PDP11: Custom-действие BR_CC — только i32/i64");
-  unsigned NumWords = VT.getSizeInBits() / 16;
-
   if (isa<ConstantSDNode>(LHS) && !isa<ConstantSDNode>(RHS)) {
     std::swap(LHS, RHS);
     CC = ISD::getSetCCSwappedOperands(CC);
   }
 
-  SDValue A[4], B[4];
   getWideWords(DAG, LHS, NumWords, A);
   getWideWords(DAG, RHS, NumWords, B);
   auto *C = dyn_cast<ConstantSDNode>(RHS);
-  assert(!C || all_of(ArrayRef(B).take_front(NumWords),
-                      [](SDValue W) { return isa<ConstantSDNode>(W); }) &&
-         "PDP11: слова константы — константы");
+  assert(
+      (!C || all_of(ArrayRef<SDValue>(B, NumWords),
+                    [](SDValue W) { return isa<ConstantSDNode>(W); })) &&
+      "PDP11: слова константы — константы");
 
-  SDValue NarrowL, NarrowR;
+  NarrowL = NarrowR = SDValue();
   if (C) {
     const APInt &V = C->getAPIntValue();
     if (((CC == ISD::SETLT || CC == ISD::SETGE) && V.isZero()) ||
@@ -1001,7 +1074,31 @@ static SDValue lowerWideBrCC(SDValue Chain, ISD::CondCode CC, SDValue LHS,
       NarrowR = B[0];
     }
   }
-  if (NarrowL)
+  return NarrowL.getNode() != nullptr;
+}
+
+// Ветвление по сравнению i32/i64 (E3.4, §7.4: «CMP старшего слова — со
+// знаковым переходом; при равенстве — CMP следующего слова с беззнаковым»).
+// Перехват на РАСШИРЕНИИ ОПЕРАНДОВ типовой легализации — раньше
+// генерик-расщепления SETCC (IntegerExpandSetCCOperands), которое строит
+// select_cc-дерево. Два входа (нижний строит узел, верхний — вход через
+// BRCOND):
+//   * подготовка prepareWideCmp (своп константы; свёртки против 0/−1
+//     сужают сравнение до i16: узел BR_CC, путь E2.5);
+//   * иначе — целевой узел BR_CC_WIDE2/BR_CC_WIDE4 (слова a lo…hi, b
+//     lo…hi; вторая операнда целиком константа → её слова imm: псевдо …I);
+//     цепочку блоков строит EmitInstrWithCustomInserter.
+static SDValue lowerWideBrCC(SDValue Chain, ISD::CondCode CC, SDValue LHS,
+                             SDValue RHS, SDValue Dest,
+                             SelectionDAG &DAG) {
+  SDLoc dl(LHS);
+  EVT VT = LHS.getValueType();
+  assert((VT == MVT::i32 || VT == MVT::i64) &&
+         "PDP11: Custom-действие BR_CC — только i32/i64");
+  unsigned NumWords = VT.getSizeInBits() / 16;
+
+  SDValue A[4], B[4], NarrowL, NarrowR;
+  if (prepareWideCmp(DAG, LHS, RHS, CC, NumWords, A, B, NarrowL, NarrowR))
     return DAG.getNode(ISD::BR_CC, dl, MVT::Other, Chain,
                        DAG.getCondCode(CC), NarrowL, NarrowR, Dest);
 
@@ -1083,46 +1180,196 @@ static SDValue lowerWideBrcond(SDValue Op, SelectionDAG &DAG,
   return lowerWideBrCC(Chain, CC, LHS, RHS, Op.getOperand(2), DAG);
 }
 
-// Копия SETCC' с широкими операндами (сюда LowerOperation(SETCC) для
-// i32/i64 попадает только для неё): результат SETCC в DAG — i1 (нелегален),
-// и типовая легализация сначала продвигает его в копию SETCC' (i16, те же
+// Целевой узел «select_cc с пословным сравнением» (E3.5): m результатов
+// (слова истинного значения t, слова ложного f — по m), условие всего
+// сравнения (i16-константа ISD::CondCode, как у BR_CC_WIDE), слова a lo…hi,
+// слова b lo…hi. Профили точные: 2/4 слова × 1/2/4 результата.
+static SDValue buildWideSelectNode(SelectionDAG &DAG, const SDLoc &dl,
+                                   unsigned NumWords, unsigned NumResults,
+                                   ISD::CondCode CC, ArrayRef<SDValue> T,
+                                   ArrayRef<SDValue> F, const SDValue *A,
+                                   const SDValue *B) {
+  static const unsigned Tab[2][3] = {
+      {PDP11ISD::SELECT_CC_WIDE2, PDP11ISD::SELECT_CC_WIDE2_M2,
+       PDP11ISD::SELECT_CC_WIDE2_M4},
+      {PDP11ISD::SELECT_CC_WIDE4, PDP11ISD::SELECT_CC_WIDE4_M2,
+       PDP11ISD::SELECT_CC_WIDE4_M4}};
+  unsigned Opc =
+      Tab[NumWords == 4][NumResults == 4 ? 2 : NumResults == 2 ? 1 : 0];
+  SmallVector<SDValue, 24> Ops;
+  for (SDValue V : T)
+    Ops.push_back(V);
+  for (SDValue V : F)
+    Ops.push_back(V);
+  Ops.push_back(DAG.getConstant(static_cast<int64_t>(CC), dl, MVT::i16));
+  for (unsigned I = 0; I != NumWords; ++I)
+    Ops.push_back(A[I]);
+  for (unsigned I = 0; I != NumWords; ++I)
+    Ops.push_back(B[I]);
+  EVT VTs[4] = {MVT::i16, MVT::i16, MVT::i16, MVT::i16};
+  return DAG.getNode(Opc, dl, DAG.getVTList(ArrayRef(VTs, NumResults)), Ops);
+}
+
+// Копия SETCC' с широкими операндами (сюда LowerOperation(SETCC) для i32/i64
+// попадает только для неё): результат SETCC в DAG — i1 (нелегален), и
+// типовая легализация сначала продвигает его в копию SETCC' (i16, те же
 // операнды i32/i64), которая попадает в список работы независимо от того,
-// жива ли она. Копию заменяем маркером CMP_WIDE2/CMP_WIDE4 — целевой узел с
-// легальными словами операндов (CondCode, слова a lo…hi, слова b lo…hi;
-// результат i16 фиктивен):
+// жива ли она. Копия заменяется узлом «select_cc(1, 0)» с пословным
+// сравнением (E3.5) — значением сравнения 0/1:
 //   * условие ветви: BRCOND/BR_CC уже забраны lowerWideBrcond/lowerWideBrCC
-//     по ИСХОДНОМУ узлу (i32-операнды); копия и всё, что генерик успел
-//     надстроить над ней (продвижения NOT и т.п.), мертвы — маркер удаляется
-//     вместе с ними. Анализировать читателей копии здесь нельзя: часть
-//     исходных потребителей ещё не обработана легализатором, и «сейчас без
-//     читателей» не значит «мёртвая» — иначе вместо диагностики был бы
-//     молчаливый неверный код;
-//   * значение (zext/sext/select/…): маркер доживает до ISel и получает
-//     честный отказ до E3.5 (PDP11DAGToDAGISel::Select).
+//     по ИСХОДНОМУ узлу; копия и всё, что генерик успел надстроить над ней,
+//     мертвы — узел умирает вместе с ними. Анализировать читателей копии
+//     здесь нельзя: обход снизу вверх, «сейчас без читателей» ≠ «мёртвая»;
+//   * значение (zext, i1-аргумент/возврат, булевы операции): zext i1 → i16
+//     генерик обрастает маской «and x, 1» (промоция ZERO_EXTEND) — её
+//     снимает DAGCombiner через computeKnownBitsForTargetNode (узел — 0/1);
+//     в ISel узел матчится псевдо SELCCW* (цепочка + ромб значений).
 static SDValue lowerWideSetcc(SDValue Op, SelectionDAG &DAG) {
   SDNode *N = Op.getNode();
   SDLoc dl(Op);
   EVT VT = N->getOperand(0).getValueType();
   assert((VT == MVT::i32 || VT == MVT::i64) &&
          "PDP11: Custom-действие SETCC — только i32/i64");
+  assert(Op.getValueType() == MVT::i16 && "PDP11: копия SETCC — результат i16");
+  SDValue LHS = N->getOperand(0), RHS = N->getOperand(1);
+  ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(2))->get();
+  SDValue TrueV = DAG.getConstant(1, dl, MVT::i16);
+  SDValue FalseV = DAG.getConstant(0, dl, MVT::i16);
+  SDValue A[4], B[4], NarrowL, NarrowR;
+  if (prepareWideCmp(DAG, LHS, RHS, CC, VT.getSizeInBits() / 16, A, B,
+                     NarrowL, NarrowR))
+    // Свёртка против 0/−1: обычная материализация setcc i16 (LowerSETCC
+    // примет её на операционной легализации) — та же форма, что у select по
+    // fcmp («tst R1; blt»).
+    return DAG.getNode(ISD::SELECT_CC, dl, MVT::i16, NarrowL, NarrowR, TrueV,
+                       FalseV, DAG.getCondCode(CC));
+  return buildWideSelectNode(DAG, dl, VT.getSizeInBits() / 16, 1, CC, TrueV,
+                             FalseV, A, B);
+}
+
+// SELECT_CC с операндами i32/i64 и результатом i16 (E3.5; перехват на
+// расширении операндов). Так приходят select по icmp i32/i64 с плечами i16
+// (DAGCombiner сворачивает «select (setcc)» в SELECT_CC до типовой
+// легализации) и sext i1 → i16 (DAGCombiner: «sext (setcc)» →
+// «select_cc …, −1, 0»). Плечи иного типа, чем i16 (промоция i1) — не наше:
+// пустой результат, генерик-дерево IntegerExpandSetCCOperands.
+static SDValue lowerWideSelectCC(SDValue Op, SelectionDAG &DAG) {
+  SDNode *N = Op.getNode();
+  SDLoc dl(Op);
+  EVT VT = N->getOperand(0).getValueType();
+  assert((VT == MVT::i32 || VT == MVT::i64) &&
+         "PDP11: Custom-действие SELECT_CC (операнды) — только i32/i64");
+  assert(Op.getValueType() == MVT::i16 && "PDP11: результат SELECT_CC — i16");
+  SDValue TrueV = N->getOperand(2), FalseV = N->getOperand(3);
+  if (TrueV.getValueType() != MVT::i16)
+    return SDValue();
+  SDValue LHS = N->getOperand(0), RHS = N->getOperand(1);
+  ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(4))->get();
   unsigned NumWords = VT.getSizeInBits() / 16;
-  SDValue A[4], B[4];
-  getWideWords(DAG, N->getOperand(0), NumWords, A);
-  getWideWords(DAG, N->getOperand(1), NumWords, B);
-  SmallVector<SDValue, 10> Ops = {N->getOperand(2)};
-  for (unsigned I = 0; I < NumWords; ++I)
-    Ops.push_back(A[I]);
-  for (unsigned I = 0; I < NumWords; ++I)
-    Ops.push_back(B[I]);
-  return DAG.getNode(NumWords == 4 ? PDP11ISD::CMP_WIDE4
-                                   : PDP11ISD::CMP_WIDE2,
-                     dl, Op.getValueType(), Ops);
+  SDValue A[4], B[4], NarrowL, NarrowR;
+  if (prepareWideCmp(DAG, LHS, RHS, CC, NumWords, A, B, NarrowL, NarrowR))
+    return DAG.getNode(ISD::SELECT_CC, dl, MVT::i16, NarrowL, NarrowR, TrueV,
+                       FalseV, DAG.getCondCode(CC));
+  return buildWideSelectNode(DAG, dl, NumWords, 1, CC, TrueV, FalseV, A, B);
+}
+
+// Многорезультатный широкий селект по ГОТОВЫМ словам сравнения (E3.5):
+// результат i32/i64 — по слову на результат, ОДНА цепочка и PHI на каждое
+// слово (вместо ромба на слово поверх материализации 0/1).
+static void buildWideSelectMulti(SDNode *N, ISD::CondCode CC,
+                                 unsigned NumWords, const SDValue *A,
+                                 const SDValue *B, SDValue TrueV,
+                                 SDValue FalseV,
+                                 SmallVectorImpl<SDValue> &Results,
+                                 SelectionDAG &DAG) {
+  SDLoc dl(N);
+  EVT VT = N->getValueType(0);
+  unsigned NumResults = VT.getSizeInBits() / 16;
+  SDValue T[4], F[4];
+  getWideWords(DAG, TrueV, NumResults, T);
+  getWideWords(DAG, FalseV, NumResults, F);
+  SDValue Res = buildWideSelectNode(
+      DAG, dl, NumWords, NumResults, CC, ArrayRef(T).take_front(NumResults),
+      ArrayRef(F).take_front(NumResults), A, B);
+  Results.push_back(packWideWords(DAG, dl, VT, Res, NumResults));
+}
+
+// Условие select'а с результатом i32/i64 (E3.5; перехват на расширении
+// результата — ReplaceNodeResults(SELECT)): select и sext приходят как
+// «select (условие), плечо, плечо», где условие — широкое сравнение в одной
+// из трёх форм (порядок обхода легализатора снизу вверх: SETCC посещается
+// раньше селекта, поэтому чаще всего условие УЖЕ материализовано):
+//   (i) SETCC с операндами i32/i64 (результат i1 или i16 — от foldSextSetcc):
+//       подготовка prepareWideCmp (своп константы, свёртки против 0/−1);
+//   (ii) узел SELECT_CC_WIDE2/4 с плечами 1/0 — материализация zext,
+//       построенная lowerWideSetcc (возможно, под генерической маской «and
+//       x, 1», если DAGCombiner её ещё не снял): слова сравнения готовы,
+//       узел больше не нужен (материализация 0/1 отбрасывается);
+//   (iii) SELECT_CC(x, y, cc, 1, 0) — суженная свёрткой материализация:
+//       обычный SELECT_CC с широким результатом (типовая легализация
+//       обработает его ещё раз: операнды уже i16 → генерик, по ромбу на слово
+//       с одним и тем же условием).
+// Прочее условие (сравнение i16, произвольное булево, fcmp) — пустой
+// результат: генерик SplitRes_Select (ромбы по словам на значении 0/1).
+static void lowerWideSelectCond(SDNode *N, SDValue Cond, SDValue TrueV,
+                                SDValue FalseV,
+                                SmallVectorImpl<SDValue> &Results,
+                                SelectionDAG &DAG) {
+  SDLoc dl(N);
+  EVT VT = N->getValueType(0);
+  unsigned Opc = Cond->getOpcode();
+  if (Opc == ISD::AND && isOneConstant(Cond->getOperand(1))) {
+    // генерическая маска промоции zext (DAGCombiner обычно снимает её сам)
+    Cond = Cond->getOperand(0);
+    Opc = Cond->getOpcode();
+  }
+  if (Opc == PDP11ISD::SELECT_CC_WIDE2 ||
+      Opc == PDP11ISD::SELECT_CC_WIDE4) {
+    if (!isOneConstant(Cond->getOperand(0)) ||
+        !isNullConstant(Cond->getOperand(1)))
+      return;
+    unsigned NumWords = Opc == PDP11ISD::SELECT_CC_WIDE4 ? 4 : 2;
+    ISD::CondCode CC = static_cast<ISD::CondCode>(
+        cast<ConstantSDNode>(Cond->getOperand(2))->getSExtValue());
+    SDValue A[4], B[4];
+    for (unsigned I = 0; I != NumWords; ++I) {
+      A[I] = Cond->getOperand(3 + I);
+      B[I] = Cond->getOperand(3 + NumWords + I);
+    }
+    buildWideSelectMulti(N, CC, NumWords, A, B, TrueV, FalseV, Results, DAG);
+    return;
+  }
+  if (Opc == ISD::SELECT_CC) {
+    if (!isOneConstant(Cond->getOperand(2)) ||
+        !isNullConstant(Cond->getOperand(3)))
+      return;
+    Results.push_back(DAG.getNode(ISD::SELECT_CC, dl, VT,
+                                  Cond->getOperand(0), Cond->getOperand(1),
+                                  TrueV, FalseV, Cond->getOperand(4)));
+    return;
+  }
+  if (Opc != ISD::SETCC)
+    return;
+  SDValue LHS = Cond->getOperand(0), RHS = Cond->getOperand(1);
+  EVT CVT = LHS.getValueType();
+  if (CVT != MVT::i32 && CVT != MVT::i64)
+    return;
+  ISD::CondCode CC = cast<CondCodeSDNode>(Cond->getOperand(2))->get();
+  unsigned NumWords = CVT.getSizeInBits() / 16;
+  SDValue A[4], B[4], NarrowL, NarrowR;
+  if (prepareWideCmp(DAG, LHS, RHS, CC, NumWords, A, B, NarrowL, NarrowR)) {
+    Results.push_back(DAG.getNode(ISD::SELECT_CC, dl, VT, NarrowL, NarrowR,
+                                  TrueV, FalseV, DAG.getCondCode(CC)));
+    return;
+  }
+  buildWideSelectMulti(N, CC, NumWords, A, B, TrueV, FalseV, Results, DAG);
 }
 
 // Точка входа Custom-легализации для узлов с НЕЛЕГАЛЬНЫМ РЕЗУЛЬТАТОМ
-// (ADD/SUB, сдвиги и подсчёт битов i32/i64 — типовой легализатор
-// ExpandIntegerResult → CustomLowerNode(LegalizeResult=true)). Базовая
-// реализация — llvm_unreachable, поэтому переопределяем обязательно.
+// (ADD/SUB, сдвиги и подсчёт битов i32/i64, SELECT/SELECT_CC с широким
+// результатом — типовой легализатор ExpandIntegerResult →
+// CustomLowerNode(LegalizeResult=true)). Базовая реализация —
+// llvm_unreachable, поэтому переопределяем обязательно.
 void PDP11TargetLowering::ReplaceNodeResults(
     SDNode *N, SmallVectorImpl<SDValue> &Results, SelectionDAG &DAG) const {
   EVT VT = N->getValueType(0);
@@ -1196,12 +1443,45 @@ void PDP11TargetLowering::ReplaceNodeResults(
     lowerWideAddSub(N, Results, DAG);
     return;
   case ISD::SETCC:
-    // Защитная ветвь: сюда попал бы только SETCC с нелегальным РЕЗУЛЬТАТОМ
-    // (у i1-результата он продвигается генериком, Custom-действия на i1
-    // нет). Реальный отказ за значение — PDP11DAGToDAGISel::Select (живой
-    // маркер CMP_WIDE). BR_CC сюда попасть не может (результат — цепочка):
-    // ветвление по сравнению i32/i64 перехватывает lowerWideBrCC (E3.4).
+    // Защитная ветвь: SETCC с нелегальным РЕЗУЛЬТАТОМ сюда попасть не может
+    // (результат i1 продвигается генериком, Custom-действия на i1 нет).
+    // Значение сравнения строит lowerWideSetcc (E3.5) из копии SETCC'.
     reportFatalWideSetcc();
+  case ISD::SELECT:
+    // Результат i32/i64 (E3.5): условие — широкое сравнение → ОДНА цепочка
+    // и PHI на каждое слово; иное условие — пустой результат, генерик
+    // SplitRes_Select.
+    assert((VT == MVT::i32 || VT == MVT::i64) &&
+           "PDP11: Custom-действие SELECT — только i32/i64");
+    lowerWideSelectCond(N, N->getOperand(0), N->getOperand(1),
+                        N->getOperand(2), Results, DAG);
+    return;
+  case ISD::SELECT_CC: {
+    // Результат i32/i64 (E3.5). Сюда попадает суженный SELECT_CC(x, y, cc,
+    // плечи) из lowerWideSelectCond — операнды сравнения уже i16: пустой
+    // результат → генерик SplitRes_SELECT_CC (по ромбу на слово с одним и
+    // тем же условием). SELECT_CC с широкими ОПЕРАНДАМИ сравнения (если
+    // построитель создал его до типовой легализации) — та же одна цепочка:
+    // результат расширяется раньше операндов, LowerOperation сюда не доходит.
+    assert((VT == MVT::i32 || VT == MVT::i64) &&
+           "PDP11: Custom-действие SELECT_CC (результат) — только i32/i64");
+    SDValue LHS = N->getOperand(0), RHS = N->getOperand(1);
+    EVT CVT = LHS.getValueType();
+    if (CVT != MVT::i32 && CVT != MVT::i64)
+      return;
+    ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(4))->get();
+    unsigned NumWords = CVT.getSizeInBits() / 16;
+    SDValue A[4], B[4], NarrowL, NarrowR;
+    if (prepareWideCmp(DAG, LHS, RHS, CC, NumWords, A, B, NarrowL, NarrowR)) {
+      Results.push_back(DAG.getNode(ISD::SELECT_CC, SDLoc(N), VT, NarrowL,
+                                    NarrowR, N->getOperand(2),
+                                    N->getOperand(3), DAG.getCondCode(CC)));
+      return;
+    }
+    buildWideSelectMulti(N, CC, NumWords, A, B, N->getOperand(2),
+                         N->getOperand(3), Results, DAG);
+    return;
+  }
   default:
     break;
   }
@@ -1486,6 +1766,24 @@ SDValue PDP11TargetLowering::LowerSELECT_CC(SDValue Op,
 //   * возвращает ПОСЛЕДНИЙ блок цепочки: FinalizeISel продолжает скан с
 //     возвращённого блока, а хвостовая BR_cg блока MI уже переехала.
 //
+// Значение сравнения i32/i64 (E3.5, §7.4/§7.6) — псевдо SELCCW2/4 (1
+// результат) и SELCCW{2,4}M{2,4} (2/4 результата), формы …I — вторая
+// операнда сравнения константой (целевой узел SELECT_CC_WIDE*; операнды: m
+// результатов, m слов истинного значения, m слов ложного, $cc =
+// ISD::CondCode, n слов a lo…hi, n слов b lo…hi). Та же цепочка блоков
+// «CMP слова; Bcc» (emitWideCmpBlocks), но адресаты ветвей — плечи ромба
+// значений (канон SELECT_cg):
+//   thisMBB: [SELCCW*]                 (хвост блока уезжает в merge)
+//   c_i:    [CMP a_i,b_i; B<Tcc> → T]  fallthrough — следующее слово
+//   f_i:    [CMP a_i,b_i; B<Fcc> → F]  fallthrough — следующее слово
+//   исход «все слова равны» → merge (fallthrough); другое плечо: копия
+//   своего значения + BR_cg merge (см. emitWideSelectChain)
+//   merge:  PHI dst_r [t_r @ T, f_r @ F] на каждый результат; хвост thisMBB
+// Layout: thisMBB → цепочка → исход → merge → другое плечо. Каждый новый
+// блок получает размер кадра вызова точки вставки (правило фикса (b) ниже).
+// Возвращает mergeMBB: FinalizeISel продолжает скан с него (хвост с
+// остальными псевдо — в нём).
+//
 // Беззнаковая версия условия (для младших слов цепочки).
 static ISD::CondCode getUnsignedCond(ISD::CondCode CC) {
   switch (CC) {
@@ -1527,6 +1825,74 @@ static void getStrictConds(ISD::CondCode CC, ISD::CondCode &Tcc,
   }
 }
 
+// Блоки цепочки сравнения — общее для ветви (emitWideBrccChain, E3.4) и
+// селекта (emitWideSelectChain, E3.5). Слова a_i/b_i — операнды MI с
+// индексами OpBase + 1 + i и OpBase + 1 + N + i, условие — операнд OpBase
+// (ISD::CondCode); T/F — блоки исходов «истина»/«ложь». Блоки создаются и
+// вставляются в layout перед InsertIt по порядку; Chain — они же (каждый
+// fallthrough — следующий, последний — в блок исхода «все слова равны»: T
+// для eq/le/ge/ule/uge, иначе F — его выбирает вызывающий); Preds[0]/
+// Preds[1] — новые предки T/F.
+static void emitWideCmpBlocks(MachineInstr &MI, const DebugLoc &dl,
+                              MachineFunction &MF, unsigned OpBase,
+                              unsigned N, bool IsImm, MachineBasicBlock *T,
+                              MachineBasicBlock *F,
+                              MachineFunction::iterator InsertIt,
+                              const BasicBlock *LLVM_BB,
+                              unsigned CallFrameSize,
+                              const TargetInstrInfo &TII,
+                              SmallVectorImpl<MachineBasicBlock *> &Chain,
+                              SmallVector<MachineBasicBlock *, 5> (&Preds)[2]) {
+  ISD::CondCode CC = static_cast<ISD::CondCode>(MI.getOperand(OpBase).getImm());
+  // «Все слова равны» — истина для eq/le/ge/ule/uge.
+  bool EqTrue = CC == ISD::SETEQ || CC == ISD::SETLE || CC == ISD::SETGE ||
+                CC == ISD::SETULE || CC == ISD::SETUGE;
+  ISD::CondCode LowCC = getUnsignedCond(CC);
+
+  for (unsigned I = N; I-- > 0;) {
+    ISD::CondCode Tcc, Fcc;
+    getStrictConds(I == N - 1 ? CC : LowCC, Tcc, Fcc);
+    // В младшем слове ровно одна ветвь: вторая вела бы туда же, куда
+    // fallthrough.
+    if (I == 0) {
+      if (EqTrue)
+        Tcc = ISD::SETCC_INVALID;
+      else
+        Fcc = ISD::SETCC_INVALID;
+    }
+    const MachineOperand &A = MI.getOperand(OpBase + 1 + I);
+    const MachineOperand &B = MI.getOperand(OpBase + 1 + N + I);
+    bool BZero = IsImm && B.getImm() == 0;
+    for (unsigned K = 0; K != 2; ++K) {
+      ISD::CondCode WCC = K == 0 ? Tcc : Fcc;
+      if (WCC == ISD::SETCC_INVALID)
+        continue;
+      MachineBasicBlock *Target = K == 0 ? T : F;
+      MachineBasicBlock *NB = MF.CreateMachineBasicBlock(LLVM_BB);
+      NB->setCallFrameSize(CallFrameSize);
+      MF.insert(InsertIt, NB);
+      // Слово: регистр → BRCC_rr («cmp a,b»); нулевая константа → BRCC_r
+      // («tst a»); прочая → BRCC_ir («cmp #b,a», условие свопнуто).
+      MachineInstrBuilder BR =
+          BuildMI(*NB, NB->end(), dl,
+                  TII.get(!IsImm   ? PDP11::BRCC_rr
+                          : BZero ? PDP11::BRCC_r
+                                  : PDP11::BRCC_ir))
+              .addImm(getBccOpcodeForCond(
+                  !IsImm || BZero ? WCC : ISD::getSetCCSwappedOperands(WCC)));
+      if (IsImm && !BZero)
+        BR.addImm(B.getImm()); // BRCC_ir: $cc, #imm, $dst (константа — источник)
+      BR.addReg(A.getReg());
+      if (!IsImm)
+        BR.addReg(B.getReg());
+      BR.addMBB(Target);
+      NB->addSuccessor(Target);
+      Preds[K].push_back(NB);
+      Chain.push_back(NB);
+    }
+  }
+}
+
 static MachineBasicBlock *emitWideBrccChain(MachineInstr &MI,
                                             MachineBasicBlock *BB,
                                             const TargetInstrInfo &TII) {
@@ -1562,63 +1928,20 @@ static MachineBasicBlock *emitWideBrccChain(MachineInstr &MI,
   // PDP11-STATE-EN.md sec. 3.13): блок ветвления не бывает внутри callseq,
   // правило применяется всё равно.
   unsigned CallFrameSize = TII.getCallFrameSizeAt(MI);
-  auto NewBlock = [&]() {
-    MachineBasicBlock *NB = MF.CreateMachineBasicBlock(LLVM_BB);
-    NB->setCallFrameSize(CallFrameSize);
-    MF.insert(InsertIt, NB);
-    return NB;
-  };
 
   // «Все слова равны» — истина для eq/le/ge/ule/uge; исход — fallthrough
   // последнего блока (ложный путь иначе).
   bool EqTrue = CC == ISD::SETEQ || CC == ISD::SETLE || CC == ISD::SETGE ||
                 CC == ISD::SETULE || CC == ISD::SETUGE;
-  ISD::CondCode LowCC = getUnsignedCond(CC);
 
   SmallVector<MachineBasicBlock *, 8> Chain;     // блоки цепочки по порядку
   MachineBasicBlock *Outcome = EqTrue ? T : F;
   SmallVector<MachineBasicBlock *, 5> Preds[2];  // новые предки T и F
 
-  for (unsigned I = N; I-- > 0;) {
-    ISD::CondCode Tcc, Fcc;
-    getStrictConds(I == N - 1 ? CC : LowCC, Tcc, Fcc);
-    // В младшем слове ровно одна ветвь: вторая вела бы туда же, куда
-    // fallthrough.
-    if (I == 0) {
-      if (EqTrue)
-        Tcc = ISD::SETCC_INVALID;
-      else
-        Fcc = ISD::SETCC_INVALID;
-    }
-    const MachineOperand &A = MI.getOperand(1 + I);
-    const MachineOperand &B = MI.getOperand(1 + N + I);
-    bool BZero = IsImm && B.getImm() == 0;
-    for (unsigned K = 0; K != 2; ++K) {
-      ISD::CondCode WCC = K == 0 ? Tcc : Fcc;
-      if (WCC == ISD::SETCC_INVALID)
-        continue;
-      MachineBasicBlock *Target = K == 0 ? T : F;
-      MachineBasicBlock *NB = NewBlock();
-      // Слово: регистр → BRCC_rr («cmp a,b»); нулевая константа → BRCC_r
-      // («tst a»); прочая → BRCC_ir («cmp #b,a», условие свопнуто).
-      MachineInstrBuilder BR =
-          BuildMI(*NB, NB->end(), dl,
-                  TII.get(!IsImm   ? PDP11::BRCC_rr
-                          : BZero ? PDP11::BRCC_r
-                                  : PDP11::BRCC_ir))
-              .addImm(getBccOpcodeForCond(
-                  !IsImm || BZero ? WCC : ISD::getSetCCSwappedOperands(WCC)));
-      if (IsImm && !BZero)
-        BR.addImm(B.getImm()); // BRCC_ir: $cc, #imm, $dst (константа — источник)
-      BR.addReg(A.getReg());
-      if (!IsImm)
-        BR.addReg(B.getReg());
-      BR.addMBB(Target);
-      NB->addSuccessor(Target);
-      Preds[K].push_back(NB);
-      Chain.push_back(NB);
-    }
-  }
+  // Блоки цепочки (общее с селектом значения — emitWideSelectChain):
+  // операнды BRCCW* — $cc, слова a, слова b (OpBase = 0).
+  emitWideCmpBlocks(MI, dl, MF, 0, N, IsImm, T, F, InsertIt, LLVM_BB,
+                    CallFrameSize, TII, Chain, Preds);
 
   // Сквозные переходы между блоками цепочки; последний блок: «все слова
   // равны» — в Outcome, туда же — хвостовая ветвь ISel (цель — Outcome).
@@ -1661,6 +1984,111 @@ static MachineBasicBlock *emitWideBrccChain(MachineInstr &MI,
 
   MI.eraseFromParent();
   return Last;
+}
+
+// Значение сравнения i32/i64 (E3.5, §7.4/§7.6) — псевдо SELCCW2/4,
+// SELCCW{2,4}M{2,4} и формы …I (целевой узел SELECT_CC_WIDE*: см.
+// комментарий перед getUnsignedCond). Операнды псевдо: m результатов, m
+// слов истинного значения, m слов ложного (плечи — всегда регистры:
+// константы плеч материализует ISel), $cc (ISD::CondCode), n слов a lo…hi,
+// n слов b lo…hi (в …I — константы). Форма псевдо читается из его описания.
+// Возвращает mergeMBB (хвост блока с остальными псевдо переехал туда).
+// Значение сравнения i32/i64 (E3.5, §7.4/§7.6) — псевдо SELCCW2/4,
+// SELCCW{2,4}M{2,4} и формы …I (целевой узел SELECT_CC_WIDE*: см.
+// комментарий перед getUnsignedCond). Операнды псевдо: m результатов, m
+// слов истинного значения, m слов ложного (плечи — всегда регистры:
+// константы плеч материализует ISel), $cc (ISD::CondCode), n слов a lo…hi,
+// n слов b lo…hi (в …I — константы). Форма псевдо читается из его описания.
+// Возвращает mergeMBB (хвост блока с остальными псевдо переехал туда).
+static MachineBasicBlock *emitWideSelectChain(MachineInstr &MI,
+                                              MachineBasicBlock *BB,
+                                              const TargetInstrInfo &TII) {
+  MachineFunction &MF = *BB->getParent();
+  MachineRegisterInfo &MRI = MF.getRegInfo();
+  const DebugLoc dl = MI.getDebugLoc();
+  unsigned NR = MI.getDesc().getNumDefs();
+  unsigned N = (MI.getDesc().getNumOperands() - 1 - 3 * NR) / 2;
+  assert((NR == 1 || NR == 2 || NR == 4) && (N == 2 || N == 4) &&
+         "PDP11: неожиданная форма псевдо широкого селекта");
+  bool IsImm = MI.getOperand(3 * NR + 1 + N).isImm();
+  unsigned OpBase = 3 * NR; // $cc
+
+  const BasicBlock *LLVM_BB = BB->getBasicBlock();
+  MachineFunction::iterator InsertIt = std::next(BB->getIterator());
+  // Размер кадра вызова — как у ромба селекта ниже (дефект (b), sec. 3.13):
+  // селект-псевдо может стоять внутри callseq (аргумент вызова).
+  unsigned CallFrameSize = TII.getCallFrameSizeAt(MI);
+  auto NewBlock = [&]() {
+    MachineBasicBlock *NB = MF.CreateMachineBasicBlock(LLVM_BB);
+    NB->setCallFrameSize(CallFrameSize);
+    return NB;
+  };
+  MachineBasicBlock *T = NewBlock();
+  MachineBasicBlock *F = NewBlock();
+  MachineBasicBlock *mergeMBB = NewBlock();
+
+  // «Все слова равны» — истина для eq/le/ge/ule/uge: исход (Outcome) —
+  // fallthrough в merge; другое плечо (Other) — явная ветвь.
+  ISD::CondCode CC = static_cast<ISD::CondCode>(MI.getOperand(OpBase).getImm());
+  bool EqTrue = CC == ISD::SETEQ || CC == ISD::SETLE || CC == ISD::SETGE ||
+                CC == ISD::SETULE || CC == ISD::SETUGE;
+  MachineBasicBlock *Outcome = EqTrue ? T : F;
+  MachineBasicBlock *Other = EqTrue ? F : T;
+
+  // Layout: thisMBB → цепочка → исход → merge → другое плечо.
+  SmallVector<MachineBasicBlock *, 8> Chain;
+  SmallVector<MachineBasicBlock *, 5> Preds[2]; // предки T/F: не нужны
+  emitWideCmpBlocks(MI, dl, MF, OpBase, N, IsImm, T, F, InsertIt, LLVM_BB,
+                    CallFrameSize, TII, Chain, Preds);
+  assert(!Chain.empty() && "PDP11: цепочка широкого селекта пуста");
+  MF.insert(InsertIt, Outcome);
+  MF.insert(InsertIt, mergeMBB);
+  MF.insert(InsertIt, Other);
+
+  // Хвост текущего блока (после псевдо) уезжает в merge вместе с преемниками
+  // (PHI преемников обновляются) — канон SELECT_cg.
+  mergeMBB->splice(mergeMBB->begin(), BB,
+                   std::next(MachineBasicBlock::iterator(MI)), BB->end());
+  mergeMBB->transferSuccessorsAndUpdatePHIs(BB);
+
+  // CFG: thisMBB → начало цепочки; блок цепочки → (T|F, следующий); последний
+  // → (T|F, исход); исход → merge (fallthrough); другое плечо → merge.
+  BB->addSuccessor(Chain[0]);
+  for (unsigned K = 0; K + 1 < Chain.size(); ++K)
+    Chain[K]->addSuccessor(Chain[K + 1]);
+  Chain.back()->addSuccessor(Outcome);
+  Outcome->addSuccessor(mergeMBB);
+  Other->addSuccessor(mergeMBB);
+
+  // Другое плечо вычисляет своё значение явной копией в свежий vreg (то, что
+  // PHIElimination вставил бы сам) — и потому не является «голой ветвью»:
+  // Early Tail Duplication (-O1+, новый PM) сворачивает блок из одного BR_cg
+  // в предков (у плеча их два и больше), блок исчезает до phi-node-elimination,
+  // обе ветви цепочки идут прямо в merge, и PHIElimination вынужден расчеплять
+  // критические рёбра — а удаление ПОСЛЕДНЕГО по нумерации блока проходит мимо
+  // детектирования в unreachable-mbb-elimination, и кэшированные SlotIndexes
+  // устаревают («Blocks must be added in order» в insertMBBInMaps). Исход
+  // пустой (fallthrough), его копию вставит PHIElimination.
+  Register OtherVal[4];
+  for (unsigned R = 0; R != NR; ++R) {
+    Register Src = MI.getOperand(NR + (Other == T ? 0 : NR) + R).getReg();
+    OtherVal[R] = MRI.createVirtualRegister(&PDP11::GR16AllocRegClass);
+    BuildMI(*Other, Other->end(), dl, TII.get(TargetOpcode::COPY), OtherVal[R])
+        .addReg(Src);
+  }
+  BuildMI(*Other, Other->end(), dl, TII.get(PDP11::BR_cg)).addMBB(mergeMBB);
+
+  // merge: PHI на каждый результат (ромб значений), lo…hi; хвост уже на месте.
+  for (unsigned R = NR; R-- > 0;)
+    BuildMI(*mergeMBB, mergeMBB->begin(), dl, TII.get(TargetOpcode::PHI),
+            MI.getOperand(R).getReg())
+        .addReg(Other == T ? OtherVal[R] : MI.getOperand(NR + R).getReg())
+        .addMBB(T)
+        .addReg(Other == F ? OtherVal[R] : MI.getOperand(2 * NR + R).getReg())
+        .addMBB(F);
+
+  MI.eraseFromParent();
+  return mergeMBB;
 }
 
 MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
@@ -1773,6 +2201,21 @@ MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
     // Цепочка блоков сравнения i32/i64 (E3.4) — см. emitWideBrccChain:
     // возвращает последний блок цепочки, не thisMBB.
     return emitWideBrccChain(MI, BB, TII);
+  case PDP11::SELCCW2:
+  case PDP11::SELCCW2I:
+  case PDP11::SELCCW4:
+  case PDP11::SELCCW4I:
+  case PDP11::SELCCW2M2:
+  case PDP11::SELCCW2M2I:
+  case PDP11::SELCCW4M2:
+  case PDP11::SELCCW4M2I:
+  case PDP11::SELCCW2M4:
+  case PDP11::SELCCW2M4I:
+  case PDP11::SELCCW4M4:
+  case PDP11::SELCCW4M4I:
+    // Значение сравнения i32/i64 (E3.5) — см. emitWideSelectChain:
+    // возвращает mergeMBB (хвост блока переехал туда), не thisMBB.
+    return emitWideSelectChain(MI, BB, TII);
   // Селект-ромб: форма BRCC повторяет форму сравнения псевдо.
   case PDP11::SELECT_cg_rr:
     BrccOpc = PDP11::BRCC_rr;

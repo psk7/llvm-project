@@ -20,25 +20,29 @@
 > names `PDP11-STATE.md` or the target `README.md` as the file to update, the
 > `-EN` file is meant.
 >
-> Checkpoint updated: **2026-12-22 -- E3.4 DONE: BRANCHING ON COMPARISONS
-> i32/i64 (target code only, 4 files; chains of "CMP word; Bcc" blocks from
-> the pseudos BRCCW2/BRCCW2I/BRCCW4/BRCCW4I; three Custom actions because
-> the SETCC result is i1 in this LLVM -- BR_CC, BRCOND (it also takes
-> `br (fcmp)`) and a marker for the VALUE of a comparison, which stays an
-> honest fatal until E3.5). The code and the tests are in the working tree,
-> awaiting the user's commit "PDP11 E3.4" (the base is 06b5bde4ca40 "PDP11
-> E2.5c fix"). Found along the way: the OBJ block of `i64.ll` had been dead
-> since E3.3 (no RUN line with the OBJ prefix) -- restored. Done before:
-> the fix of defect (c) COMMITTED 06b5bde4ca40 ("PDP11 E2.5c fix",
-> 2026-12-21; results -- sec. 3.15), the fix of defect (b) COMMITTED
-> 1b3dae203931 ("PDP11 E2.5b fix", 2026-12-18), the fix of defect (a)
-> COMMITTED 866fd3555b69 ("PDP11 E2.5a fix"), the E2.5 fix --
+> Checkpoint updated: **2026-12-22 -- E3.5 DONE: THE VALUE OF
+> COMPARISONS i32/i64 (target code only, 4 files; the node family
+> SELECT_CC_WIDE* with the pseudos SELCCW* -- the same chains of "CMP word;
+> Bcc" blocks with a value diamond (a PHI in the merge block); a select with
+> i32/i64 arms is ONE chain with a PHI per word; the generic "and x, 1" mask
+> of the zext promotion is removed by the known-bits hook; along the way: the
+> target hook `shouldAvoidTransformToShift` -- shifts are libcalls, the
+> generic "comparison through a shift" folds produced a libcall instead of
+> "tst; blt", there since E2.5 for i16 too -- and a new common-code finding
+> (a residual case of upstream candidate No. 1, avoided in the target --
+> sec. 3.17). No target fatal "until E3" remains; `i32-diag.ll` is renamed
+> to `i32-pass.ll`. The code and the tests are in the working tree, awaiting
+> the user's commit "PDP11 E3.5" (the base is 48d3b309756b "PDP11 E3.4").
+> Done before: E3.4 COMMITTED 48d3b309756b ("PDP11 E3.4", 2026-12-22;
+> results -- sec. 3.16), the fix of defect (c) COMMITTED 06b5bde4ca40
+> ("PDP11 E2.5c fix", 2026-12-21; results -- sec. 3.15), the fix of defect
+> (b) COMMITTED 1b3dae203931 ("PDP11 E2.5b fix", 2026-12-18), the fix of
+> defect (a) COMMITTED 866fd3555b69 ("PDP11 E2.5a fix"), the E2.5 fix --
 > f30341c73e44 ("PDP11 E2.5 fix"), E3.3 --
 > 0fb9d1062821 (multiword ADD/SUB i32/i64: ADD/ADC and SUB/SBC chains),
 > E3.2 -- a32153213dd8, E3.1 -- 47bbdb45fbf2, STAGE E2 -- 88a2c92d6110, the
 > English working documents -- 04572b6c8ae2; the next step -- only on the
-> user's explicit instruction (the plan: E3.5, the value of a comparison --
-> setcc/select).**
+> user's explicit instruction (the plan: E3.6, byte operations i8/i1).**
 >
 > State: closed are E0 (architecture registration), E1 (MC layer) and E2
 > (minimal CodeGen: i16, calls, frame, load/store, branching -- both llc
@@ -50,24 +54,27 @@
 > fix of defect (b) -- sec. 3.13; the preparation of the fix of defect (c)
 > -- sec. 3.14, the fix itself -- sec. 3.15; E3.4 -- branching on
 > comparisons i32/i64 (chains of compare blocks; branching on fcmp and on
-> the overflow bit included).
-> CodeGen/PDP11 -- 33 tests, 323 RUN lines;
+> the overflow bit included); E3.5 -- the VALUE of a comparison i32/i64
+> (the same chains + value diamonds; a select with i32/i64 arms is one
+> chain with a PHI per word; zext/sext/select of an icmp, of the overflow
+> bit and of an fcmp).
+> CodeGen/PDP11 -- 33 tests, 312 RUN lines;
 > regression over the 9 standard paths -- 1145 tests, 0 failures; the
 > extended run -- 5652, 0 failures. What has been built and how it is
 > arranged -- sec. 3 (E3.1 -- sec. 3.8, E3.2 -- sec. 3.9, E3.3 -- sec. 3.10,
 > the E2.5 fix -- sec. 3.11, the fix of defect (a) -- sec. 3.12, the fix of
 > defect (b) -- sec. 3.13, the fix of defect (c) -- sec. 3.15, E3.4 -- sec.
-> 3.16);
+> 3.16, E3.5 -- sec. 3.17);
 > the E3 plan with steps and pitfalls -- sec. 4 (status and deviations -- at
 > the beginning of the corresponding step); API lessons -- sec. 5 (items
 > 81-90 -- E3.1, 91-99 -- E3.2, 100-110 -- E3.3, 111-120 -- the E2.5 fix,
 > 121-128 -- the fix of defect (a), 129-138 -- the fix of defect (b), 139-141
-> -- the preparation and the fix of defect (c), 142-150 -- E3.4);
+> -- the preparation and the fix of defect (c), 142-150 -- E3.4, 151-159 -- E3.5);
 > environment and scripts --
 > sec. 1 and sec. 6 (the control build was rebuilt on R: after the F:
 > crash). The step-by-step E2 history is condensed in sec. 3.5-3.7 and
 > sec. 4.6 (the full one -- `git show 88a2c92d6110:PDP11-STATE.md`; decisions
-> -- `PDP11.md` sec. 20, rows E3.1-E3.4, the E2.5 fix and the fixes of
+> -- `PDP11.md` sec. 20, rows E3.1-E3.5, the E2.5 fix and the fixes of
 > defects (a) and (b)).
 >
 > **Working rule: one step per session -- implementation -> control lit
@@ -144,9 +151,10 @@ after the F: crash)
   FileCheck/not/split-file/count, llvm-{readobj,readelf,objdump,nm,size,objcopy,
   strip,ar,dwarfdump,symbolizer}, obj2yaml/yaml2obj
 
-**Mandatory regression for every step -- 9 standard paths** (at E3.4 and
-at the fix of defect (c): 1145 tests = 1089 PASS + 55 Unsupported + 1 XFAIL
-(E3.4 adds no test FILES -- 316 -> 323 RUN lines of CodeGen/PDP11); at the
+**Mandatory regression for every step -- 9 standard paths** (at E3.5, E3.4
+and at the fix of defect (c): 1145 tests = 1089 PASS + 55 Unsupported + 1
+XFAIL (E3.4 adds no test FILES -- 316 -> 323 RUN lines of CodeGen/PDP11;
+E3.5 renames one file -- 323 -> 312 RUN lines); at the
 fix of defect (b): 1144 tests = 1088 PASS + 55 Unsupported + 1 XFAIL; at the fix of
 defect (a): 1143 = 1087 + 55 + 1; at the E2.5
 fix: 1142 = 1086 + 55 + 1; at E3.3 it was 1141 =
@@ -157,8 +165,8 @@ fix: 1142 = 1086 + 55 + 1; at E3.3 it was 1141 =
 way; Unsupported/XFAIL
 are target-independent, the pre-existing ones;
 the list of Unsupported by name is in the log with `--show-unsupported`, the
-baseline is `R:\etc\temp\opencode\e34-reg9.log` (the previous one --
-`fixc-reg9.log`; name comparison --
+baseline is `R:\etc\temp\opencode\e35-reg9.log` (the previous one --
+`e34-reg9.log`; name comparison --
 `e33-regcmp.ps1 -Base <baseline> -Now <log>`; the built-in name comparison in
 `e32-reg9.ps1` does not work -- it prints base=0/now=0, use only its summary);
 run -- `powershell -File R:\etc\temp\opencode\e32-reg9.ps1 -Tag
@@ -173,7 +181,8 @@ The extended run (stage finalization and steps with common code; at E3.3 it was
 run as a check -- the common code did not change): + the PDP11 tests of the
 tools (`llvm\test\tools\...\*pdp11*` -- 10 files), `CodeGen\MSP430`,
 `CodeGen\X86` (the list of paths is `R:\etc\temp\opencode\e31-ext-paths.txt`,
-`-j 20`): at E3.2, E3.3, E3.4, the E2.5 fix and the fixes of defects (a), (b) --
+`-j 20`): at E3.2, E3.3, E3.4, E3.5, the E2.5 fix and the fixes of defects
+(a), (b) --
 the same 5652 tests = 5634 PASS + 3 Unsupported + 15 XFAIL, 0 failures
 (~160 s; `fixa-ext.ps1 -Tag <log>`); together with the 9 paths --
 at the fix of defect (b) 6796 = 6722 + 58 + 16 (at the fix of defect (a)
@@ -1633,6 +1642,175 @@ build).
   (leg+npm: 16 lines, the same set of instructions), the same as at
   every step since E2.7.
 
+### 3.17 Results of E3.5 -- the value of comparisons i32/i64 (what has been built)
+
+- **Target code only, 4 files** (`PDP11InstrCodeGen.td` +253/-35,
+  `PDP11ISelLowering.cpp` +598/-155, `PDP11ISelLowering.h` +34/-7,
+  `PDP11ISelDAGToDAG.cpp` +3/-14); no common LLVM code. The marker
+  `CMP_WIDE2/4` and its fatal in `PDP11DAGToDAGISel::Select` are GONE (the
+  include of `PDP11ISelLowering.h` in the DAG-to-DAG file was E3.4's -- it
+  goes with them); `reportFatalWideSetcc` stays only as the defensive
+  branch of `ReplaceNodeResults(SETCC)` -- unreachable (the result of a
+  SETCC in the DAG is i1, the generic code promotes it).
+- **ONE node family**: `PDP11ISD::SELECT_CC_WIDE2/SELECT_CC_WIDE4` (one
+  i16 result) and `..._M2/..._M4` (2/4 results). The operands: the words
+  of the true value, the words of the false value, `$cc` = the
+  ISD::CondCode of the whole comparison (as with BR_CC_WIDE), the words a
+  lo..hi, the words b lo..hi; six EXACT profiles (2/4 words x 1/2/4
+  results, not variadic) -> the pseudos `SELCCW2/SELCCW4`,
+  `SELCCW{2,4}M{2,4}` and the `...I` forms (the class `PDP11SelWideCG`:
+  usesCustomInserter, no flags; `$cc` is the CondCode, NOT a Bcc opcode --
+  a loud comment in the .td). A select with i32/i64 arms is ONE node: one
+  chain, a PHI per result word.
+- **THREE entry points** (one `setOperationAction` line each: SETCC,
+  SELECT_CC, SELECT for {i32,i64} = Custom; the action is keyed by the
+  COMPARE-OPERAND type on the operand path and by the RESULT type on the
+  result path -- one line serves both paths of SELECT_CC):
+  - `LowerOperation(SETCC)` -- `lowerWideSetcc` (the type legalizer ALWAYS
+    visits the promoted copy SETCC', lesson 142): the copy -> the node
+    with the arms 1/0 (the zext path; an i1 argument of a call; an i1
+    return). For a branch the copy dies (BR_CC/BRCOND took the original
+    node). The folds against 0/-1 -> a plain `SELECT_CC` i16 (the path of
+    E2.5: "tst hi; blt", "bis lo, hi; tst; bne").
+  - `LowerOperation(SELECT_CC)` -- `lowerWideSelectCC` (the hook fires on
+    the OPERAND expansion): select over an icmp i32/i64 with i16 arms and
+    `sext i1 -> i16` (DAGCombiner `foldSextSetcc` turns it into
+    `select_cc ..., -1, 0` BEFORE the type legalization) -> the node with
+    the arms of the select.
+  - `ReplaceNodeResults(SELECT)` -- `lowerWideSelectCond` (the hook fires
+    on the RESULT expansion; the results of a node are scanned BEFORE its
+    operands): `select`/`sext -> i32/i64` -> the multi-result node (the
+    sketch expected the generic route with a duplicated compare). The
+    condition is recognized in three shapes: (i) a raw SETCC with wide
+    operands; (ii) our node with the arms 1/0 -- the real case (the SETCC
+    was visited first), also under a surviving `and x, 1`; (iii) the
+    narrowed materialization `SELECT_CC(x, y, cc, 1, 0)` -> a plain
+    SELECT_CC with the wide result (re-legalized: the generic split, one
+    narrow compare per word-diamond). Anything else (a comparison i16, an
+    arbitrary boolean, fcmp) -> an EMPTY result -> the generic route
+    (`SplitRes_Select`: diamonds per word on the 0/1 value -- correct).
+    `ReplaceNodeResults(SELECT_CC)` answers the narrowed node with an
+    empty result (generic) and a wide-operand SELECT_CC with the same one
+    chain (unreached in the tests -- completeness).
+  - The shared `prepareWideCmp` (the constant swap and the folds against
+    0/-1 of E3.4's `lowerWideBrCC`) serves the branch, the zext path and
+    both select hooks; `packWideWords` (the BUILD_PAIR packing of E3.3) --
+    ADD/SUB and the multi-result select.
+- **Known bits** (`computeKnownBitsForTargetNode`): a bit of the node is
+  known iff it is known the same way in both arms (Zero = Zt & Zf, One =
+  Ot & Of); for the arms 1/0 the upper 15 bits are known zero -> the
+  DAGCombiner removes the generic mask `and x, 1` that
+  `PromoteIntOp_ZERO_EXTEND` adds (`SimplifyDemandedBits`: "If the LHS
+  already has zeros where RHSC does, this 'and' is dead"). Verified in
+  the type-legalized DAG of the Debug build: no `and` over the node, no
+  BIC in the code. The 4 safety-net Pats of the preparation were not
+  needed.
+- **`shouldAvoidTransformToShift` = true** (the MSP430 canon; until the
+  shift instructions E3.10-E3.12): without it `zext (icmp slt x, 0)` became
+  `trunc (srl x, bw-1)` -- a libcall `__lshrsi3`/`__lshrhi3` instead of
+  "tst; blt" (`SimplifySelectCC -> foldSelectCCToShiftAnd`: "(X < 0) ? A :
+  0 -> and (srl X, ...), A"); likewise `sext` (`__ashrsi3`) and
+  `select (icmp slt x, 0), 7, 0`. It had been there since E2.5/E3.1 for
+  i16 too -- no test covered the shape (found by the new
+  `cmp_val_z_vs0_slt`).
+- **The inserter `emitWideSelectChain`** (FinalizeISel, SSA): the chain
+  blocks are built by `emitWideCmpBlocks` (the loop of `emitWideBrccChain`
+  extracted; the E3.4 output is unchanged -- its chains are
+  byte-identical), the targets T/F are fresh arm blocks; the layout
+  thisMBB -> chain -> Outcome (the arm "all words equal": T for
+  eq/le/ge/ule/uge, else F; falls through into merge) -> merge (a PHI per
+  result lo..hi, then the tail of thisMBB; the successors of thisMBB move
+  with their PHIs -- the canon SELECT_cg) -> Other (the second arm: a
+  COPY of its value words into fresh vregs + `BR_cg merge`). Returns
+  mergeMBB (FinalizeISel continues the scan there). Every block gets
+  `setCallFrameSize(TII.getCallFrameSizeAt(MI))`. There is NO inversion
+  of the DAG builder (no branch): for a word i first "the word decides
+  TRUE" (Tcc -> T), then "decides FALSE" (Fcc -> F). i32: slt =
+  [blt T][bgt F][bcs T] -> F; sgt = [bgt T][blt F][bhi T] -> F; sle =
+  [blt T][bgt F][bhi F] -> T; sge = [bgt T][blt F][bcs F] -> T; eq =
+  [bne F][bne F] -> T; ne = [bne T][bne T] -> F.
+- **Found on the first build: a "bare branch" arm block is folded by Early
+  Tail Duplication** (an assertion "Blocks must be added in order" in
+  `SlotIndexes::insertMBBInMaps`, -O2 in the new PM only; lesson 156). The
+  fix in the target: the COPY in the arm block (above) -- the block is
+  neither "simple" nor completely duplicable and survives. The residual
+  common bug -- upstream candidate No. 6 (sec. 6); NOT fixed in E3.5 (no
+  common code).
+- **What stays generic on purpose** (documented, not defects; E4
+  candidates): boolean expressions as the condition of an i32/i64 select
+  (diamonds per word on the 0/1 value); fcmp as the condition of an
+  i32/i64 select (the 0/1 materialization via the fold + N diamonds); the
+  mask after a live-out copy of a boolean (`cmp_val_both`: one BIC); a
+  narrow-condition wide select (N diamonds with one compare); the
+  constants of the arms stand before the compare at -O0 and the arm gets
+  a COPY (`mov R3, R0; br`) at -O2 -- the sketch's literal "mov #1, R /
+  clr" is NOT built (a rematerialization in the arm is the E4 candidate);
+  a comparison used both as a value and as a branch costs two chains
+  (`cmp_val_both`; CSE of the compares -- E4); `store i1` is the byte
+  store (E3.6).
+- **Tests** (the RUN-line template; MIR at -O2 after ISel, EXP at -O0
+  after the last pass -- both in both pipelines):
+  - `i32.ll` +36 functions `cmp_val_*` (14 RUN lines unchanged): the 10
+    conditions as a value (zext -> i16; MIR + EXP for all of them), sext
+    -> i16/i32/i64, zext -> i32/i64, 4 with a constant (the word
+    boundaries; a constant on the left), 2 folds against zero (the narrow
+    diamond: "tst hi; blt", "bis lo, hi; tst; bne"), select with i16 arms
+    (registers, a `ne` chain, constants), select with i32/i64 arms (ONE
+    chain, a PHI per word: MIR), an i1 argument of a call, an i1 return,
+    the overflow bit of `llvm.uadd.with.overflow`, `and` of two
+    comparisons, a store of the value, the value in arithmetic, a
+    comparison used as a value AND as a branch, a select inside a call
+    sequence (a stack argument), a select in a loop.
+  - `i64.ll` +23 functions `cmp64_val_*`: the 10 conditions (a 7-block
+    chain), sext -> i16/i64 (4 PHIs: MIR), zext -> i32/i64, 3 with a
+    constant, 2 against zero ("bis x3; tst; bne"), select with i16/i32/
+    i64 arms (MIR), the overflow bit of `llvm.ssub.with.overflow.i64`
+    ("bit a^b, a^r; blt").
+  - `libcalls.ll` +2: `fcmpval32` ("jsr PC, __ltsf2; tst R1; blt"),
+    `fcmpval64` ("jsr PC, __nedf2; bis R1, R0; tst R0; bne") -- ONE call
+    each: the value of an fcmp goes through the same fold against zero
+    as select over fcmp (`fcmp32`/`fcmp64` are byte-identical).
+  - `unsupported.ll`: the uaddov section and its 2 RUN lines removed
+    (15 -> 13), the header updated.
+  - `i32-diag.ll` -> `i32-pass.ll` (the pass-through checks only; 8 RUN
+    lines; the negative control of lesson 147 done -- a broken LEGAL line
+    fails the test).
+  - The directory: 33 tests, 323 -> 312 RUN lines.
+- **An executable check of the semantics** (`e35-sim.py` -- the E3.4 tool
+  with a spec per function: the argument types, the result kind (R0 /
+  R0-R1 / R0-R3 / the argument captured at an external call / the
+  memory), the reference): `i32.ll` -- 36 functions, 220512 cases at
+  -O0/-O2, 0 mismatches; `i64.ll` -- 23 functions, 141116 cases, 0
+  mismatches. The order of the branches of the hand-written MIR lines is
+  cross-checked against the dumps (`e35-verify.py`: 5 MIR blocks, 0
+  mismatches); the EXP blocks of all the 59 functions are GENERATED from
+  the dumps (`e35-expblocks.py --regen`) and then cross-checked (36 + 23
+  blocks, 0 mismatches).
+- **Regression**: CodeGen/PDP11 -- 33/33; the 9 paths -- 1145 = 1089
+  PASS + 55 Unsupported + 1 XFAIL, 0 failures, the Unsupported names
+  55/55 the same; the extended run -- 5652 = 5634 + 3 + 15, 0 failures
+  (the paths do not include CodeGen/PDP11); the asm of all the tests
+  against the replay of the E3.4 build (`e35-asmcmp.py --old
+  e27-replay-e34`): 112 variants, 100 byte-identical, the 12 changed ones
+  differ ONLY by the new functions (i32: 36, i64: 23, libcalls: 2 -- x 4
+  variants = 244 new functions), no existing function changed or gone
+  (`fcmp32`/`fcmp64`, all the E3.4 chains, the narrow selects --
+  byte-identical); the sweep -- 174 runs + 58 round-trips, 0 failures
+  (`i32-pass.ll` is swept); the hazard scanner -- 174 runs, 0 hazards;
+  the probes (`e35-rcmatrix.py`: every consumer shape of a comparison
+  value, 236 runs): before the step 164 failures (the fatal of E3.4) ->
+  4 (only `store i1` -- "Cannot select: store (s8)", E3.6), in the
+  control AND the Debug build; the control build -- 0 warnings, 0 errors.
+- **The user's Debug build**: rebuilt with `e32-user-build.cmd`
+  (target-only): 40 steps, 0 warnings, 0 errors; the type profiles of the
+  new nodes pass the DAG verifier of the Debug build; the replay stand --
+  312 RUN lines in 33 tests, 0 failed (no assert of the build fired); the
+  byte comparison with the control build: 112 variants, 4 where both
+  builds refuse (the diagnostic tests -- expected), 2 differences -- the
+  known `call.ll -O2 farloop` (leg+npm), the same as at every step since
+  E2.7. The outputs `R:\etc\temp\opencode\e27-replay-e35\` = the asm
+  baseline for the next step.
+
 ---
 
 ## 4. E3 STAGE PLAN - types i1/i8/i32/i64, shifts, multiplication/division, multiword comparisons
@@ -1649,11 +1827,10 @@ build).
 > 2026-12-17 (results -- sec. 3.11), the fix of defect (a) -- 2026-12-18
 > (results -- sec. 3.12), the fix of defect (b) -- 2026-12-18 (results --
 > sec. 3.13), the fix of defect (c) -- 2026-12-21 (results -- sec. 3.15),
-> E3.4 -- 2026-12-22 (results -- sec. 3.16; not committed yet); the next
-> step --
-> only on the user's explicit instruction; proposal: E3.5 (the value of a
-> comparison -- the entry is the marker of sec. 3.16, see the note in the
-> E3.5 sketch).**
+> E3.4 -- 2026-12-22 (results -- sec. 3.16; COMMITTED 48d3b309756b), E3.5
+> -- 2026-12-22 (results -- sec. 3.17; not committed yet); the next step --
+> only on the user's explicit instruction; proposal: E3.6 (byte operations
+> i8/i1, the sketch below).**
 
 ### 4.1 Rules for executing the stage
 
@@ -2136,6 +2313,22 @@ sec. 7.4).
   i32 (only compare blocks).
 
 #### E3.5 - Comparisons i32/i64: materialization (SETCC / SELECT_CC) [M]
+> **STATUS (2026-12-22): DONE, NOT COMMITTED (awaiting the user's commit
+> "PDP11 E3.5"; the base is 48d3b309756b "PDP11 E3.4"). Results and the
+> deviations from the sketch below -- sec. 3.17; lessons -- sec. 5 items
+> 151-159; the journal -- `PDP11.md` sec. 20 (row E3.5). The main
+> deviations: the marker of the note below is REPLACED by the node family
+> `SELECT_CC_WIDE{2,4}` (+ the multi-result forms M2/M4) with the pseudos
+> `SELCCW*` -- the diamond "mov #1 / clr" of the sketch became the PHI
+> diamond of the canon SELECT_cg (the constants stand before the compare,
+> a rematerialization in the arm is an E4 candidate); a select with
+> i32/i64 arms is ONE chain with a PHI per word (the sketch expected a
+> duplicated compare); the tests live as sections of `i32.ll`/`i64.ll`
+> (not `setcc.ll`/`select.ll`); two additions found on the way: the hook
+> `shouldAvoidTransformToShift` and the COPY in the arm block (sec. 3.17).
+> The criterion is met: no target fatal "until E3" remains,
+> `i32-diag.ll` is renamed to `i32-pass.ll`. The note below is history
+> (the view of E3.4).**
 > **NOTE after E3.4 (read first): the entry for a comparison as a VALUE
 > is the MARKER `PDP11ISD::CMP_WIDE2/CMP_WIDE4` (sec. 3.16, lesson 142):
 > `lowerWideSetcc` replaces the promoted copy SETCC' (the i16 result, the
@@ -2404,7 +2597,8 @@ types") does not depend on it.
   optimization is E4), select i32/i64, bswap i32/i64, i128 (if it compiles --
   fixate it; otherwise an honest fatal with an owner).
 - unsupported.ll: ONLY the items with E4/E6 owners remain (atomics, inline
-  asm with constraints...); update the header. i32-diag.ll is renamed (E3.5).
+  asm with constraints...); update the header. i32-diag.ll was renamed to
+  i32-pass.ll (E3.5).
 - Regression: 9 paths + the extended run (the PDP11 tools, CodeGen/MSP430,
   CodeGen/X86) -- 0 failures; TargetParserTests if the Triple is changed.
 - The user's build: the targets of sec. 1 + the tools; the replay stand
@@ -3731,7 +3925,7 @@ into account in sec. 3.7 and sec. 5):
     itself. `select` with i16 arms over an icmp i32 never sees the hook
     nor the marker: DAGCombiner folds `select (setcc)` into SELECT_CC
     first -- the generic select_cc tree (correct, long; checked by
-    execution) until E3.5.
+    execution; since E3.5 -- the target chain, sec. 3.17).
 144. **How to read our CMP**: the flags are "src - dst" -- the FIRST
     operand minus the second (spec sec. 1.3; the mnemonic of a Bcc relates
     to "the first operand vs the second"). In the I-form "cmp #imm, a;
@@ -3811,6 +4005,110 @@ into account in sec. 3.7 and sec. 5):
     enough for a step without common code. That the new code is really in
     the build is verified by compiling one of the new tests with that llc
     before the stand runs.
+151. **The value forms of the world of i1 (E3.5)** -- what a consumer of
+     a comparison looks like in the legalized DAG (verified with
+     `-debug-only=isel` on the Debug build): zext -> `and (copy), 1` (the
+     promotion of ZERO_EXTEND adds the generic mask); sext -> DAGCombiner
+     `foldSextSetcc` turns it into `select_cc ..., -1, 0` BEFORE the type
+     legalization when the result type is legal (i16), and into
+     `select (setcc), -1, 0` when it is not (i32/i64); `select (setcc)`
+     with i16 arms -> SELECT_CC (`visitSELECT` needs
+     `isOperationLegalOrCustom(SELECT_CC, VT)`, which REQUIRES a legal
+     type -- a select with i32/i64 arms NEVER becomes SELECT_CC); an i1
+     argument/return -> `CopyToReg $r0, (copy)` without a mask.
+152. **Where a Custom hook fires**: `ExpandIntegerOperand(N, OpNo)` calls
+     `CustomLowerNode(N, operand VT, false)` FIRST -> `LowerOperation`
+     with the operands still illegal (the action is keyed by the OPERAND
+     type: SETCC/BR_CC/SELECT_CC Custom for i32/i64);
+     `ExpandIntegerResult(N, ResNo)` calls `CustomLowerNode(N, result VT,
+     true)` FIRST -> `ReplaceNodeResults` (keyed by the RESULT type:
+     SELECT/SELECT_CC/ADD/SUB). The results of a node are scanned BEFORE
+     its operands: `ReplaceNodeResults` sees the raw operands. An EMPTY
+     `Results` means "not mine" -> the generic expansion
+     (`CustomLowerNode`: `if (Results.empty()) return false`).
+153. **The visit order decides the shape of a condition**: for `select`
+     with an i32 result the legalizer has (as a rule) already visited the
+     SETCC, so the condition is our materialization node; to say "not
+     mine" by the shape is safe only when EVERY own shape is enumerated
+     (a raw SETCC with wide operands; our node with the arms 1/0 -- also
+     under a surviving `and x, 1`; the narrowed `SELECT_CC(x, y, cc, 1,
+     0)`); anything else returns an empty result -> the generic route
+     (correct by construction).
+154. **Known bits remove generic masks**: `PromoteIntOp_ZERO_EXTEND` adds
+     `and x, 1`; `TargetLowering::SimplifyDemandedBits` (ISD::AND) drops
+     it when the upper bits of x are known zero; for a target node that
+     needs `computeKnownBitsForTargetNode` (the signature: `(const SDValue
+     Op, KnownBits &Known, const APInt &DemandedElts, const SelectionDAG
+     &DAG, unsigned Depth = 0) const`; for a select-like node a bit is
+     known iff known the same way in both arms: Zero = Zt & Zf, One = Ot &
+     Of). The hook is the tool; no .td Pat for the mask was needed.
+155. **`shouldAvoidTransformToShift`: our shifts are libcalls.** Without
+     the hook `zext (icmp slt x, 0)` became `trunc (srl x, bw-1)` = a
+     libcall instead of "tst; blt" (`foldSelectCCToShiftAnd`: "(X < 0) ? A
+     : 0 -> and (srl X, ...), A"; the same for sext and for select by the
+     sign). It had been there for i16 since E2.5/E3.1 -- unnoticed because
+     no test had the shape. MSP430 overrides the hook too (with its own
+     Amount threshold); we return true for everything until E3.10-E3.12.
+     A test "a comparison against zero as a value" is mandatory on a
+     target without shift instructions.
+156. **A custom inserter must not leave a "bare branch" block with two or
+     more predecessors** (found on the first build of E3.5: the assertion
+     "Blocks must be added in order" of `SlotIndexes::insertMBBInMaps`,
+     -O2 in the new PM only). The chain: Early Tail Duplication
+     (`TailDuplicator::duplicateSimpleBB`) folds a block that consists of
+     ONE unconditional branch into its predecessors (redirecting them to
+     its successor) BEFORE phi-node-elimination; then PHIElimination has
+     to split the critical edges (the arm value is live-out through the
+     PHI of both predecessors) and calls `insertMBBInMaps` on the CACHED
+     SlotIndexes (computed by `stack-coloring`); meanwhile
+     `unreachable-mbb-elimination` called `RenumberBlocks()`: the removed
+     block was the LAST numbered one -> no surviving number changed -> the
+     `Renumbered` check (the fix of E2.7, upstream candidate No. 1) does
+     not fire -> the analyses are preserved stale -> the number of the new
+     block != `MBBRanges.size()`. In the legacy PM PHIElimination has no
+     SlotIndexes (`getAnalysisIfAvailable` -> null) -- no assert. The
+     SELECT_cg diamond is folded too, but its arm block has ONE
+     predecessor and no edge split follows (lesson 111-120: the copy lands
+     in the compare block). Fix in the target: the arm block with the
+     explicit branch carries a COPY of its value into a fresh vreg (what
+     PHIElimination would insert anyway) -- not a "simple BB", not
+     completely duplicable (the predecessors have two successors) -> the
+     block survives; the outcome block stays empty (it can fall through --
+     ETM does not touch it). The residual common bug -- upstream candidate
+     No. 6 (sec. 6); a release build would NOT assert but work with a
+     stale block range.
+157. **The opcode enum of TableGen is sorted by NAME, not by the order of
+     the definitions**: `SELCCW*` = 471..482 landed between `JMP_cg` (437)
+     and `SELECT_cg_*` (483+), shifting the latter by 12. Lesson 145 said
+     "new pseudos are appended after the old ones" -- true only for names
+     that sort after all the existing ones. The Bcc opcodes (355..397)
+     sort before everything added so far -> stable; the MIR checks pin
+     only them.
+158. **A multi-result SDTypeProfile**: `SDTypeProfile<NumResults,
+     NumOperands, [SDTCisVT<0, i16>, ...]>` -- the constraints are indexed
+     results first, then operands (m + m + 1 + 2n entries for our nodes); a
+     missing entry fails TableGen ("expected ']' at end of list value").
+     The profiles and the 12 pseudos are GENERATED (`e35-mktd2.py`: the
+     counts cannot be mistyped, the style of the file -- 79 columns). The
+     Read tool renders the `>` of a `)]>;` sequence unreliably in .td
+     files (it showed `)])];`) -- check bytes with python `ascii()` or
+     `fixa-check.py`, never by eye; the `edit` tool then fails to find
+     such lines -- patch with a script.
+159. **The EXP blocks are generated and then cross-checked**: the chain of
+     every function (compares, branches, calls in the order of the dump)
+     is written by `e35-expblocks.py <add> <test> --regen` from the real
+     -O0 dump after the last pass; `MIR-NOT`/`EXP-NOT` is a RANGE until
+     the next label of the same prefix (lesson 146) -- every function
+     with a compare needs its own block, or the NOT of the previous block
+     covers it and fails. A compare folded into a BIT test is a compare
+     too (`BIT_rr` is in the KIND list of the checker). The simulator
+     spec of a function with mixed argument types: i32 -- a lo/hi pair,
+     i64 -- a quad, i16 -- one word, all consecutive from 2(SP); an
+     absolute operand with a relocation prints as `@#0` for EVERY field
+     of the global (the relocation line after the instruction names the
+     symbol) -- the listing parser maps `g`/`g+0x2` to artificial
+     addresses; the iteration count of a loop test stays small (the
+     simulator is slow: 0x7FFF iterations x 25 instructions x 3000 cases).
 
 ---
 
@@ -3839,8 +4137,10 @@ into account in sec. 3.7 and sec. 5):
 - **Script reference** (`R:\etc\temp\opencode\` -- keep; backup copies in
   `C:\Users\psk\AppData\Local\Temp\opencode\e31-backup-20261216\` (E3.1),
   `...\e32-backup-20261216\` (E3.2), `...\e33-backup-20261217\` (E3.3) and
-  `...\e34-backup-20261222\` (E3.4);
-  the steps' repro files `e26-*`, `e27-*`, `e31-*`, `e32-*`, `e33-*`, `e34-*` are
+  `...\e34-backup-20261222\` (E3.4) and
+  `...\e35-backup-20261222\` (E3.5);
+  the steps' repro files `e26-*`, `e27-*`, `e31-*`, `e32-*`, `e33-*`,
+  `e34-*`, `e35-*` are
   temporary and can be cleaned up; `F:\etc\temp\opencode` -- the archive
   after the crash, read only):
   - `fbuild.cmd <targets>` -- control build (vcvars64 + cmake);
@@ -4035,6 +4335,31 @@ into account in sec. 3.7 and sec. 5):
     the step (the final design; the sections "THE DESIGN" of
     `e34-notes.md` are superseded by it); probes `e34-probe1..6.ll` (the
     last one: select over an icmp i32 -- the generic tree).
+   - E3.5 (2026-12-22; the directory `R:\etc\temp\opencode\e35\`):
+    `e35-plan.md` -- the preparation record (the facts F1-F7 with the
+    DAG anchors, the final design D1-D6, the edits by file, the tests,
+    the verification recipe V1-V12, the fixation checklist; read FIRST);
+    `e35-draft-lowering.cpp` / `e35-td-draft.td` (+ `e35-mktd2.py`, the
+    generator of the profiles and the 12 pseudos) -- the drafts;
+    `e35-apply-td.py`, `e35-apply-k11.py` (+ the text pieces
+    `e35-k11a..d.txt`), `e35-fixi32.py`, `e35-fixi64.py`,
+    `e35-expblocks.py <add> <test> [--regen]`, `e35-headers.py` -- the
+    scripts that applied the drafts and fixed the hand-written lines to
+    the real output; `e35-cycle.ps1` / `e35-gen.py` (the E3.4 cycle with
+    the e35 paths; the EXP RUN lines already exist in the tests); the
+    add-files `e35-i32-add.ll`, `e35-i64-add.ll`,
+    `e35-libcalls-add.ll`, the new file `e35-i32-pass.ll`;
+    `e35-verify.py` (as `e34-verify.py`; BIT tests are compares);
+    `e35-sim.py <t> [-O 0|2] [-Rand N] [fn...]` -- the execution with a
+    spec per function (argument types, result kind, reference); probes
+    `e35-probe1/2.ll` + `e35-rcmatrix.py [--ctl] [--out f]` -- the rc
+    matrix of every consumer shape (236 runs; BEFORE: 164 failures --
+    the negative control; AFTER: 4, only `store i1`); `e35-dag.py` (the
+    DAG stages of the Debug build per function); `e35-shiftprobe.ll` --
+    the shapes that the hook `shouldAvoidTransformToShift` protects;
+    `e35-regall.ps1` -- the regression recipe V4-V8 in one run (the log
+    `e35-regall.log`); `e35-asmcmp.py --old e27-replay-e34`;
+    `e35-progress.md` -- the operational record of the step.
 - **Verification of the user's build** (Debug + assertions, clang64, shared
   libraries): `llc -version` -> pdp11; replay of the RUN lines with its
   binaries by the stand above; byte-for-byte agreement with the control
@@ -4048,7 +4373,9 @@ into account in sec. 3.7 and sec. 5):
   build: 18 steps, 0 warnings, 0 errors), at the fix of defect (c) -- 110
   of 112 (RUN lines -- 316/316, 33 tests; the build: 2 steps, 0 warnings,
   0 errors), at E3.4 -- 110 of 112 (RUN lines -- 323/323, 33 tests; the
-  build: 33 steps, 0 warnings, 0 errors): the
+  build: 33 steps, 0 warnings, 0 errors), at E3.5 -- 110 of 112 (RUN
+  lines -- 312/312, 33 tests; the build: 40 steps, 0 warnings, 0
+  errors): the
   only difference is in call.ll at -O2 (farloop: a chain of independent
   "add" -- the same set of lines), the common scheduler gives a different
   order in Debug/clang64 and Release/MSVC; within each build it is
@@ -4095,12 +4422,21 @@ into account in sec. 3.7 and sec. 5):
   `PDP11-STATE-EN.md`, `llvm/lib/Target/PDP11/README-EN.md`, `PDP11.md`
   (sec. 20). Common LLVM code IS touched there -- by the user's decision,
   as a backport of an upstream-reviewed fix.
-  **Uncommitted as of 2026-12-22 -- E3.4** (awaiting the user's commit
-  "PDP11 E3.4"): `llvm/lib/Target/PDP11/{PDP11InstrCodeGen.td,
-  PDP11ISelLowering.h, PDP11ISelLowering.cpp, PDP11ISelDAGToDAG.cpp}`;
+  The commit "PDP11 E3.4" (48d3b309756b, 2026-12-22):
+  `llvm/lib/Target/PDP11/{PDP11InstrCodeGen.td, PDP11ISelLowering.h,
+  PDP11ISelLowering.cpp, PDP11ISelDAGToDAG.cpp}`;
   `llvm/test/CodeGen/PDP11/{i32.ll, i64.ll, libcalls.ll, unsupported.ll,
   i32-diag.ll}`; `PDP11-STATE-EN.md`, `llvm/lib/Target/PDP11/README-EN.md`,
   `PDP11.md` (sec. 20). No common LLVM code is touched in E3.4.
+  **Uncommitted as of 2026-12-22 -- E3.5** (awaiting the user's commit
+  "PDP11 E3.5"): `llvm/lib/Target/PDP11/{PDP11InstrCodeGen.td,
+  PDP11ISelLowering.h, PDP11ISelLowering.cpp, PDP11ISelDAGToDAG.cpp}`;
+  `llvm/test/CodeGen/PDP11/{i32.ll, i64.ll, libcalls.ll, unsupported.ll}`;
+  `llvm/test/CodeGen/PDP11/i32-pass.ll` (NEW -- the former `i32-diag.ll`
+  without its fatal sections: a delete + a new file in the working tree,
+  git shows the rename); `PDP11-STATE-EN.md`,
+  `llvm/lib/Target/PDP11/README-EN.md`, `PDP11.md` (sec. 20). No common
+  LLVM code is touched in E3.5.
 - **Common LLVM code touched in E2 and E3 (take it into account when
   updating the baseline, and as upstream candidates):**
   - `llvm/lib/CodeGen/UnreachableBlockElim.cpp` -- a fix of a common bug
@@ -4121,6 +4457,23 @@ into account in sec. 3.7 and sec. 5):
     `llvm/test/tools/UpdateTestChecks/update_llc_test_checks/pdp11-*` (E3.2:
     target support in `update_llc_test_checks.py`, +19 lines) -- **upstream
     candidate No. 4** (together with the target).
+  - `llvm/lib/CodeGen/UnreachableBlockElim.cpp` (+ `TailDuplicator.cpp`,
+    `PHIElimination.cpp` -- NOT touched; found in E3.5, sec. 3.17, lesson
+    156): a RESIDUAL case of the fix of E2.7 (candidate No. 1) -- when the
+    block removed before `unreachable-mbb-elimination` was the LAST
+    numbered one, `RenumberBlocks` compacts the numbering without
+    changing any surviving number, the `Renumbered` check does not fire,
+    the cached SlotIndexes stay stale (`MBBRanges.size()` is the old ID
+    count) and the critical-edge split of PHIElimination asserts "Blocks
+    must be added in order" (`SlotIndexes::insertMBBInMaps`) -- the new
+    PM, -O1+, assertions (a release build works with a stale block
+    range). Reproducer: a value diamond whose arm block is a bare `br`
+    with two predecessors (the first build of E3.5; e.g. a select i16 by
+    an icmp i32 followed by a phi that keeps the arm value live through
+    both predecessors). Not fixed (no common code in E3.5); avoided in
+    the target (the arm block carries a COPY). A possible fix: report a
+    modification also when `RenumberBlocks` shrank `MBBNumbering` --
+    **upstream candidate No. 6**.
   - CLOSED 2026-12-21 (defect (c), sec. 3.13/3.14/3.15): the upstream had
     fixed it INDEPENDENTLY -- PR #238888 (merged 2026-11-05) removes
     SlotIndexes/LiveIntervals from `MachineSink.cpp` altogether ("...the
@@ -4134,7 +4487,7 @@ into account in sec. 3.7 and sec. 5):
 - **Documents:** the working ones to update are this file
   (status/plan/lessons) and `llvm/lib/Target/PDP11/README-EN.md` (brief
   state and pointers); `PDP11.md` sec. 20 is the log (rows E1.4-E1.7,
-  E2.1-E2.7, E3.1-E3.3, the E2.5 fix, the fixes of defects (a) and (b);
+  E2.1-E2.7, E3.1-E3.5, the E2.5 fix, the fixes of defects (a) and (b);
   further on --
   one row per step). The
   frozen Russian

@@ -1,15 +1,15 @@
-; ЭТАПЫ E2.7/E3.1/E3.2/E3.3/E3.4 (PDP11-STATE.md §4): ИЗВЕСТНО НЕСДЕЛАННОЕ —
+; ЭТАПЫ E2.7/E3.1/E3.2/E3.3/E3.4/E3.5 (PDP11-STATE.md §4): ИЗВЕСТНО НЕСДЕЛАННОЕ —
 ; честные отказы.
 ;
 ; Всё, что выходит за рамки сделанного (E2: i16, вызовы, кадр, load/store,
 ; ветвления — §2 ТЗ; E3.1: mul/div/rem, сдвиги, подсчёт битов и soft-float —
 ; libcall'ы, libcalls.ll; E3.2: and/xor/not/bswap — and-or-xor.ll; E3.3:
 ; ADD/SUB i32/i64 — i32.ll, i64.ll; E3.4: ветвление по сравнению i32/i64 и
-; по fcmp — i32.ll, i64.ll, libcalls.ll), обязано заканчиваться
-; диагностикой, а НЕ молчаливым неверным кодом. Здесь — операции, у которых
-; пока нет селекции: общий код LLVM останавливается с «LLVM ERROR: Cannot
-; select: …» (для сравнения i32/i64 как ЗНАЧЕНИЯ — целевая диагностика до
-; E3.5, i32-diag.ll; для EH — eh-diag.ll).
+; по fcmp — i32.ll, i64.ll, libcalls.ll; E3.5: значение сравнения i32/i64 и
+; fcmp — i32.ll, i64.ll, libcalls.ll), обязано заканчиваться диагностикой,
+; а НЕ молчаливым неверным кодом. Здесь — операции, у которых пока нет
+; селекции: общий код LLVM останавливается с «LLVM ERROR: Cannot select: …»
+; (для EH — eh-diag.ll).
 ;
 ; Исполняемый перечень для следующих этапов — реализуя пункт, этап убирает
 ; его строку отсюда и добавляет позитивный тест:
@@ -18,9 +18,9 @@
 ;     llvm.{s,u}mul.with.overflow — полное произведение и цепочки переноса
 ;     (E3.8, E3.14);
 ;     llvm.{s,u}add/sub.with.overflow i32/i64 — значение компилируется
-;     (E3.3), бит переполнения как ЗНАЧЕНИЕ — сравнение i32/i64 (E3.5);
-;     (ветвление по fcmp и по биту переполнения сделано на E3.4: libcalls.ll
-;     fcmpbr32/fcmpbr64, i32.ll br_uaddov);
+;     (E3.3), бит переполнения как ЗНАЧЕНИЕ — сделано на E3.5 (i32.ll
+;     cmp_val_uaddov, i64.ll cmp64_val_ssubov); ветвление по fcmp и по биту
+;     переполнения — E3.4 (libcalls.ll fcmpbr32/fcmpbr64, i32.ll br_uaddov);
 ;   * E3+ — таблица переходов (br_jt: нужны продюсеры JumpTable/
 ;     ConstantPool), indirectbr (brind);
 ;   * E4 — атомики (AtomicLoad/AtomicStore, §7.4);
@@ -37,8 +37,6 @@
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/indirectbr.ll 2>&1 | FileCheck %s --check-prefix=BRIND
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/atomicload.ll 2>&1 | FileCheck %s --check-prefix=ATOMIC
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/atomicstore.ll 2>&1 | FileCheck %s --check-prefix=ATOMIC
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/uaddov.ll 2>&1 | FileCheck %s --check-prefix=UADDOV
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -enable-new-pm -o - %t/uaddov.ll 2>&1 | FileCheck %s --check-prefix=UADDOV
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/smulo.ll 2>&1 | FileCheck %s --check-prefix=SMULO
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O2 -enable-new-pm -o - %t/smulo.ll 2>&1 | FileCheck %s --check-prefix=SMULO
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/umulo32.ll 2>&1 | FileCheck %s --check-prefix=UMULO32
@@ -49,7 +47,6 @@
 ; JT: LLVM ERROR: Cannot select: {{t[0-9]+: ch = br_jt}}
 ; BRIND: LLVM ERROR: Cannot select: {{t[0-9]+: ch = brind}}
 ; ATOMIC: LLVM ERROR: Cannot select: {{t[0-9]+: .*(AtomicLoad|AtomicStore)}}
-; UADDOV: LLVM ERROR: PDP11: {{сравнения i32/i64 как значение}} {{.*}}E3.5
 ; SMULO: LLVM ERROR: PDP11: llvm.smul.with.overflow.i16 {{.*}}E3.8/E3.14
 ; UMULO32: LLVM ERROR: PDP11: llvm.umul.with.overflow.i32 {{.*}}E3.8/E3.14
 ; ASMREG: could not allocate output register for constraint 'r'
@@ -140,19 +137,10 @@ define void @f(ptr %p, i16 %v) nounwind {
   ret void
 }
 
-; Ветвление по fcmp — сделано на E3.4 (libcalls.ll: fcmpbr32/fcmpbr64).
+; Ветвление по fcmp — сделано на E3.4 (libcalls.ll: fcmpbr32/fcmpbr64);
+; бит переполнения llvm.uadd.with.overflow i32 как ЗНАЧЕНИЕ — на E3.5
+; (i32.ll: cmp_val_uaddov).
 
-; Бит переполнения llvm.uadd.with.overflow i32 как ЗНАЧЕНИЕ: само значение
-; компилируется (E3.3), материализация бита — сравнение i32 (E3.5);
-; ветвление по биту — сделано на E3.4 (i32.ll: br_uaddov).
-;--- uaddov.ll
-declare { i32, i1 } @llvm.uadd.with.overflow.i32(i32, i32)
-define i16 @f(i32 %a, i32 %b) nounwind {
-  %r = call { i32, i1 } @llvm.uadd.with.overflow.i32(i32 %a, i32 %b)
-  %v = extractvalue { i32, i1 } %r, 1
-  %z = zext i1 %v to i16
-  ret i16 %z
-}
 ;--- smulo.ll
 declare { i16, i1 } @llvm.smul.with.overflow.i16(i16, i16)
 define i16 @f(i16 %a, i16 %b) nounwind {

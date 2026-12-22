@@ -23,9 +23,11 @@ Stages E0 (architecture registration), E1 (MC layer) and E2 (minimal
 CodeGen) are complete; stage E3 (types i1/i8/i32/i64, shifts,
 multiplication/division, multiword comparisons) has started: steps E3.1
 (libcall names and fallback paths through libcalls), E3.2 (i16 logic:
-and/xor/not/bswap), E3.3 (multiword ADD/SUB i32/i64) and E3.4 (branching
+and/xor/not/bswap), E3.3 (multiword ADD/SUB i32/i64), E3.4 (branching
 on comparisons i32/i64 -- word-wise CMP + Bcc chains; branching on fcmp
-and on the overflow bit included) are done, the
+and on the overflow bit included) and E3.5 (the VALUE of comparisons
+i32/i64 -- the same chains with a value diamond; a select with i32/i64
+arms is one chain with a PHI per word) are done, the
 critical defect E2.5 (a phi copy between the compare and the conditional
 branch), the defect of the `ADDframe` pattern (the address of a frame
 slot with an offset as a value -- it crashed at every opt level), the
@@ -48,6 +50,16 @@ the next steps follow the plan in `PDP11-STATE-EN.md` sec. 4.
   comparisons against 0/-1 fold into one compare; branching on fcmp and
   on the overflow bit of `llvm.{u,s}add/sub.with.overflow` go through the
   same chains;
+- the VALUE of a comparison i32/i64 (`PDP11.md` sec. 7.4/7.6): zext/sext
+  of an icmp (0/1, -1/0), select over an icmp with i16, i32 or i64 arms --
+  the same compare chains with a value diamond (a PHI in the merge
+  block); a select with i32/i64 arms is ONE chain with a PHI per word;
+  the overflow bit of `llvm.{u,s}add/sub.with.overflow` as a value and
+  the value of an fcmp (one libcall) included; comparisons against 0/-1
+  fold into one compare and the narrow select; the generic mask of the
+  zext promotion is removed by known bits; the generic folds "a
+  comparison through a shift" are switched off (`shouldAvoidTransformToShift`
+  -- our shifts are libcalls);
 - branching, comparisons, select, switch (as a chain of compares), the
   stock BranchRelaxation; "compare + branch" is selected as ONE
   pseudo-terminator (`BRCC_*`) that is expanded into CMP/BIT/TST + Bcc by
@@ -77,11 +89,8 @@ MachineVerifier in every RUN); the regression over the adjacent sets
 (`MC/PDP11`, `MC/Disassembler/PDP11`, tools, MC X86/MSP430) is green.
 
 **Known limits** -- all of them are honest diagnostics (the executable list
-is `llvm/test/CodeGen/PDP11/unsupported.ll`): i32/i64 comparisons AS A
-VALUE (setcc/select; a fatal until E3.5; the overflow bit of
-`llvm.{u,s}add/sub.with.overflow` as a value arrives at the same point),
-byte
-operations, jump table, indirectbr, atomics, multiplication with overflow,
+is `llvm/test/CodeGen/PDP11/unsupported.ll`): byte operations, jump
+table, indirectbr, atomics, multiplication with overflow,
 sign extension of i8 -- stage E3; musttail, va_start, invoke/landingpad
 (exceptions are outside the spec's scope), frame > 64K -- fatal.
 
@@ -164,6 +173,20 @@ of every test is byte-identical. The tests: the target's
   turned out to be dead since E3.3 (no RUN line) -- restored; the new
   functions are verified not only by lit but by EXECUTING their object
   code against the IR semantics (1.5 million cases).
+- E3.5 (2026-12-22) -- the VALUE of comparisons i32/i64: the node family
+  SELECT_CC_WIDE{2,4} (+ the multi-result forms M2/M4) -> pseudos
+  SELCCW* expanded by a custom inserter into the same compare chains
+  with a value diamond (a PHI per result); three Custom hooks (the SETCC
+  copy, SELECT_CC with wide compare operands on the operand path, SELECT
+  with a wide result on the result path); the generic "and x, 1" mask is
+  removed by a known-bits hook. Along the way: the hook
+  `shouldAvoidTransformToShift` (the generic "comparison through a shift"
+  folds produced a shift libcall instead of "tst; blt" -- there since
+  E2.5 for i16 too); a residual common-code bug (a stale SlotIndexes
+  cache after Early Tail Duplication + RenumberBlocks, an assert in the
+  new PM at -O1+) is avoided in the target and recorded as an upstream
+  candidate; `i32-diag.ll` -> `i32-pass.ll` (no target fatal "until E3"
+  remains); 361 628 executed cases of the new functions, 0 mismatches.
 
 Details and decisions -- `PDP11.md` sec. 20.
 

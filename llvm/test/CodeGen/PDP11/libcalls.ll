@@ -3,6 +3,8 @@
 ; (llvm/include/llvm/IR/RuntimeLibcalls.td: libgcc-имена i16/i32/i64,
 ; soft-float f32/f64, память), здесь — все ISD-операции на всех типах.
 ; Шаг E3.4 (тот же §4): ветвление по сравнению float — fcmpbr32/fcmpbr64.
+; Шаг E3.5 (тот же §4): ЗНАЧЕНИЕ сравнения float (zext fcmp) — fcmpval32/
+; fcmpval64: та же свёртка «результат libcall'а vs 0», ромб значений.
 ;
 ; Механика (журнал §20):
 ;   * mul/div/rem i16 — действие LibCall (генерик сам строит вызовы);
@@ -19,6 +21,8 @@
 ;     добавлено на E3.4 — ВЕТВЛЕНИЕ по fcmp (fcmpbr32/fcmpbr64): смягчение
 ;     сравнения встроено в цепочку ветви целевым лоуэрингом BRCOND (вызов
 ;     libcall'а один), условие — свёртка «результат vs 0» шага E3.4.
+;     E3.5 — ЗНАЧЕНИЕ fcmp (zext → 0/1): материализация 0/1 через ту же свёртку
+;     против нуля (fcmpval32/fcmpval64), ромб select i16.
 ;
 ; ABI libcalls — общий C (§7.2): первый аргумент ≤ i16 → R0, расщеплённые
 ; аргументы — стек от младшего слова, снимает вызывающий («add #N, SP»;
@@ -577,6 +581,57 @@ t:
   ret i16 1
 f:
   ret i16 0
+}
+
+; --- soft-float: сравнение как ЗНАЧЕНИЕ 0/1 (E3.5): zext (fcmp) ---
+; Тот же libcall сравнения, а материализация — свёртка против нуля (как у
+; select выше): olt → __ltsf2, результат < 0 («tst R1; blt»); une → __nedf2,
+; OR слов результата ≠ 0 («bis R1, R0; tst R0; bne»). Вызов один. Плечи
+; ромба — «mov #1» и «mov #0»: в -O0 константа 1 уезжает в стек перед
+; сравнением, в -O2 материализация — в плечах (канон select i16, E2.5).
+define i16 @fcmpval32(float %a, float %b) nounwind {
+; CHECK-LABEL: fcmpval32:
+; CHECK:      jsr PC, __ltsf2
+; CHECK:      mov #1, R0
+; CHECK-NEXT: mov R0, 14(SP) ; 2-byte Folded Spill
+; CHECK:      tst R1
+; CHECK-NEXT: blt .LBB
+; CHECK-NOT:  jsr PC,
+; CHECK:      mov 14(SP), R0 ; 2-byte Folded Reload
+; OPT-LABEL:  fcmpval32:
+; OPT:        jsr PC, __ltsf2
+; OPT-NEXT:   tst R1
+; OPT-NEXT:   bge .LBB
+; OPT-NOT:    jsr PC,
+; OPT:        mov #1, R0
+; OPT-NEXT:   br .LBB
+; OPT:        mov #0, R0
+  %c = fcmp olt float %a, %b
+  %z = zext i1 %c to i16
+  ret i16 %z
+}
+define i16 @fcmpval64(double %a, double %b) nounwind {
+; CHECK-LABEL: fcmpval64:
+; CHECK:      jsr PC, __nedf2
+; CHECK-NEXT: bis R1, R0
+; CHECK:      mov #1, R1
+; CHECK-NEXT: mov R1, 34(SP) ; 2-byte Folded Spill
+; CHECK:      tst R0
+; CHECK-NEXT: bne .LBB
+; CHECK-NOT:  jsr PC,
+; CHECK:      mov 34(SP), R0 ; 2-byte Folded Reload
+; OPT-LABEL:  fcmpval64:
+; OPT:        jsr PC, __nedf2
+; OPT-NEXT:   bis R0, R1
+; OPT-NEXT:   tst R1
+; OPT-NEXT:   beq .LBB
+; OPT-NOT:    jsr PC,
+; OPT:        mov #1, R0
+; OPT-NEXT:   br .LBB
+; OPT:        mov #0, R0
+  %c = fcmp une double %a, %b
+  %z = zext i1 %c to i16
+  ret i16 %z
 }
 
 ; --- soft-float: преобразования float ↔ int ---

@@ -20,7 +20,9 @@
 // псевдо с цепочками ADD/ADC и SUB/SBC, формы ADC_r/SBC_r),
 // E3.4 (ветвление по сравнению i32/i64: узлы BR_CC_WIDE2/BR_CC_WIDE4,
 // псевдо BRCCW2/BRCCW2I/BRCCW4/BRCCW4I — цепочка блоков «CMP слова;
-// Bcc» от EmitInstrWithCustomInserter).
+// Bcc» от EmitInstrWithCustomInserter),
+// E3.5 (значение сравнения i32/i64: узлы SELECT_CC_WIDE*, псевдо
+// SELCCW* — та же цепочка + ромб значений).
 // Фикс дефекта E2.5: «сравнение + ветвь» — ОДИН псевдо-терминатор
 // (BRCC_rr/BRCC_ir/BRCC_r/BRBIT_rr/BRBIT_ir) до последнего прохода перед
 // эмитом; операнды сравнения — в узлах BR_CC/SELECT_CC (узла CMP нет).
@@ -36,7 +38,7 @@
 // описаний (PDP11GenSDNodeInfo.inc, массив нулевого размера) MSVC не
 // компилирует; узлы объявлены: Wrapper (E2.1), RET_GLUE (E2.3),
 // BR_CC/SELECT_CC (E2.5), CALL (E2.6), ADD32/SUB32/ADD64/SUB64 (E3.3),
-// BR_CC_WIDE2/BR_CC_WIDE4, CMP_WIDE2/CMP_WIDE4 (E3.4).
+// BR_CC_WIDE2/BR_CC_WIDE4 (E3.4), SELECT_CC_WIDE* (E3.5).
 //
 //===----------------------------------------------------------------------===//
 
@@ -119,33 +121,72 @@ def PDP11brccw2 : SDNode<"PDP11ISD::BR_CC_WIDE2", SDT_PDP11BrCCW2,
 def PDP11brccw4 : SDNode<"PDP11ISD::BR_CC_WIDE4", SDT_PDP11BrCCW4,
                           [SDNPHasChain]>;
 
-// Маркер широкого сравнения (E3.4/E3.5). Результат SETCC в DAG — i1
-// (нелегален): типовая легализация сначала продвигает его в копию SETCC'
-// (i16, те же i32/i64-операнды) и посещает её независимо от того, жива ли
-// она. lowerWideSetcc заменяет копию этим узлом: слова операндов легальны,
-// условие — CondCode, результат i16 фиктивен. Для условия ветви копия
-// мертва — BRCOND/BR_CC уже забраны lowerWideBrcond/lowerWideBrCC по
-// ИСХОДНОМУ узлу, и маркер удаляется вместе с ней; доживший до ISel маркер
-// — сравнение как ЗНАЧЕНИЕ, честный отказ до E3.5
-// (PDP11DAGToDAGISel::Select). Паттернов нет.
-def SDT_PDP11CmpW2 : SDTypeProfile<1, 5, [SDTCisVT<0, i16>,
-                                          SDTCisVT<1, OtherVT>,
-                                          SDTCisVT<2, i16>,
-                                          SDTCisVT<3, i16>,
-                                          SDTCisVT<4, i16>,
-                                          SDTCisVT<5, i16>]>;
-def SDT_PDP11CmpW4 : SDTypeProfile<1, 9, [SDTCisVT<0, i16>,
-                                         SDTCisVT<1, OtherVT>,
-                                         SDTCisVT<2, i16>,
-                                         SDTCisVT<3, i16>,
-                                         SDTCisVT<4, i16>,
-                                         SDTCisVT<5, i16>,
-                                         SDTCisVT<6, i16>,
-                                         SDTCisVT<7, i16>,
-                                         SDTCisVT<8, i16>,
-                                         SDTCisVT<9, i16>]>;
-def PDP11cmpw2 : SDNode<"PDP11ISD::CMP_WIDE2", SDT_PDP11CmpW2>;
-def PDP11cmpw4 : SDNode<"PDP11ISD::CMP_WIDE4", SDT_PDP11CmpW4>;
+// Значение сравнения i32/i64 (E3.5, §7.4/§7.6): узел SELECT_CC_WIDE2/
+// SELECT_CC_WIDE4 — «select_cc» с пословным сравнением (одно значение i16:
+// материализация 0/1, select по icmp i32/i64 с плечами i16, sext i1 → i16);
+// формы …_M2/…_M4 — 2/4 результата (слова lo…hi): select с плечами i32/i64 —
+// ОДНА цепочка и PHI на каждое слово. Строят lowerWideSetcc /
+// lowerWideSelectCC / ReplaceNodeResults(SELECT) на типовой легализации;
+// раскрывает EmitInstrWithCustomInserter (emitWideSelectChain): та же
+// цепочка блоков «CMP слова; Bcc», что у BR_CC_WIDE, но адресаты ветвей —
+// плечи ромба значений (канон SELECT_cg: merge с PHI на каждый результат).
+// Операнды профиля: m слов истинного значения t, m слов ложного f, $cc =
+// ISD::CondCode всего сравнения (i16-константа, как у BR_CC_WIDE), n слов
+// a lo…hi, n слов b lo…hi; все — i16 (константа и регистр для матчера
+// неразличимы). Шесть точных профилей (2/4 слова × 1/2/4 результата), не
+// вариадик — как SDT_PDP11BinW2/W4.
+def SDT_PDP11SelW2 : SDTypeProfile<1, 7,
+                      [SDTCisVT<0, i16>, SDTCisVT<1, i16>, SDTCisVT<2, i16>,
+                       SDTCisVT<3, i16>, SDTCisVT<4, i16>, SDTCisVT<5, i16>,
+                       SDTCisVT<6, i16>, SDTCisVT<7, i16>]>;
+
+def SDT_PDP11SelW4 : SDTypeProfile<1, 11,
+                      [SDTCisVT<0, i16>, SDTCisVT<1, i16>, SDTCisVT<2, i16>,
+                       SDTCisVT<3, i16>, SDTCisVT<4, i16>, SDTCisVT<5, i16>,
+                       SDTCisVT<6, i16>, SDTCisVT<7, i16>, SDTCisVT<8, i16>,
+                       SDTCisVT<9, i16>, SDTCisVT<10, i16>,
+                       SDTCisVT<11, i16>]>;
+
+def SDT_PDP11SelM2W2 : SDTypeProfile<2, 9,
+                        [SDTCisVT<0, i16>, SDTCisVT<1, i16>, SDTCisVT<2, i16>,
+                         SDTCisVT<3, i16>, SDTCisVT<4, i16>, SDTCisVT<5, i16>,
+                         SDTCisVT<6, i16>, SDTCisVT<7, i16>, SDTCisVT<8, i16>,
+                         SDTCisVT<9, i16>, SDTCisVT<10, i16>]>;
+
+def SDT_PDP11SelM2W4 : SDTypeProfile<2, 13,
+                        [SDTCisVT<0, i16>, SDTCisVT<1, i16>, SDTCisVT<2, i16>,
+                         SDTCisVT<3, i16>, SDTCisVT<4, i16>, SDTCisVT<5, i16>,
+                         SDTCisVT<6, i16>, SDTCisVT<7, i16>, SDTCisVT<8, i16>,
+                         SDTCisVT<9, i16>, SDTCisVT<10, i16>,
+                         SDTCisVT<11, i16>, SDTCisVT<12, i16>,
+                         SDTCisVT<13, i16>, SDTCisVT<14, i16>]>;
+
+def SDT_PDP11SelM4W2 : SDTypeProfile<4, 13,
+                        [SDTCisVT<0, i16>, SDTCisVT<1, i16>, SDTCisVT<2, i16>,
+                         SDTCisVT<3, i16>, SDTCisVT<4, i16>, SDTCisVT<5, i16>,
+                         SDTCisVT<6, i16>, SDTCisVT<7, i16>, SDTCisVT<8, i16>,
+                         SDTCisVT<9, i16>, SDTCisVT<10, i16>,
+                         SDTCisVT<11, i16>, SDTCisVT<12, i16>,
+                         SDTCisVT<13, i16>, SDTCisVT<14, i16>,
+                         SDTCisVT<15, i16>, SDTCisVT<16, i16>]>;
+
+def SDT_PDP11SelM4W4 : SDTypeProfile<4, 17,
+                        [SDTCisVT<0, i16>, SDTCisVT<1, i16>, SDTCisVT<2, i16>,
+                         SDTCisVT<3, i16>, SDTCisVT<4, i16>, SDTCisVT<5, i16>,
+                         SDTCisVT<6, i16>, SDTCisVT<7, i16>, SDTCisVT<8, i16>,
+                         SDTCisVT<9, i16>, SDTCisVT<10, i16>,
+                         SDTCisVT<11, i16>, SDTCisVT<12, i16>,
+                         SDTCisVT<13, i16>, SDTCisVT<14, i16>,
+                         SDTCisVT<15, i16>, SDTCisVT<16, i16>,
+                         SDTCisVT<17, i16>, SDTCisVT<18, i16>,
+                         SDTCisVT<19, i16>, SDTCisVT<20, i16>]>;
+
+def PDP11selw2 : SDNode<"PDP11ISD::SELECT_CC_WIDE2", SDT_PDP11SelW2>;
+def PDP11selw4 : SDNode<"PDP11ISD::SELECT_CC_WIDE4", SDT_PDP11SelW4>;
+def PDP11selw2m2 : SDNode<"PDP11ISD::SELECT_CC_WIDE2_M2", SDT_PDP11SelM2W2>;
+def PDP11selw4m2 : SDNode<"PDP11ISD::SELECT_CC_WIDE4_M2", SDT_PDP11SelM2W4>;
+def PDP11selw2m4 : SDNode<"PDP11ISD::SELECT_CC_WIDE2_M4", SDT_PDP11SelM4W2>;
+def PDP11selw4m4 : SDNode<"PDP11ISD::SELECT_CC_WIDE4_M4", SDT_PDP11SelM4W4>;
 
 // Вызов (E2.6, §7.2/§7.3; канон MSP430ISD::CALL): цепочка + адрес
 // вызываемого (i16: TargetGlobalAddress/TargetExternalSymbol/константа/
@@ -787,6 +828,184 @@ def BRCCW4I : PDP11BrccWideCG<"BRCCW4I",
                                             (i16 imm:$b0), (i16 imm:$b1),
                                             (i16 imm:$b2), (i16 imm:$b3))]>;
 
+// Значение сравнения i32/i64 (E3.5, §7.4/§7.6): псевдо SELCCW2/SELCCW4 (один
+// результат i16) и SELCCW{2,4}M{2,4} (2/4 результата — слова lo…hi), формы
+// …I — вторая операнда сравнения константой (её слова — непосредственные
+// операнды; нулевое слово станет «TST»). Целевой узел SELECT_CC_WIDE* (от
+// lowerWideSetcc/lowerWideSelectCC/ReplaceNodeResults(SELECT)).
+// ВНИМАНИЕ, отличие от семейства SELECT_cg: операнд $cc здесь —
+// ISD::CondCode всего сравнения, а НЕ опкод Bcc_cg. Операнды: m
+// результатов, m слов истинного значения, m слов ложного, $cc, n слов a
+// lo…hi, n слов b lo…hi. Псевдо живёт до FinalizeISel и раскрывается
+// EmitInstrWithCustomInserter (emitWideSelectChain) цепочкой блоков «CMP
+// слова; Bcc» (по одному анализируемому псевдо-терминатору BRCC_* на блок,
+// как у BRCCW*) + ромб значений: PHI в блоке слияния на каждый результат.
+class PDP11SelWideCG<string mc, dag outs, dag ins, list<dag> pattern>
+  : PDP11CG<outs, ins, !strconcat("#", mc), pattern> {
+  let usesCustomInserter = 1;
+}
+
+def SELCCW2 : PDP11SelWideCG<"SELCCW2",
+              (outs GR16Alloc:$d0),
+              (ins GR16Alloc:$t0, GR16Alloc:$f0, i16imm:$cc, GR16Alloc:$a0,
+                   GR16Alloc:$a1, GR16Alloc:$b0, GR16Alloc:$b1),
+              [(set GR16Alloc:$d0,
+                    (PDP11selw2 GR16Alloc:$t0, GR16Alloc:$f0, imm:$cc,
+                                GR16Alloc:$a0, GR16Alloc:$a1, GR16Alloc:$b0,
+                                GR16Alloc:$b1))]>;
+
+def SELCCW2I : PDP11SelWideCG<"SELCCW2I",
+               (outs GR16Alloc:$d0),
+               (ins GR16Alloc:$t0, GR16Alloc:$f0, i16imm:$cc, GR16Alloc:$a0,
+                    GR16Alloc:$a1, i16imm:$b0, i16imm:$b1),
+               [(set GR16Alloc:$d0,
+                     (PDP11selw2 GR16Alloc:$t0, GR16Alloc:$f0, imm:$cc,
+                                 GR16Alloc:$a0, GR16Alloc:$a1, (i16 imm:$b0),
+                                 (i16 imm:$b1)))]>;
+
+def SELCCW2M2 : PDP11SelWideCG<"SELCCW2M2",
+                (outs GR16Alloc:$d0, GR16Alloc:$d1),
+                (ins GR16Alloc:$t0, GR16Alloc:$t1, GR16Alloc:$f0,
+                     GR16Alloc:$f1, i16imm:$cc, GR16Alloc:$a0, GR16Alloc:$a1,
+                     GR16Alloc:$b0, GR16Alloc:$b1),
+                [(set GR16Alloc:$d0, GR16Alloc:$d1,
+                      (PDP11selw2m2 GR16Alloc:$t0, GR16Alloc:$t1,
+                                    GR16Alloc:$f0, GR16Alloc:$f1, imm:$cc,
+                                    GR16Alloc:$a0, GR16Alloc:$a1,
+                                    GR16Alloc:$b0, GR16Alloc:$b1))]>;
+
+def SELCCW2M2I : PDP11SelWideCG<"SELCCW2M2I",
+                 (outs GR16Alloc:$d0, GR16Alloc:$d1),
+                 (ins GR16Alloc:$t0, GR16Alloc:$t1, GR16Alloc:$f0,
+                      GR16Alloc:$f1, i16imm:$cc, GR16Alloc:$a0, GR16Alloc:$a1,
+                      i16imm:$b0, i16imm:$b1),
+                 [(set GR16Alloc:$d0, GR16Alloc:$d1,
+                       (PDP11selw2m2 GR16Alloc:$t0, GR16Alloc:$t1,
+                                     GR16Alloc:$f0, GR16Alloc:$f1, imm:$cc,
+                                     GR16Alloc:$a0, GR16Alloc:$a1,
+                                     (i16 imm:$b0), (i16 imm:$b1)))]>;
+
+def SELCCW2M4 : PDP11SelWideCG<"SELCCW2M4",
+                (outs GR16Alloc:$d0, GR16Alloc:$d1, GR16Alloc:$d2,
+                      GR16Alloc:$d3),
+                (ins GR16Alloc:$t0, GR16Alloc:$t1, GR16Alloc:$t2,
+                     GR16Alloc:$t3, GR16Alloc:$f0, GR16Alloc:$f1,
+                     GR16Alloc:$f2, GR16Alloc:$f3, i16imm:$cc, GR16Alloc:$a0,
+                     GR16Alloc:$a1, GR16Alloc:$b0, GR16Alloc:$b1),
+                [(set GR16Alloc:$d0, GR16Alloc:$d1, GR16Alloc:$d2,
+                      GR16Alloc:$d3,
+                      (PDP11selw2m4 GR16Alloc:$t0, GR16Alloc:$t1,
+                                    GR16Alloc:$t2, GR16Alloc:$t3,
+                                    GR16Alloc:$f0, GR16Alloc:$f1,
+                                    GR16Alloc:$f2, GR16Alloc:$f3, imm:$cc,
+                                    GR16Alloc:$a0, GR16Alloc:$a1,
+                                    GR16Alloc:$b0, GR16Alloc:$b1))]>;
+
+def SELCCW2M4I : PDP11SelWideCG<"SELCCW2M4I",
+                 (outs GR16Alloc:$d0, GR16Alloc:$d1, GR16Alloc:$d2,
+                       GR16Alloc:$d3),
+                 (ins GR16Alloc:$t0, GR16Alloc:$t1, GR16Alloc:$t2,
+                      GR16Alloc:$t3, GR16Alloc:$f0, GR16Alloc:$f1,
+                      GR16Alloc:$f2, GR16Alloc:$f3, i16imm:$cc, GR16Alloc:$a0,
+                      GR16Alloc:$a1, i16imm:$b0, i16imm:$b1),
+                 [(set GR16Alloc:$d0, GR16Alloc:$d1, GR16Alloc:$d2,
+                       GR16Alloc:$d3,
+                       (PDP11selw2m4 GR16Alloc:$t0, GR16Alloc:$t1,
+                                     GR16Alloc:$t2, GR16Alloc:$t3,
+                                     GR16Alloc:$f0, GR16Alloc:$f1,
+                                     GR16Alloc:$f2, GR16Alloc:$f3, imm:$cc,
+                                     GR16Alloc:$a0, GR16Alloc:$a1,
+                                     (i16 imm:$b0), (i16 imm:$b1)))]>;
+
+def SELCCW4 : PDP11SelWideCG<"SELCCW4",
+              (outs GR16Alloc:$d0),
+              (ins GR16Alloc:$t0, GR16Alloc:$f0, i16imm:$cc, GR16Alloc:$a0,
+                   GR16Alloc:$a1, GR16Alloc:$a2, GR16Alloc:$a3, GR16Alloc:$b0,
+                   GR16Alloc:$b1, GR16Alloc:$b2, GR16Alloc:$b3),
+              [(set GR16Alloc:$d0,
+                    (PDP11selw4 GR16Alloc:$t0, GR16Alloc:$f0, imm:$cc,
+                                GR16Alloc:$a0, GR16Alloc:$a1, GR16Alloc:$a2,
+                                GR16Alloc:$a3, GR16Alloc:$b0, GR16Alloc:$b1,
+                                GR16Alloc:$b2, GR16Alloc:$b3))]>;
+
+def SELCCW4I : PDP11SelWideCG<"SELCCW4I",
+               (outs GR16Alloc:$d0),
+               (ins GR16Alloc:$t0, GR16Alloc:$f0, i16imm:$cc, GR16Alloc:$a0,
+                    GR16Alloc:$a1, GR16Alloc:$a2, GR16Alloc:$a3, i16imm:$b0,
+                    i16imm:$b1, i16imm:$b2, i16imm:$b3),
+               [(set GR16Alloc:$d0,
+                     (PDP11selw4 GR16Alloc:$t0, GR16Alloc:$f0, imm:$cc,
+                                 GR16Alloc:$a0, GR16Alloc:$a1, GR16Alloc:$a2,
+                                 GR16Alloc:$a3, (i16 imm:$b0), (i16 imm:$b1),
+                                 (i16 imm:$b2), (i16 imm:$b3)))]>;
+
+def SELCCW4M2 : PDP11SelWideCG<"SELCCW4M2",
+                (outs GR16Alloc:$d0, GR16Alloc:$d1),
+                (ins GR16Alloc:$t0, GR16Alloc:$t1, GR16Alloc:$f0,
+                     GR16Alloc:$f1, i16imm:$cc, GR16Alloc:$a0, GR16Alloc:$a1,
+                     GR16Alloc:$a2, GR16Alloc:$a3, GR16Alloc:$b0,
+                     GR16Alloc:$b1, GR16Alloc:$b2, GR16Alloc:$b3),
+                [(set GR16Alloc:$d0, GR16Alloc:$d1,
+                      (PDP11selw4m2 GR16Alloc:$t0, GR16Alloc:$t1,
+                                    GR16Alloc:$f0, GR16Alloc:$f1, imm:$cc,
+                                    GR16Alloc:$a0, GR16Alloc:$a1,
+                                    GR16Alloc:$a2, GR16Alloc:$a3,
+                                    GR16Alloc:$b0, GR16Alloc:$b1,
+                                    GR16Alloc:$b2, GR16Alloc:$b3))]>;
+
+def SELCCW4M2I : PDP11SelWideCG<"SELCCW4M2I",
+                 (outs GR16Alloc:$d0, GR16Alloc:$d1),
+                 (ins GR16Alloc:$t0, GR16Alloc:$t1, GR16Alloc:$f0,
+                      GR16Alloc:$f1, i16imm:$cc, GR16Alloc:$a0, GR16Alloc:$a1,
+                      GR16Alloc:$a2, GR16Alloc:$a3, i16imm:$b0, i16imm:$b1,
+                      i16imm:$b2, i16imm:$b3),
+                 [(set GR16Alloc:$d0, GR16Alloc:$d1,
+                       (PDP11selw4m2 GR16Alloc:$t0, GR16Alloc:$t1,
+                                     GR16Alloc:$f0, GR16Alloc:$f1, imm:$cc,
+                                     GR16Alloc:$a0, GR16Alloc:$a1,
+                                     GR16Alloc:$a2, GR16Alloc:$a3,
+                                     (i16 imm:$b0), (i16 imm:$b1),
+                                     (i16 imm:$b2), (i16 imm:$b3)))]>;
+
+def SELCCW4M4 : PDP11SelWideCG<"SELCCW4M4",
+                (outs GR16Alloc:$d0, GR16Alloc:$d1, GR16Alloc:$d2,
+                      GR16Alloc:$d3),
+                (ins GR16Alloc:$t0, GR16Alloc:$t1, GR16Alloc:$t2,
+                     GR16Alloc:$t3, GR16Alloc:$f0, GR16Alloc:$f1,
+                     GR16Alloc:$f2, GR16Alloc:$f3, i16imm:$cc, GR16Alloc:$a0,
+                     GR16Alloc:$a1, GR16Alloc:$a2, GR16Alloc:$a3,
+                     GR16Alloc:$b0, GR16Alloc:$b1, GR16Alloc:$b2,
+                     GR16Alloc:$b3),
+                [(set GR16Alloc:$d0, GR16Alloc:$d1, GR16Alloc:$d2,
+                      GR16Alloc:$d3,
+                      (PDP11selw4m4 GR16Alloc:$t0, GR16Alloc:$t1,
+                                    GR16Alloc:$t2, GR16Alloc:$t3,
+                                    GR16Alloc:$f0, GR16Alloc:$f1,
+                                    GR16Alloc:$f2, GR16Alloc:$f3, imm:$cc,
+                                    GR16Alloc:$a0, GR16Alloc:$a1,
+                                    GR16Alloc:$a2, GR16Alloc:$a3,
+                                    GR16Alloc:$b0, GR16Alloc:$b1,
+                                    GR16Alloc:$b2, GR16Alloc:$b3))]>;
+
+def SELCCW4M4I : PDP11SelWideCG<"SELCCW4M4I",
+                 (outs GR16Alloc:$d0, GR16Alloc:$d1, GR16Alloc:$d2,
+                       GR16Alloc:$d3),
+                 (ins GR16Alloc:$t0, GR16Alloc:$t1, GR16Alloc:$t2,
+                      GR16Alloc:$t3, GR16Alloc:$f0, GR16Alloc:$f1,
+                      GR16Alloc:$f2, GR16Alloc:$f3, i16imm:$cc, GR16Alloc:$a0,
+                      GR16Alloc:$a1, GR16Alloc:$a2, GR16Alloc:$a3, i16imm:$b0,
+                      i16imm:$b1, i16imm:$b2, i16imm:$b3),
+                 [(set GR16Alloc:$d0, GR16Alloc:$d1, GR16Alloc:$d2,
+                       GR16Alloc:$d3,
+                       (PDP11selw4m4 GR16Alloc:$t0, GR16Alloc:$t1,
+                                     GR16Alloc:$t2, GR16Alloc:$t3,
+                                     GR16Alloc:$f0, GR16Alloc:$f1,
+                                     GR16Alloc:$f2, GR16Alloc:$f3, imm:$cc,
+                                     GR16Alloc:$a0, GR16Alloc:$a1,
+                                     GR16Alloc:$a2, GR16Alloc:$a3,
+                                     (i16 imm:$b0), (i16 imm:$b1),
+                                     (i16 imm:$b2), (i16 imm:$b3)))]>;
+
 // Дальний безусловный переход (BranchRelaxation, §12): цель — метка
 // MBB; строит insertIndirectBranch при выходе BR_cg за ±256 байт
 // (fixupUnconditionalBranch). MC-форма — канонический JMP с rel-
@@ -957,12 +1176,11 @@ def : Pat<(i16 (PDP11Wrapper tblockaddress:$src)), (MOV_ir tblockaddress:$src)>;
 
 //===----------------------------------------------------------------------===//
 // Далее по плану (PDP11-STATE.md §4):
-//   E3.5–E3.14 — сравнения i32/i64 как значение (setcc/select; ветвление
-//          сделано на E3.4 — узлы BR_CC_WIDE2/4 выше), байтовые формы (§7.5),
-//          сдвиги командами (§8, E3.10–12), RMW/память как операнд
-//          арифметики (§9), фолды (INC/DEC/CLR), быстрые случаи setcc §7.6
-//          (SXT / CLR;CMP;ADC); отрицание i32/i64 цепочкой COM/INC и
-//          смешанные формы «слово-константа» — общая форма (кандидаты E4);
+//   E3.6–E3.14 — байтовые формы (§7.5), сдвиги командами (§8, E3.10–12),
+//          RMW/память как операнд арифметики (§9), фолды (INC/DEC/CLR),
+//          быстрые случаи setcc §7.6 (SXT / CLR;CMP;ADC); отрицание i32/i64
+//          цепочкой COM/INC и смешанные формы «слово-константа» — общая
+//          форма (кандидаты E4);
 //   E4+ — SelectAddrDeferred (@-косвенность §9.1), автоинк/автодек (§10),
 //          SOB-циклы (§8.1), brind (§7.8).
 //===----------------------------------------------------------------------===//
