@@ -20,6 +20,9 @@
 //   * кадровые формы (E2.6): CALL → «JSR PC,<приёмник>» (регистр 1 /
 //     относительный 67 / абсолютный 37), SP — приёмник/источник MOV и
 //     авто±-операнды TST только через неявные def/use SP.
+//   * байтовые формы (E3.6): MOVB_rr/rm/mr/im — те же операнды, что у MOV
+//     (источник, затем приёмник); меняется только каноническая мнемоника
+//     (InstrMapping CodeGenToMC: MOVB).
 //
 // Символьный операнд #sym уходит НЕ-PCRel релокацией (канон E1: fixup
 // 16 бит на секцию) — см. журнал §20 о выборе режима 27 против 67.
@@ -382,11 +385,13 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
     break;
   }
 
-  // RMW/пересылка (ADD/SUB/BIS/BIC/MOV/XOR): приёмник — def-операнд 0,
+  // RMW/пересылка (ADD/SUB/BIS/BIC/MOV/MOVB/XOR): приёмник — def-операнд 0,
   // источник — ПОСЛЕДНИЙ операнд (связанный $src1 RMW-форм — тот же
   // регистр, что $dst, и в MC не переносится). Тип источника (reg/imm/
-  // sym) определяет режим GenOp.
+  // sym) определяет режим GenOp. MOVB_rr (E3.6) — не RMW: приёмник только
+  // пишется (весь регистр — знак байта источника), порядок операндов тот же.
   switch (MIOpc) {
+  case PDP11::MOVB_rr:
   case PDP11::MOV_rr:
   case PDP11::ADD_rr:
   case PDP11::SUB_rr:
@@ -415,19 +420,23 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
     break;
   }
 
-  // Память (E2.4): тройки cgmem — src у MOV_rm ([dst, mode, base,
-  // disp]), dst у MOV_mr/MOV_im ([mode, base, disp, src]); порядок
-  // аппаратный: источник, затем приёмник.
+  // Память (E2.4): тройки cgmem — src у MOV_rm/MOVB_rm ([dst, mode,
+  // base, disp]), dst у MOV_mr/MOV_im/MOVB_mr/MOVB_im ([mode, base,
+  // disp, src]); порядок аппаратный: источник, затем приёмник. Байтовые
+  // формы (E3.6) несут те же тройки режимов — разница только в мнемонике.
   switch (MIOpc) {
   case PDP11::MOV_rm:
+  case PDP11::MOVB_rm:
     AppendGenOpMem(MI->getOperand(1), MI->getOperand(2), MI->getOperand(3));
     AppendGenOpReg(MI->getOperand(0));
     return;
   case PDP11::MOV_mr:
+  case PDP11::MOVB_mr:
     AppendGenOpReg(MI->getOperand(3));
     AppendGenOpMem(MI->getOperand(0), MI->getOperand(1), MI->getOperand(2));
     return;
   case PDP11::MOV_im:
+  case PDP11::MOVB_im:
     AppendGenOpImmOrSym(MI->getOperand(3));
     AppendGenOpMem(MI->getOperand(0), MI->getOperand(1), MI->getOperand(2));
     return;

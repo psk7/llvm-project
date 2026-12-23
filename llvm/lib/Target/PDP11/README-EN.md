@@ -10,14 +10,16 @@ longer updated; this file is maintained instead.
 - **Full spec**: `PDP11.md` in the root of the tree -- the single source of
   truth for all decisions (ABI, instruction set, stages E0-E8) and the
   decision log (sec. 20).
-- **Operational status, work plan and API lessons**: `PDP11-STATE-EN.md` in
+- **Operational status and work plan**: `PDP11-STATE-EN.md` in
   the root of the tree (mandatory reading before continuing the work). The
   Russian original `PDP11-STATE.md` is frozen as of 2026-12-17 and is kept
   only as a reference.
+- **API lessons** (TableGen / LLVM 23): `PDP11-LESSONS-EN.md` in the root of
+  the tree (moved there from the state file on 2026-12-23).
 - **Target triple**: `pdp11-unknown-none-elf`.
 - **Enabling in the build**: `-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=PDP11`.
 
-## Current state (2026-12-22)
+## Current state (2026-12-23)
 
 Stages E0 (architecture registration), E1 (MC layer) and E2 (minimal
 CodeGen) are complete; stage E3 (types i1/i8/i32/i64, shifts,
@@ -25,9 +27,12 @@ multiplication/division, multiword comparisons) has started: steps E3.1
 (libcall names and fallback paths through libcalls), E3.2 (i16 logic:
 and/xor/not/bswap), E3.3 (multiword ADD/SUB i32/i64), E3.4 (branching
 on comparisons i32/i64 -- word-wise CMP + Bcc chains; branching on fcmp
-and on the overflow bit included) and E3.5 (the VALUE of comparisons
+and on the overflow bit included), E3.5 (the VALUE of comparisons
 i32/i64 -- the same chains with a value diamond; a select with i32/i64
-arms is one chain with a PHI per word) are done, the
+arms is one chain with a PHI per word) and E3.6 (byte operations i8/i1:
+the loads and stores of bytes with MOVB, the conversions between i1/i8
+and i16; the exact narrowing of a word load to a byte; unaligned data)
+are done, the
 critical defect E2.5 (a phi copy between the compare and the conditional
 branch), the defect of the `ADDframe` pattern (the address of a frame
 slot with an offset as a value -- it crashed at every opt level), the
@@ -60,6 +65,17 @@ the next steps follow the plan in `PDP11-STATE-EN.md` sec. 4.
   zext promotion is removed by known bits; the generic folds "a
   comparison through a shift" are switched off (`shouldAvoidTransformToShift`
   -- our shifts are libcalls);
+- byte operations, the types i8/i1 (`PDP11.md` sec. 7.5): the loads and
+  stores of bytes -- MOVB (a sextload or anyext load of a byte defines the
+  WHOLE register, a store writes one byte only); the conversions between
+  i1/i8 and i16 in registers ("movb R,R" for sext i8, "bic #177400" for
+  zext i8, "neg (and x, 1)" for sext i1); i8/i1 arithmetic and comparisons
+  over the promoted words -- the sign extension or the zero mask only
+  where the generic code needs it; `load i1`/`store i1` as the byte 0/1;
+  the EXACT narrowing of a word load to a byte (`lshr/ashr (load i16), 8`
+  = a byte load at +1, `sext (trunc (load i16))` = one movb), the anyext
+  one stays forbidden; unaligned data: `i16` with align 1 is a plain MOV,
+  memcpy/memset with align 1 go in words;
 - branching, comparisons, select, switch (as a chain of compares), the
   stock BranchRelaxation; "compare + branch" is selected as ONE
   pseudo-terminator (`BRCC_*`) that is expanded into CMP/BIT/TST + Bcc by
@@ -84,14 +100,13 @@ MC layer: the complete instruction set of the 11/40 base + EIS/FIS/K1801VM1
 -- a hand-written assembler with octal lexing and local labels `n$`,
 assembler output, disassembler, ELF objects with `R_PDP11_*` relocations.
 
-The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (33 tests, the
+The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (37 tests, the
 MachineVerifier in every RUN); the regression over the adjacent sets
 (`MC/PDP11`, `MC/Disassembler/PDP11`, tools, MC X86/MSP430) is green.
 
 **Known limits** -- all of them are honest diagnostics (the executable list
-is `llvm/test/CodeGen/PDP11/unsupported.ll`): byte operations, jump
-table, indirectbr, atomics, multiplication with overflow,
-sign extension of i8 -- stage E3; musttail, va_start, invoke/landingpad
+is `llvm/test/CodeGen/PDP11/unsupported.ll`): jump table, indirectbr,
+atomics, multiplication with overflow; musttail, va_start, invoke/landingpad
 (exceptions are outside the spec's scope), frame > 64K -- fatal.
 
 **No open defects.** (The three defects found at/after the E2.5 fix are
@@ -187,6 +202,19 @@ of every test is byte-identical. The tests: the target's
   new PM at -O1+) is avoided in the target and recorded as an upstream
   candidate; `i32-diag.ll` -> `i32-pass.ll` (no target fatal "until E3"
   remains); 361 628 executed cases of the new functions, 0 mismatches.
+- E3.6 (2026-12-23) -- byte operations i8/i1: the CodeGen forms
+  MOVB_rr/rm/mr/im mapped to the canonical MOVB (sextload/anyext-load,
+  truncstore, the sign extension of i8 in a register) + one Pat
+  ("neg (and x, 1)" for sext i1); two legalizer actions only (zextload i8
+  = Expand, the loads of i1 = Promote); `shouldReduceLoadWidth` allows the
+  exact narrowing of a word load to a byte and keeps the anyext one
+  forbidden (AssertZext over a sign-extending byte load would compare full
+  registers wrongly); `allowsMisalignedMemoryAccesses` = true. No "Cannot
+  select" remains on i8/i1. Along the way: a GENERIC assert of the clang
+  Debug build (DAGCombiner.cpp:21835, reproduced for x86_64; not in the
+  Release + assertions build) -- recorded as an upstream candidate and
+  avoided in the test; 686 486 executed cases of the new functions, 0
+  mismatches.
 
 Details and decisions -- `PDP11.md` sec. 20.
 

@@ -401,6 +401,10 @@ define i32 @xor_i32(i32 %a, i32 %b) nounwind {
 define i32 @and_i32_ri(i32 %a) nounwind {
 ; 0x00FF00FF = 16711935: в каждом слове — «and 255» → «bic #177400»
 ; (константу расщепляет generic-легализатор: lo = and 255, hi = and 255).
+; На -O2 слово стекового аргумента сужается до байтовой загрузки (E3.6:
+; shouldReduceLoadWidth разрешает точное сужение «and (load i16), 255» →
+; zextload i8, действие Expand дорастит маску): «movb 2(SP), R0» вместо
+; «mov» — цена та же (2 команды, 6 байт), семантика та же.
 ; CHECK-LABEL: and_i32_ri:
 ; CHECK:      mov 4(SP), R1
 ; CHECK-NEXT: mov 2(SP), R0
@@ -408,9 +412,9 @@ define i32 @and_i32_ri(i32 %a) nounwind {
 ; CHECK-NEXT: bic #177400, R1
 ; CHECK-NOT:  jsr PC,
 ; OPT-LABEL: and_i32_ri:
-; OPT:        mov 2(SP), R0
+; OPT:        movb 2(SP), R0
 ; OPT-NEXT:   bic #177400, R0
-; OPT-NEXT:   mov 4(SP), R1
+; OPT-NEXT:   movb 4(SP), R1
 ; OPT-NEXT:   bic #177400, R1
 ; OPT-NEXT:   rts PC
   %r = and i32 %a, 16711935

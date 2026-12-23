@@ -1,4 +1,4 @@
-; ЭТАП E2.7 (PDP11-STATE.md §4; PDP11.md §11): LIBCALL'ы ФУНКЦИЙ ПАМЯТИ.
+; ЭТАП E2.7/E3.6 (PDP11-STATE.md §4; PDP11.md §11): LIBCALL'ы ФУНКЦИЙ ПАМЯТИ.
 ;
 ; Копия/заполнение больше порога инлайна — вызов memcpy/memmove/memset
 ; (PDP11SystemLibrary в llvm/include/llvm/IR/RuntimeLibcalls.td; ТЗ §11:
@@ -13,7 +13,12 @@
 ; SP»). Порог инлайна — 8 загрузок-слов (16 байт): меньше — пары mov,
 ; llvm.memcpy.inline — всегда встраивается. Непостоянный размер — тоже
 ; libcall (без записи в RuntimeLibcalls.td общий код разворачивал бы
-; байтовый цикл — байтовые операции E3).
+; байтовый цикл — байтовые операции E3.6).
+;
+; Выравнивание 1 (E3.6): данные не требуют выравнивания
+; (allowsMisalignedMemoryAccesses) — доступы i16 с align 1 идут словами:
+; копия/заполнение с align 1 — те же пары слов, байтовая пара — только
+; для нечётного хвоста; порог инлайна тот же (8 записей).
 ;
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -o - %s | FileCheck %s --check-prefix=CHECK
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -enable-new-pm -o - %s | FileCheck %s --check-prefix=CHECK
@@ -130,6 +135,44 @@ define void @big(ptr align 2 %d, ptr align 2 %s) nounwind {
   ret void
 }
 
+; Выравнивание 1 (E3.6): данные не требуют выравнивания
+; (allowsMisalignedMemoryAccesses) — те же слова-пары, байтовая пара —
+; только для нечётного хвоста; порог инлайна тот же (8 записей).
+; CHECK-LABEL: cpy1:
+; CHECK:      mov 2(R1), R2
+; CHECK-NEXT: mov R2, 2(R0)
+; CHECK-NEXT: mov @R1, R1
+; CHECK-NEXT: mov R1, @R0
+; CHECK-NOT:  jsr PC, {{mem|cpy|set}}
+define void @cpy1(ptr align 1 %d, ptr align 1 %s) nounwind {
+  call void @llvm.memcpy.p0.p0.i16(ptr align 1 %d, ptr align 1 %s, i16 4, i1 false)
+  ret void
+}
+
+; 5 байт = 2 слова + 1 байт (пары идут с конца).
+; CHECK-LABEL: cpy1o:
+; CHECK:      movb 4(R1), R2
+; CHECK-NEXT: movb R2, 4(R0)
+; CHECK-NEXT: mov 2(R1), R2
+; CHECK-NEXT: mov R2, 2(R0)
+; CHECK-NEXT: mov @R1, R1
+; CHECK-NEXT: mov R1, @R0
+; CHECK-NOT:  jsr PC, {{mem|cpy|set}}
+define void @cpy1o(ptr align 1 %d, ptr align 1 %s) nounwind {
+  call void @llvm.memcpy.p0.p0.i16(ptr align 1 %d, ptr align 1 %s, i16 5, i1 false)
+  ret void
+}
+
+; 3 байта = слово + байт.
+; CHECK-LABEL: set1:
+; CHECK:      movb #0, 2(R0)
+; CHECK-NEXT: mov #0, @R0
+; CHECK-NOT:  jsr PC, {{mem|cpy|set}}
+define void @set1(ptr align 1 %d) nounwind {
+  call void @llvm.memset.p0.i16(ptr align 1 %d, i8 0, i16 3, i1 false)
+  ret void
+}
+
 ; Байты (round-trip): «jsr PC, memcpy/memset/memmove» = f7 09 00 00
 ; (режим 67) с релокацией R_PDP11_PC16 на символ библиотеки.
 ; OBJ: <cpy>:
@@ -141,3 +184,11 @@ define void @big(ptr align 2 %d, ptr align 2 %s) nounwind {
 ; OBJ: <mov>:
 ; OBJ: f7 09 00 00   jsr PC, {{[0-9a-f]+}}
 ; OBJ-NEXT: R_PDP11_PC16 memmove
+; Байтовый хвост нечётного размера (E3.6): «movb 4(R1), R2» = 42 9c 04 00,
+; «movb R2, 4(R0)» = b0 90 04 00; «movb #0, 2(R0)» = f0 95 00 00 02 00.
+; OBJ: <cpy1o>:
+; OBJ: 42 9c 04 00   movb 4(R1), R2
+; OBJ-NEXT: b0 90 04 00   movb R2, 4(R0)
+; OBJ: <set1>:
+; OBJ: f0 95 00 00 02 00     movb #0, 2(R0)
+; OBJ-NEXT: c8 15 00 00   mov #0, @R0

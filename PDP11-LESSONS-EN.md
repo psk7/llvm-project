@@ -1,0 +1,1545 @@
+## 5. Lessons about the TableGen / LLVM 23 API (so as not to step on the same rakes again)
+
+1. `RegisterClass<..., [i16], ...>` -- the types as a LIST (`[i16]`, not `i16`).
+2. TableGen has NO octal literals `0o...` -- only dec/hex/0b (we write dec + a
+   comment).
+3. `let Inst{15-9} = op` -- a 7-bit field; the class F3 must accept `bits<7>`
+   (JSR=0b0000100, XOR=0b0111100, MUL=0b0111000, DIV/ASH/ASHC=0b0111001..0111011).
+4. The branch codes are bits 15-8 of the word; the base word = the octal PREFIX
+   from the spec (0004, 0010, ..., 1034) x 64. ATTENTION: the prefix occupies bits
+   15-6, the condition code = prefix/8: **BR=1 (000400_8), BNE=2, BEQ=3, BGE=4,
+   BLT=5, BGT=6, BLE=7** (CORRECTED on 2026-12-13 -- before, it said
+   4/8/12/16/20/24/28 = the prefixes x 4, an error of interpreting the octal
+   notation; the upper branches BPL..BCS = 128..135 (100000_8...103400_8) were
+   correct from the start). The C++ duplicate is the enum PDP11::Bcc in
+   PDP11BaseInfo.h (keep it in sync with FBr in the TD!).
+   EMT (bits 15-8) = 0o104 = 136; TRAP (bits 15-6) = 0o1044 = 548;
+   MARK (bits 15-6) = 0o64 = 52 (0064NN in the spec -- NOT 066, that is MTPI!);
+   SXT (bits 15-6) = 0o67 = 55 (0067DD -- NOT 056, that is SBC!);
+   MFPS = 0o1067 = 567; MTPS = 0o1064 = 564.
+5. SOB: `Inst{15}=0; Inst{14-9}=0b111111; Inst{8-6}=reg; Inst{5-0}=offs` (offs
+   is exactly 6 bits).
+6. MARK (bits 15-6) = 52; SXT = 55; MFPS = 567; MTPS = 564; FIS =
+   0b0111101000000..11.
+7. The AsmWriter generator calls the print methods in the 3-argument form `(MI,
+   OpNo, O)` WITHOUT the STI (PassSubtarget has no effect on this); `getMnemonic`
+   is generated; for a RegisterOperand without an applied PrintMethod the common
+   `printOperand` is called -- it has to be defined.
+8. `MCFixupKindInfo::Flags` -- WITHOUT `FKF_IsPCRel` (flags=0; PCRel is given by
+   the 4th argument `MCFixup::create(Offset, Value, Kind, PCRel)`).
+9. Relaxation -- the modern API: `mayNeedRelaxation(unsigned Opcode,
+   ArrayRef<MCOperand>, STI)`, `fixupNeedsRelaxationAdvanced(F, Fixup, Target,
+   UnsignedValue, Resolved)`, `relaxInstruction(MCInst&, STI)` (the model is
+   M68kAsmBackend.cpp).
+10. The ELF writer: inherit from `MCELFObjectTargetWriter` (`ELFObjectWriter`
+    itself is final), the ctor `(Is64Bit=false, OSABI,
+    EMachine=ELF::EM_PDP11, HasRelocationAddend=true)`, `getRelocType(Fixup,
+    Target, IsPCRel)`; return it from AsmBackend via
+    `std::unique_ptr<MCObjectTargetWriter>`.
+11. `MCAsmInfo` -- inherit `MCAsmInfoELF(Options)`; the field
+    `PrivateGlobalPrefix` no longer exists (the standard ".L" is the default).
+12. **The assembler lexer: `getLexer().getTok()` is the CURRENT token;
+    `peekTok()` is the NEXT one.** (A mistake with peekTok broke the parsing of
+    all the operands.)
+13. `MCExpr::print` is private -- print through `MAI.printExpr(O, *Expr)`.
+14. `OperandVector` stores `unique_ptr<MCParsedAsmOperand>` -- do not call
+    `.release()` on push_back.
+15. The pure virtual methods of `MCParsedAsmOperand`:
+    isToken/isImm/isReg/getReg/isMem/getStartLoc/getEndLoc/`print(raw_ostream&,
+    const MCAsmInfo&)` (exactly with MAI!). `MCTargetAsmParser` must override
+    `convertToMapAndConstraints` (ours is empty).
+16. The MCDisassembler factory: `(const Target&, const MCSubtargetInfo&,
+    MCContext&)`; the disassembler library needs the LINK_COMPONENTS
+    `MCDisassembler`.
+17. Before `#include "PDP11GenInstrInfo.inc"` (ENABLE_INSTR_PREDICATE_VERIFIER),
+    and everywhere the feature constants are needed, include
+    `GET_SUBTARGETINFO_ENUM` from `PDP11GenSubtargetInfo.inc`.
+18. `emitInstToData`: the streamer encodes into a LOCAL buffer and ITSELF adds
+    `CodeOffset` to the fixup offsets -- the instructions give the offsets FROM
+    THEIR OWN START (this is correct). The branches go by a separate path,
+    `emitInstToFragment` (MCRelaxableFragment) -- see bug No. 1.
+19. `encodeMode` for the "modes via PC" (27/37/67/77): the mode code is the
+    MIDDLE octal digit (`V >> 3`), and NOT `V & 7` (that is the register
+    number!). The base 0-7 is itself.
+20. `getGenOpLayout`: `FmtMTPS` has a single GenOp -- at position 0 (not 1!).
+21. (Historical -- E0/E1: `llc` without `LLVMInitializePDP11Target` crashed;
+    since E2.1 it is built and rebuilt at every step.)
+22. **LLVM 23: `applyFixup(F, Fixup, Target, Data, Value, IsResolved)` receives
+    `Data` that ALREADY points to the place of the fixup** --
+    `Contents.data()+Offset` (the fixed part of the fragment) or
+    `VarContents.data()+(Offset-FixedSize)` (the variable part, the relaxable
+    instructions). Write `Data[i]`, NOT `Data[Fixup.getOffset()+i]` (bug No. 1;
+    the reference is MSP430AsmBackend).
+23. **LLVM 23: the fragments have been reworked** -- `MCFragment` without heir
+    classes: Kind (FT_Data/FT_Relaxable/...), a fixed part + a variable ("var")
+    part with the relaxable instruction. `emitInstToFragment` CONVERTS the
+    current data fragment: the old instructions become the fixed part, the
+    branch -- the variable one; `setVarFixups` recomputes the fixup offsets
+    from the beginning of the fragment ("source -- from the beginning of the
+    var part, stored -- from the beginning of the fixed one"). The branches are
+    FT_Relaxable; the other instructions are glued into one common data
+    fragment.
+24. **The RELA semantics of the fixups**: `maybeAddReloc` ->
+    `recordRelocation` REPLACES Value with FixedValue = 0 (RELA) or with the
+    Addend (REL) -- after it the target transformation (`adjustFixupValue`)
+    must NOT be applied; the correct thing is an early return on `!IsResolved`
+    (otherwise the garbage of "adjust(0)" gets into the field).
+25. **A PCRel to a NON-local symbol (`.global`) is NOT resolved by the
+    assembler**: `ELFObjectWriter::isSymbolRefDifferenceFullyResolvedImpl`
+    requires STB_LOCAL for IsPCRel -> the fixup goes into a relocation;
+    `fixupNeedsRelaxationAdvanced` with `!Resolved` conservatively returns true
+    (like M68k) -- a branch to a global symbol relaxes into JMP + a relocation.
+    This is the norm, NOT a bug.
+26. Value in `fixupNeedsRelaxationAdvanced`/`adjustFixupValue` = S+A-P WITHOUT
+    the target transformations; P = the address of the place of the fixup
+    (getFragmentOffset+Offset), "the PC after the word" (+2) and the division
+    by 2 are entirely our own concern (confirmed by tracing on t3/t4/t5 and on
+    the boundary of +/-127/128).
+27. A mnemonic encoded in the TD via isPseudo (BRCC_FAR) has to be told apart
+    in the C++ maps from the TableGen enum ordinals: the operand of BRCC_FAR
+    stores the ENCODING CODE of the inverse branch (the enum PDP11::Bcc), and
+    NOT the ordinal PDP11::BEQ (a bug: the garbage `02 57` was assembled
+    instead of `02 03` = BEQ 001400_8|+2).
+28. **The name of a directive in `MCTargetAsmParser::parseDirective` arrives
+    WITH THE LEADING DOT** (".blkw" entirely; the reference is MSP430:
+    `IDVal.lower() == ".long"`). A comparison without the dot never matches --
+    the path quietly fails into "unknown directive" (a bug of the E1.4 fix).
+29. **`.word`/`.short` are NOT generic LLVM directives** (the generic code
+    knows `.byte`, `.2byte` and the like): `.word` must be parsed by the target
+    (the MSP430 pattern `ParseLiteralValues` -> `parseMany` + `emitValue`).
+30. **llvm-mc does NOT have the `-mllvm` option**: the global `cl::opt`s of
+    the target libraries are accepted by llvm-mc directly
+    ("-pdp11-asm-octal=false"); `-mllvm -...` is the llc/clang syntax (for
+    them it is unavailable until E2 -- llc is not built). The direct name was
+    tested.
+31. `add_llvm_tool_symlink(llvm-ml64 llvm-ml)` -- on Windows the symlink target
+    is built SEPARATELY (`cmake --build --target llvm-ml64`), otherwise the
+    llvm-ml lit tests fail with "command not found".
+32. The argument of a radix-switching directive must be read by the TEXT of
+    the token (not by the value): otherwise ".radix 10" in the octal mode
+    would mean 8, and it would be impossible to turn on the decimal mode
+    (bootstrap). In the same way, remember for E1.5: the number `n$` of a
+    label is always decimal, regardless of the radix.
+33. The echo of the streamer in `-show-encoding` prints the data values in
+    DECIMAL (`.word 10` -> ".short 8"; `.blkw 2` -> ".zero 4") -- this is the
+    debug output of MCObjectStreamer, not the printing of the assembler; write
+    the CHECK lines from the actual output. "4." in an instruction is printed
+    as the value 4 (the dot is only an input notation).
+34. **"n$" must not be given to the common label mechanism**: the hook
+    `MCTargetAsmParser::isLabel()` -> false, otherwise `parseSymbol("10$")`
+    would create a NON-private symbol (it would go into the ELF symtab). The
+    definition then falls into parseInstruction (a marker operand) +
+    matchAndEmit (emitLabel). `MCSymbol::rename()` has been REMOVED in LLVM 23
+    -- a created symbol cannot be renamed; one has to not let it be created.
+35. **`createTok(X.lower(), ...)` is a DANGLING reference**: the StringRef
+    member of the operand points into a temporary std::string; the clang build
+    "works" (UB), MSVC gives garbage ("unknown mnemonic"). StringRef operands
+    must point into a stable buffer (the lexer token / the IDVal of the
+    caller); the conversion to lower case is inside the matcher.
+36. **A non-PCRel symbolic fixup is NOT resolved by the assembler**
+    (MCAssembler::evaluateFixup: `IsResolved = Target.isAbsolute()`):
+    ".word symbol" / "#symbol" ALWAYS goes as a relocation -- and that is the
+    canon (verified on MSP430: the relocation is written TO A SECTION, the
+    addend = the offset). Consequences: (a) the ELFObjectTargetWriter must map
+    the generic FK_Data_1/2/4; (b) temp symbols (".L...") do NOT get into the
+    symtab even with a relocation; (c) the field in the object is 00 00
+    (RELA).
+37. The common parseExpression does not call the `parsePrimaryExpr` hook of
+    the target for the LEADING expression (only for the RHS of binary ones) --
+    the interception of the "n$" references is done in the target's
+    parseGenOp/directives BEFORE parseExpression.
+38. PowerShell wrappers corrupt the checks: the `2>` redirect writes UTF-16
+    with a BOM, a pipe into FileCheck transcodes Cyrillic; manual FileCheck
+    runs -- only through `cmd /c ... 2> file` (the raw bytes) or through lit.
+    In addition, `Select-Object -First N` truncates stdout -- compare the
+    output by the full log file (not by the truncated console).
+39. **The modes 6/7 of "X(Rn)" and of "A" (the same with @) are encoded
+    IDENTICALLY** (AM_IX=AM_Rel=6, AM_IXD=AM_RelD=7) -- the "index" one and
+    the "relative" one differ ONLY by the register (PC=R7). Any check "is the
+    operand a bare expression?" must look at BOTH the mode AND the base (the
+    E1.6 bug: `br 10(R0)` passed the check by the mode). In the same way,
+    "#" / "(PC)+" and "@#" / "@(PC)+" are distinguished.
+40. The forms "#" / "@#" (the modes 2/3 with PC) are NOT a "real" auto+/-:
+    in sec. 1.4 item 3 of the spec their exclusion is formulated in (e), and
+    the same logic must be applied in (a)/(b)/(d) (otherwise "MOV PC,@#A" from
+    the example (c) falsely falls into (a) as well).
+41. `MCAsmParser::Warning(SMLoc, Twine, SMRange={})` -- it exists and works
+    (llvm-mc prints "warning:", the exit code does NOT change); the target
+    options in llvm-mc are passed directly
+    (`-pdp11-warn-model-dependent=false`), like `-pdp11-asm-octal`. In lit a
+    "clean output" is checked by a leading + a trailing `CHECK-NOT` around the
+    positive line.
+42. **Constant PCRel fixups**: the parser must NOT fold MCConstantExpr into
+    an imm for the modes 67/77 (the extra word depends on the address of the
+    instruction!); the stock MCAssembler::evaluateFixup resolves ONLY fixups
+    with an Add-symbol for PCRel (a constant would go into a relocation to a
+    section with a broken addend). The solution is the hook
+    `MCAsmBackend::evaluateFixup` (modeled after ARM): with
+    Target.isAbsolute() compute C-(FragOffset+FixupOffset) yourself and
+    return true. It covers pc16/br8/sob6 at once.
+43. **The contract of getInstruction on failure**: Size must be set explicitly
+    on EVERY Fail path. llvm-objdump does NOT initialize Size (a stale value ->
+    a slice beyond the end of the buffer -> an assert, or a silent
+    desynchronization); llvm-mc with Size==0 skips 1 byte. For a word-aligned
+    ISA: Fail with >= 2 bytes -> Size=2 (both consumers use a non-zero Size as
+    the skip), a tail of < 2 bytes -> Size=0; suggestBytesToSkip -> 2.
+44. **llvm-mc -disassemble: `[bytes]` = an atomic block** -- a decoding
+    failure inside the block gives a NON-zero rc; bare bytes give rc=0 even
+    with warnings. A consequence for lit: `not X 2>&1 | Y` -- the pipe_err
+    pipeline collects ANY failed stage (not only the last one!), so "not"
+    with rc=0 breaks the RUN. Negative disassembler tests -- every word in
+    brackets (the model is MSP430/unknown.txt).
+45. **The printing of the tools**: readobj -r/-h -- hex in UPPER case
+    ("0x1A"); `.rept N` with octal lexing reads N as octal (".rept 127" =
+    87_10) -- write the counters in tests as "127."; tell the unary minus in
+    operands apart with peekTok ("-(" = auto-decrement, otherwise an
+    expression).
+46. **LLVM 23: `CodeGenTargetMachineImpl::initAsmInfo` asserts the agreement
+    of `MCAsmInfo::ExceptionsType` with
+    `Triple::getDefaultExceptionHandling()`**. For the pdp11 Triple (the
+    registration of E0) it returns **DwarfCFI** -- the target header MUST set
+    `ExceptionsType = ExceptionHandling::DwarfCFI` (the None of E1 -- an
+    assert crash of llc on any run). This is a declaration of the FORMAT of
+    the .cfi_ directives (DWARF/CFI, sec. 7.3), and NOT support for C++
+    exceptions: there are no EH personalities, DwarfEHPrepare on functions
+    without invoke is a no-op (the MSP430 canon: ExceptionsType = DwarfCFI).
+47. **`-gen-sd-node-info` with ZERO SDNode definitions generates an EMPTY
+    array `SDNodeDescs[]` -- MSVC rejects it (C2466: an array of zero
+    size)**; the target must have >= 1 target ISD node by the first
+    inclusion of GET_SDNODE_DESC. Therefore PDP11InstrCodeGen.td at E2.1
+    contains the first node PDP11ISD::Wrapper (sec. 7.4; it is needed from
+    E2.3).
+48. **MSVC requires a PRIOR declaration for a qualified definition**, the one
+    that unfolds `INITIALIZE_PASS` (`void
+    llvm::initializePDP11AsmPrinterPass(...)`): without the include of
+    `PDP11.h` (the place of the declaration) -- C2039 "is not a member of
+    llvm". MSP430 gets it through `#include "MSP430.h"` in AsmPrinter.cpp --
+    our code repeats this pattern.
+49. **The .inc sections are NOT idempotent under a repeated `#define`**:
+    moving `GET_INSTRINFO_ENUM`/`GET_SUBTARGETINFO_ENUM` into a common header
+    (PDP11MCTargetDesc.h) gives a DOUBLE enum in every TU that had included
+    them directly (C2365: a redefinition of an enumerator). Move only NEW
+    sections into the common header (for example,
+    GET_INSTRINFO_MC_HELPER_DECLS); do not touch the direct inclusions of the
+    E1 files.
+50. **LLVM 23: `ExpandIRInstsPass::run` (added by the pipeline BEFORE ISel
+    unconditionally) dereferences `STI->getTargetLowering()`** --
+    ExpandIRInsts.cpp:1454. A subtarget without a TargetLowering (E2.1/E2.2)
+    gives an access violation on ANY function of the module. Conclusion: the
+    minimal skeleton must document explicitly that "functions are not
+    supported until TargetLowering", and must not create an empty
+    TargetLowering just to avoid the crash (an empty TL would give silently
+    empty function bodies -- worse than an honest crash). The full
+    PDP11ISelLowering is E2.4.
+51. **The order of the register enum is the "natural" sorting of the NAMES of
+    the records (`LessRecordRegister`, Record.h: digits numerically, letters
+    lexicographically), and NOT the order of the definitions in the .td.**
+    An explicit pair `RegisterWithSubRegs<"R0_R1">` would end up BETWEEN `R0`
+    and `R1` (R0 < R0_R1 < R1), breaking the continuum that the disassembler
+    (`PDP11::R0 + idx`, PDP11Disassembler.cpp:135) and `PDP11::getRegIndex`
+    (an assert + arithmetic) rely on. The solution: **pairs ONLY via
+    `RegisterTuples`**: the synthesized registers are numbered AFTER all the
+    explicit ones (CodeGenRegBank: the explicit ones -> sorting ->
+    numbering, then the tuples -> numbering); the names are synthesized by
+    concatenating the names of the halves through "_" (the ARM pattern
+    Tuples2Rnosp/GPRPair). Verified by a preflight: PSW=1, R0..R7=2..9,
+    R0_R1/R2_R3/R4_R5=10..12. On the way: the asm aliases of the registers
+    (the AltNames "sp"/"pc") do NOT create C++ names -- in the code there are
+    only PDP11::R6/R7.
+52. **The generated GET_REGINFO_TARGET_DESC (LLVM 23) contains the devirt
+    helper `PDP11GenRegisterInfo::getFrameLowering(MF)` with a
+    `static_cast<const PDP11FrameLowering*>` -- the FrameLowering class must
+    exist as a COMPLETE type in the single TU of the section** (ours is
+    PDP11RegisterInfo.cpp, the MSP430 canon). In addition, PEI dereferences
+    `getSubtarget().getFrameLowering()` on any function
+    (PrologEpilogInserter.cpp:861). Hence the PDP11FrameLowering shell at
+    E2.2 (instead of E2.6 as planned): the frame parameters + hasFP + an
+    empty prologue; the full one is E2.6. See also a lesson-48-style point:
+    MSVC does not pull in transitively complete types (TargetMachine.h/
+    MCAsmInfo.h go into our TUs by explicit includes), and the opcodes in the
+    InstrInfo code require GET_INSTRINFO_ENUM (the section is not part of
+    GET_INSTRINFO_HEADER/CTOR_DTOR).
+53. **A reserved register is reserved TOGETHER with the pairs (super-registers)
+    that contain it**: with FP we reserve R5 both as R5 and as R4_R5 -- the
+    register units are shared, and the GR32Pair allocator (when it appears in
+    E3) could pick the pair, corrupting FP with the "high half"
+    (TargetRegisterInfo.h: "reserve the super registers of a reserved
+    register as well"). Similarly, the canonical MC instructions have NO def
+    slots (the GenOp triple): the MachineVerifier says "Explicit operand
+    marked as def" (MachineVerifier.cpp:2631) -- copyPhysReg/spills require
+    CodeGen-only forms (MOV_rr -- E2.3, MOV_mr/rm -- E2.4).
+  54. **The "copy" pattern `(set RC:$dst, RC:$src)` is FORBIDDEN: TableGen
+      generates an ALL-DEVOURING matcher branch for it** (`OPC_RecordNode;
+      OPC_CheckType iVT; MorphNodeTo(copy)` -- WITHOUT a check of the opcode
+      and the number of inputs), which stands in the table EARLIER than the
+      simple rr patterns: it catches ANY node of this type that was not
+      matched before -- in our target `or` was morphed into a closed
+      `MOV_rr t5(t5)` (the node is its own operand; LiveIntervals: "Use not
+      jointly dominated by defs"; the trace with `-debug-only=isel`: "Morphed
+      node: t5: i16 = MOV_rr t5"). The MSP430 canon: their MOV16rr pattern is
+      SKIPPED by the generator (it is absent from MSP430GenDAGISel.inc) --
+      the copies go the standard way COPY -> expandPostRAPseudo ->
+      copyPhysReg. DIAGNOSTICS: a closed `X = MOV_rr X` in the MIR after ISel
+      is exactly this branch.
+  55. **Formal arguments: CopyFromReg -- from a VIRTUAL register +
+      `MRI.addLiveIn(PhysReg, VReg)`** (the MSP430 canon, LowerCCCArguments):
+      CopyFromReg(physreg) at the emission gives "%vreg = COPY $phys", and
+      the MachineVerifier requires the physreg in the liveins of the block
+      ("Using an undefined physical register"); CopyFromReg(vreg) WITHOUT
+      addLiveIn -- the vreg has no def, and EmitLiveInCopies DROPS the livein
+      with an "unused" vreg ("no non-dbg uses", MachineRegisterInfo.cpp:492)
+      -> closed definitions; InstrEmitter.cpp:91: "SrcReg.isVirtual() -- Just
+      use the input register directly".
+  56. **analyzeBranch: a terminator that is not a branch (RET/the epilogue)
+      must give "return true" (not analyzable)** -- the MSP430 canon
+      `isUnpredicatedTerminator(*I)`: ordinary instructions -> break (there
+      are no branches below), a terminator that is not a branch -> return
+      true. Otherwise the MachineVerifier decides that the block
+      fall-throughs and sees a barrier at the end ("MBB exits via
+      unconditional fall-through but ends with a barrier instruction!",
+      MachineVerifier.cpp:806). On the side: the implicit use/def of
+      RESERVED registers do not bother the verifier ("Reserved registers may
+      be used even when 'dead'", MachineVerifier.cpp:3123) -- PSW/R6 are
+      declaratively allowed on the CodeGen forms; and with >= 2
+      simultaneously live values at -O0 -> the fast RA assigns
+      callee-saved ones -> PEI calls storeRegToStackSlot (CSR) -- the
+      selection tests have to keep one live intermediate value until
+      E2.4/E2.6.
+  57. **A Custom legalization on an ILLEGAL type is split into TWO hooks**
+      (LegalizeTypes.cpp:47/2134/3220/5800 -- all four entries call
+      CustomLowerNode first): a node with an illegal RESULT (ADD/SUB i32) ->
+      `ReplaceNodeResults` (ExpandIntegerResult ->
+      CustomLowerNode(LegalizeResult=true); the BASE is llvm_unreachable
+      "not implemented for this target" -- overriding it is mandatory); a
+      node with illegal OPERANDS and a legal result (SETCC/BR_CC i32 -- by
+      default the result is getSetCCResultType = getPointerTy = i16) ->
+      `LowerOperation` through LowerOperationWrapper (ExpandIntegerOperand
+      -> CustomLowerNode(false); the base LowerOperation simply aborts). The
+      E2.4 diagnostic device: both hooks give the fatal messages "until E3"
+      BEFORE the generic splitting (the generic code builds SETCC/zext
+      chains instead of ADC for ADD i32 -- semantically correct, but not
+      target-like, and it dies later with "Cannot select"). An unregistered
+      node -> return an EMPTY result -> the generic code (the MSP430 canon,
+      the LowerOperation default: return SDValue()).
+  58. **The size of an instruction with an IMMEDIATE source + a memory
+      destination: "2 + 2 x (the extra words of EACH operand)"** --
+      getInstSizeInBytes must count BOTH: MOV_im "MOV #imm,mem" = 2 + 2
+      (#imm, mode 27) + 2 x (memory: mode 1 -- 0, @#A/X(R) -- 2) -> 4/6
+      bytes. Caught by objdump (f6 15 07 00 00 00); before that the table was
+      short by a word (the BranchRelaxation of E2.5 would have counted
+      wrongly). Plus the lessons of the E2.4 spills: (a) the default CSR path
+      of PEI (TargetFrameLoweringImpl.cpp:199) passes
+      `TRI->getMinimalPhysRegClass(Reg)` = the CANONICAL class (ours is
+      GR16, all 8) into storeRegToStackSlot, while RA uses the allocation
+      class (GR16Alloc): the check "if (RC == &...AllocRegClass)" is
+      guaranteed to crash the CSR -- check `RegClass.contains(Reg)` BY THE
+      REGISTER; (b) MIOperandInfo in LLVM 23 is ONLY the dag form
+      `(ops ...)`, the string form "(ops ...)" is rejected ("Field
+      'MIOperandInfo' of type 'dag' is incompatible"); (c) MachinePointerInfo
+      lives in MachineMemOperand.h (there is NO separate
+      MachinePointerInfo.h -- C1083); (d) the explicit use of a RESERVED
+      register (PC in the base slot of cgmem for @#A) is allowed by the
+      verifier: liveness is checked only for the non-reserved ones
+      (MachineVerifier.cpp:3077 "Reg.isPhysical() && !isReserved(Reg)"), and
+      the operand class must contain R7 -- the base slot of cgmem is typed
+      with the canonical GR16 (R0..R7).
+  59. **The order of legalization: the USERS before the operands + the
+      fallthrough Custom -> Expand.** SelectionDAGLegalize::Run
+      (LegalizeDAG.cpp:6346) goes over allnodes FROM THE END of the list (the
+      newest first) -- brcond is expanded by ExpandBRCOND BEFORE the Custom
+      lowering of its SETCC operand: the condition arrives "raw" (otherwise
+      SETCC -> SELECT_CC would have eaten it) -- the MSP430 empirics
+      `cmp/jge` and our form coincide. A Custom node with an EMPTY
+      LowerOperation falls into Expand (lines 1361-1395) -- that is not a
+      "refusal", it is a way to refer to the generic splitting. The TD for
+      E2.5: (a) the pattern of a void node (SDT<0,...> + SDNPHasChain) --
+      ONLY INSIDE a def (an external Pat<> -> "Cannot have void nodes inside
+      of patterns!"); (b) a constant predicate -- `ImmLeaf<i16, [{ ... Imm ==
+      PDP11::...; }]>`; "PatLeaf<(i16),...>" -- "Type cast only takes one
+      operand!", and (i16 imm) in the PatLeaf profiles is "the type + the
+      matcher"; (c) the class parameter for a node/leaf is SDPatternOperator
+      (the strict typing of the TD templates: ImmLeaf is NOT a PatLeaf
+      parameter); (d) i16imm (Operand) on the INPUT side of a pattern --
+      "Unknown leaf kind" (only the generic imm); (e) the BaseInfo inherited
+      from the target is allowed in a pattern predicate (the enum is visible
+      in the matcher -- GET_INSTRINFO_ENUM is included in
+      PDP11ISelDAGToDAG.cpp since E2.3).
+  60. **The spills of RegAllocFast are ANCHORED to instructions with vreg
+      operands; a phi predecessor with CMP is FORBIDDEN (PDP-11: MOV sets
+      N/Z).** fastRA: (a) a live-out vreg -- the spill RIGHT AFTER THE DEF
+      (including before CMP -- that is safe); (b) a phi copy (PHIElim, the
+      end of the predecessor block) is folded into a spill BEFORE the
+      terminator of the predecessor -- if the predecessor contains CMP+Bcc,
+      the spill gets BETWEEN them and the branch reads the flags of the
+      `mov` (in MSP430 their MOV does NOT set flags -- their Select16 diamond
+      lives with the direct successor of thisMBB; our MOV_mr has
+      Defs=[PSW]). THE SOLUTION (EmitInstrWithCustomInserter): both phi
+      predecessors of the SELECT_cg diamond are FRESH FLAG-FREE blocks (copyF
+      is the layout successor for the fallthrough, copyT has BR_cg to
+      merge). Verified on if/else: the phi copies of ordinary merges live in
+      the t/f blocks of the IR CFG -- there are no flags there, and CMP/Bcc
+      remain adjacent under any load (the e25-press test: 6 live-volatile --
+      the spills are before cmp).
+  61. **Target directives of AsmParser: Failure <=> a pending error (an
+      assert in parseStatement).** A token-error of the lexer (AsmToken::Error
+      -- in our case the digits 8/9 in the octal mode) is NOT a pending
+      error: AsmParser::parsePrimaryExpr simply returns true on it ("If we
+      have an error assume that we've already handled it"), and the token is
+      pushed to the parser by AsmParser::Lex() (`Error(getErrLoc(),
+      getErr())`) -- but only when it is called by the COMMON code. A target
+      directive (PDP11AsmParser::parseDirective) that returned Failure with
+      such a token crashes the assert "Should only return Failure iff there
+      was an error" (AsmParser.cpp:1942; llvm-mc on ".word 8"). The remedy:
+      directiveFailure() -> `getParser().addErrorSuffix("")` (the stock
+      "propagate lexer error": Lex() + the suffix), otherwise TokError(Msg).
+      Instructions (parseInstruction -> bool) are not subject to this
+      assert.
+  62. **setOperationAction for the "typeless" nodes -- by the TYPE OF THE
+      VALUE.** LegalizeDAG looks up the action by
+      `Node->getSimpleValueType(0)`: DYNAMIC_STACKALLOC -> MVT::i16 (the
+      result is a pointer; with MVT::Other there would be "Cannot select"
+      already after the legalization), STACKSAVE/STACKRESTORE/VASTART ->
+      MVT::Other (there are no values / they are ignored -- the MSP430 canon:
+      STACKSAVE under Other). FRAMEADDR/RETURNADDR -- by the pointer type.
+      "Custom is registered, but LowerOperation is not called" is almost
+      always a wrong type key.
+  63. **The CALLSEQ pseudos are selected by patterns.** ADJCALLSTACKDOWN/UP
+      without `[(callseq_start timm:$amt1, timm:$amt2)]` /
+      `[(callseq_end ...)]` (SDNode<ISD::CALLSEQ_*> with
+      SDCallSeqStart/End<[SDTCisVT<0,i16>,...]> -- BOTH operands are typed,
+      otherwise "Could not infer all types") give "Cannot select:
+      callseq_end". The profile of the call node: SDTypeProfile<0, -1,
+      [SDTCisVT<0, iPTR>]> + SDNPVariadic -- NumResults does NOT include the
+      chain/glue (with <1,...> the DAG verifier says "expected 3, got 2"; the
+      MSP430 profile SDT_MSP430Call<1,1> "works" only because their tests are
+      not run with -verify-machineinstrs); glue is SDNPOptInGlue (a mandatory
+      InGlue crashes on a call WITHOUT register arguments: "operand #N
+      expected glue, got Untyped").
+  64. **The radix of the textual asm is a property of the dialect
+      (MCAsmInfo::printInt).** The data, .zero/.comm/.p2align/.file/.loc/ULEB
+      and the .cfi_* are printed by MCAsmStreamer BYPASSING InstPrinter; for
+      the asm output of a target with a non-decimal dialect to be assembled
+      by its own assembler, a hook in the COMMON code is needed
+      (MCExpr::print for the constants in expressions + the integer printing
+      points in MCAsmStreamer); the default is decimal (the other targets do
+      not change). A target subclass of MCAsmStreamer (~20 copied methods)
+      or a "hybrid" radix in the parser is worse. On the side, llvm-mc's own
+      asm output and the fixup comments change (--show-fixups: "value:
+      170000" instead of "61440") -- update the MC tests. And check
+      `printRegName`: the asm streamer calls it for the .cfi_*, the base one
+      is llvm_unreachable.
+   65. **RTLIB::Libcall -> LibcallImpl, and "an implementation without a
+       name" (a common applicability bug).** In LLVM 23 the name of a
+       libcall is given by the target's `SystemRuntimeLibrary` in
+       llvm/include/llvm/IR/RuntimeLibcalls.td (the generation is
+       include/llvm/IR/CMakeLists.txt, -gen-runtime-libcalls; the .inc is
+       included into IR/RuntimeLibcalls.h -> a change of the file rebuilds
+       almost everything). For a target without a record, `getLibcallImpl(MEMCPY)` gives NOT Unsupported, but an
+       impl with an empty name:
+       `SelectionDAG::getExternalSymbol(LibcallImpl)` ->
+       `ExternalSymbolSDNode::getSymbol() == nullptr`, while LowerCall built
+       a std::string from it (an AV, "PLEASE submit a bug report"). Only
+       memcpy/memset/memmove (impl_memcpy...) crashed; memcmp/strlen have
+       static names. The workarounds without changing the common td are
+       `Subtarget::initLibcallLoweringInfo` (ARM/MSP430/Mips/Sparc) or
+       `TargetLowering::setLibcallImpl`; the td was chosen -- it is
+       prescribed by the spec, sec. 11. In LowerCall check `E->getSymbol()`
+       for nullptr. The inline threshold of memcpy in DAG is 8 word-loads; a
+       non-constant size without a libcall is unfolded by
+       PreISelIntrinsicLowering into a byte loop.
+  66. **UnreachableBlockElim renumbers the blocks ALWAYS, but reports
+      "changed" only when blocks are deleted (a common LLVM bug).** In the
+      new PM this preserves a stale SlotIndexes (the MBBRanges are indexed
+      by the block NUMBER), if the analysis was built before the pass
+      (detect-dead-lanes) and ISel had created the blocks out of numerical
+      order (switch -> the layout 0,5,6,1,2,3,4; the SELECT_cg diamond):
+      LiveIntervals crashes with "Cannot create empty or backwards segment"
+      (LiveInterval.h:181; UseMBB receives a foreign range: Start >= End).
+      The symptom is only -O1/-O2 and only with -enable-new-pm; at -O0
+      SlotIndexes is built after the renumbering already; legacy is not
+      affected (a different order of the analysis requests). It reproduces
+      on MSP430 with the same IR. The fix is to report a change when the
+      numbers change (UnreachableBlockElim.cpp). Diagnostics: a temporary
+      errs() in LiveRangeCalc::findReachingDefs (Start/End + the ranges and
+      the first instructions of all the blocks) and LLDB on the user's Debug
+      build: `lldb --batch -s <cmdfile> -- llc ...` (`frame select N`,
+      `frame variable`; `expression ...` crashes because of DEP -- print the
+      values through frame variable). All the tests of E2.3-E2.6 ran at -O0,
+      or at -O2 in legacy only -- see item 72.
+  67. **DAGCombiner narrows a load BEFORE the legalization.** "trunc (load
+      i16)" of a stack promoted argument (i1/i8) is narrowed into "load i8"
+      (reduceLoadWidth) without a legality check (isLegalNarrowLdSt checks
+      it only with LegalOperations); the legalizer turns the result into an
+      anyext load of a byte -> "Cannot select: load (s8)". For targets
+      without byte loads -- `shouldReduceLoadWidth` -> false for a NewVT of
+      16 bits already (an empty Undefs/the default -- the rest).
+  68. **The offset X(R) is modulo 2^16.** eliminateFrameIndex must bring the
+      offset into the range of the emitter AND of the assembler
+      (-32768..65535): for an FP frame > 32K the offset is < -32768; "mov
+      -102324(R5)" is printed, the object emitter lets it through, the
+      assembler rejects it -- it is caught only by the double syntax check
+      (asm -> llvm-mc). Wrap around only the NEGATIVE ones (an FP frame): a
+      positive offset > 65535 is not an address (a stack argument with a
+      frame of almost 64K); wrapping would give a silently wrong address ->
+      an honest fatal. objdump prints the offset as an UNSIGNED octal (-6 ->
+      177772(R5), -2000 -> 174060(R5)).
+  69. **EH without EH registers is garbage, not a refusal.** Without
+      setExceptionPointerRegister/SelectorRegister SelectionDAGBuilder builds
+      a CopyFromReg of "register 0" for landingpad: with
+      -verify-machineinstrs -- a verifier error, without it -- silently
+      wrong code. An honest refusal belongs in ISel, by the presence of EH
+      instructions (invoke/landingpad/catchswitch/funclet), NOT by
+      hasPersonalityFn (a "personality" without EH instructions is
+      harmless). An unused landingpad is thrown out by the common
+      DwarfEHPrepare before ISel at -O2 -- in a test the result of landingpad
+      must be used.
+  70. **FileCheck/lit pitfalls.** A prefix is recognized ANYWHERE in the
+      line after a comment ("; With FP: buf" -- that is an FP: directive) --
+      do not write "PREFIX:" in the explanations; split-file names the files
+      like the section (";--- x.ll" -- with the extension, otherwise the file
+      is "%t/x"); after a block label comes "; %bb.N:" (and after a branch
+      -- "; %bb.M:") -- CHECK-NEXT after a LABEL/a branch is no good; the
+      objdump header contains the file name -- "tail -n +3" before diff; "not
+      --crash" -- only for report_fatal_error (an AV/abort); for "llc:
+      error:" (inline asm) -- the plain "not"; llc does not accept "-Os";
+      write the FileCheck COUNTs one operand at a time ("mov R2, N(R)" does
+      not match the load "mov N(R), R2").
+  71. **PowerShell/Cyrillic/tools (E2.7).** Cyrillic in INLINE commands is
+      unreliable (the replacements "are not found", the lines get distorted)
+      -- write texts with Cyrillic into a file with the write tool and feed
+      it to the scripts (e26-patch.ps1 -- the spec "@@@ path / old / === /
+      new"); make point edits by ASCII fragments (a regex over the
+      numbers/bytes) or `[char]0x04XX`; the edit tool stumbles even on
+      SINGLE ASCII lines next to Cyrillic. "$m:" is an error ("${m}" is
+      needed); "@(@('a'))" unfolds; a variable assigned in a command with
+      "cd" can turn out empty -- check it before indexing (once it truncated
+      a file: $end = -1 -> "$L[$end..]"); here-strings do not work in
+      one-line commands -- a file through write.
+  72. **-O2 in the tests is mandatory, in both pipelines.** Tests only at -O0
+      (or -O2 in legacy only) hid the generic crash of the new PM (item 66).
+      Since E2.7 new tests contain -O2 RUN lines in both pipelines; before
+      the fixation of a step -- a pass over all of CodeGen/PDP11 with -O1/-O2
+      in both pipelines (rc + the verifier) and a run of the "double check"
+      at -O2.
+
+73. **The `LibCall` action works only for the operations listed in
+     `ConvertNodeToLibCall`** (LegalizeDAG.cpp:4757-5480: MUL, SDIV/UDIV/SREM/
+     UREM, SDIVREM/UDIVREM, CTPOP, CTLZ_ZERO_POISON, the FP set). For other
+     operations on a LEGAL type "LibCall" = the node remains illegal ("Cannot
+     select"). The order for a simple node (:1357-1406): Custom ->
+     `LowerOperation`; nothing -> `ExpandNode`; nothing ->
+     `ConvertNodeToLibcall`. Scalar SHL/SRA/SRL: neither libcall (no case)
+     nor Expand (assert "Unable to legalize non-vector shift", :4610) --
+     Custom only.
+74. **For Expand types the `ExpandIntegerResult` dispatcher goes by opcode,
+     not by action** (LegalizeIntegerTypes.cpp:3232-3381): libcalls are used
+     only by `ExpandIntRes_MUL` (after `expandMUL`; with an Unsupported name
+     -- `forceExpandMultiply`), `_CTPOP` (action LibCall), `_SDIV/_SREM/_UDIV/
+     _UREM` (directly; UDIV/UREM first try `expandDIVREMByConstant` -- a
+     legal MULHU/UMUL_LOHI in the narrow type is needed); CTLZ/CTTZ/shifts --
+     word-wise expansions without libcall. Hence the endless recursion
+     "word-wise expansion of the wide one <-> Custom promotion of the narrow
+     one": take the wide node to Custom before the expansion produces the
+     narrow ones.
+75. **`isOperationLegalOrCustom(Op, VT)` = `isTypeLegal(VT) && (Legal ||
+     Custom)`** (TargetLowering.h:1381-1389): the Legal/Custom action on a
+     LEGAL type controls the generic expansions of WIDE types (`expandMUL`
+     -> SMUL_LOHI/MULHS; `expandDIVREMByConstant` -> MULHU/UMUL_LOHI,
+     TargetLowering.cpp:8604; DAGCombiner visitSDIV/UDIV). By default, MULHS/
+     MULHU/SMUL_LOHI/UMUL_LOHI, CTPOP/CTLZ/CTTZ and shifts remain Legal
+     (TargetLoweringBase.cpp:1063-1334: Expand by default -- for
+     CTLZ/CTTZ_ZERO_POISON, overflow-/carry-operations, FLOG/FEXP/...).
+76. **The composition of `DefaultRuntimeLibcallImpls` != "without i128/f128"**
+     (RuntimeLibcalls.td:915-1275, 1800-1826): BaseList subtracts only
+     Int128RTLibcalls {`ashlti3`, `lshrti3`, `ashrti3`, `multi3`}, f80 and
+     ppcf128; what remains is `__divti3/__udivti3/__modti3/__umodti3/__clzti2/
+     __popcountti2`, all `*tf3` and libm `*_l_f128`, i8 `*qi3`, `__mulosi4`,
+     f16/bf16, `*_chk`, atomics, libm f32/f64, fenv. The full composition (459
+     names) is decoded from the bits of any target block of the .inc
+     (`e31-decode-bitset.ps1`, `e31-default-table.ps1`; the table is
+     `e31-default-table-a.txt` in the backup copy of sec. 1); subtracting a
+     ready-made filter is the PPC pattern
+     (`(sub DefaultRuntimeLibcallImpls, memcpy, DefaultRuntimeLibcallImpls_f128)`,
+     :3068).
+77. **`TargetLibraryInfoImpl(Triple)`: `setIntSize(isArch16Bit ? 16 : 32)`**
+     (TargetLibraryInfo.cpp:123) -- "int" libcalls for pdp11 = i16 (the shift
+     count, the int results of `__popcount*`/`__clz*`:
+     LegalizeIntegerTypes.cpp :4426, :5316).
+78. **`makeLibCall(DAG, RTLIB::Libcall, ...)` with an Unsupported name --
+     `reportFatalInternalError("unsupported library call operation")`**
+     (TargetLowering.cpp:155-160); the overload with `LibcallImpl` gives an
+     ExternalSymbol (an empty name -- lesson 65). The enum
+     `RTLIB::LibcallImpl` (`impl_<td record name>`, e.g. `impl___mulhi3`)
+     always exists; availability is the bitmask `SystemAvailableImpls` by
+     triple.
+79. **CTTZ without `and`**: `cttz(x) = ctpop((x-1) & ~x)`, and `(x-1) & ~x`
+     is a single `BIC` instruction (andnot); for x = 0 it gives the type
+     width. There are no `__ctz*` names in libgcc/compiler-rt, `CTTZ_I*` is
+     absent from RuntimeLibcalls.td -- a libcall for cttz is impossible in
+     principle.
+80. **Environment: an I/O error when listing a directory (DirIOError) means
+     STOP, do not write to that directory.** At E3.1 the first symptom (13:19,
+     `Get-ChildItem F:\etc\temp\opencode`) was ignored, after which another
+     ~20 small files (`e31-*`) were written to the damaged volume. The state
+     of the volume is checked by reading: `Get-Volume <letter>` (HealthStatus
+     / OperationalStatus), the System log (Ntfs 55/98). A ninja error
+     "corrupted and unreadable" is not a reason to reconfigure the build.
+81. **Environment: the control configuration is explicit, the regression
+     baseline line is named.** The former control build (E0-E2.7) was
+     "Release" in name only: in its cache all `CMAKE_*_FLAGS*` were empty (a
+     broken initialization at the first configuration), i.e. WITHOUT `/O2`
+     and WITHOUT `/DNDEBUG` -- effectively /Od with asserts enabled, and the
+     PDP11 tests implicitly rely on this (`unsupported.ll`: node names `tNN`
+     are printed only by code under `#ifndef NDEBUG`; without asserts, 2 more
+     tests of the 9 suites go to Unsupported). Recovery after the crash -- a
+     fresh configure with `-DLLVM_ENABLE_ASSERTIONS=ON` (+ `/O2`,
+     `LLVM_BUILD_TESTS=ON`): the line matched exactly (1136), a full
+     rebuild -- 2199 steps in ~4 min. Rules: keep the configure command line
+     in a file (`cfg-check.cmd` -- the old one was lost with the volume); the
+     reference log of the 9 suites -- with `--show-unsupported`
+     (`e31-reg-base.log`); unexplained differences of the line -- stop.
+82. **`SelectionDAGLegalize::LegalizeOp` asserts the legality of all types of
+     the node and its operands** ("Unexpected illegal type!"). In
+     `LowerOperation` (OPERATION legalization -- the types are already legal)
+     one must not build i32/i64 nodes -- only legal nodes and ready-made
+     calls; in `ReplaceNodeResults` (TYPE legalization) one may (including
+     returning a value of an illegal type: `makeLibCall().first`,
+     `ZERO_EXTEND` -- the legalizer will split it itself). Promoting an
+     operation to i32 via `setOperationPromotedToType` only works if the
+     promoted type is legal (X86, Hexagon), otherwise an assert.
+83. **A 32-bit libcall argument from a word without an i32 node** -- the hook
+     `TargetLowering::splitValueIntoRegisterParts` (the first line of
+     `getCopyToParts`) + `MakeLibCallOptions::setOpsTypeOverrides({i32})`:
+     `{x, 0}` for the IR type i32 from an i16 node (generic would build a
+     ZERO_EXTEND to i32). The hook does not receive ExtendKind -- only for
+     unsigned extension and with an exact condition (VT, PartVT, NumParts),
+     otherwise false (generic). This is how ARM, RISCV, SystemZ, PPC do it.
+84. **`MCRegisterClass::contains()` does not understand virtual registers**
+     ("This does not include virtual registers"): the check
+     `GR16AllocRegClass.contains(SrcReg)` in `storeRegToStackSlot`/
+     `loadRegFromStackSlot` is always false for an RA spill. RegAllocFast
+     folds spills into memory operands and does not call these hooks -- the
+     defect lived from E2.4 until the first explicit Greedy spill (-O2).
+     Check by class: `GR16AllocRegClass.hasSubClassEq(RC)`.
+85. **`SelectionDAG::getNode(EXTRACT_ELEMENT)` for integers = `srl` + `trunc`**
+     (extracting a word of i32/i64 -- a shift by 16/32/48). The Custom action
+     for i32/i64 shifts must pass constants that are multiples of the word
+     width to generic (`ExpandShiftByConstant`: word moves, 0 calls) --
+     otherwise EVERY word extraction (the upper words of a libcall result
+     when returning i32/i64) became a call to `__lshrsi3/__lshrdi3` (up to 3
+     extra calls per function). Quality diagnostic: the table "function ->
+     list of jsr" built from the asm.
+86. **`CodeGenPrepare::despeculateCountZeros`** (-O1+): `llvm.ctlz/cttz(x, i1
+     false)` -> `freeze` + `icmp eq x, 0` + branching + phi (`cttz(x, true)`
+     in the branch), if `TLI.isCheapToSpeculateCttz/Ctlz(Ty)` = false. For
+     targets where the comparison of the wide type is not implemented and
+     the libcall is correct for zero -- return true (`BasicTTIImpl` sees it
+     the same way).
+87. **The creators of "wide" nodes:** DAGCombiner merges `sdiv`+`srem` with
+     common operands into `SDIVREM` (the action is Legal by default for ALL
+     types; for i16 an explicit Custom/LibCall path is needed, an i32 node
+     simply does not arise -- the type is illegal). `EXTRACT_ELEMENT` selects
+     only one half: for i64 -- a cascade (otherwise the assert "Bad
+     EXTRACT_ELEMENT!"). `TargetLowering::expandMUL_LOHI` with
+     `OnlyLegalOrCustom` returns false if the half type has no Legal/Custom
+     mulh -> libcall `MUL_I32`; and `Expand` for `SMUL_LOHI` i16 asserts
+     `isTypeLegal(i8)` -- the creators of such nodes check only
+     `isOperationLegalOrCustom`; with Expand such nodes do not arise.
+88. **FileCheck: `CHECK-COUNT-N` searches from the previous match to the next
+     `CHECK-LABEL`** -- the order of the COUNTs in a block matters (cttz64:
+     three "add #20" before the fourth call -- `COUNT-4 jsr` and then
+     `COUNT-3 add` will not be found); regular expressions -- only inside
+     `{{ }}` (`R[0-7]` is a literal); -O0/-O2 and legacy/new-PM differ in
+     layout (`blt`/`bge`) and registers -- define CHECK and OPT from the
+     actual output of both runs. `COUNT-1: jsr PC, __X` catches extra calls
+     (lesson 85).
+89. **Reading the asm is mandatory for formulas:** rc=0 and the verifier do
+     not see wrong arithmetic -- the cttz i32 bug ("+32" instead of "+16"
+     when the low word is zero; accidentally correct for x = 0) was found
+     only by reading the asm. For each new formula -- a run with specific
+     words and a manual check of which branch adds what.
+90. **The target files are not clang-format clean** (clang-format 20/23
+     with the LLVM `.clang-format` gives ~150-1200 edits per file -- the
+     manual alignments of E2): do not apply it to whole files, new fragments
+     -- in the style of the surrounding code. Check of the new lines:
+     `R:\etc\temp\opencode\e32-fmt-added.ps1` -- every line added in the
+     diff must survive clang-format verbatim (at E3.2: 83 lines, 0 edits).
+91. **The custom inserter (`EmitInstrWithCustomInserter`, FinalizeISel) works
+     in the SSA phase** -- PHIElimination and TwoAddressInstructionPass run
+     later. Emit the two-address form in it with DIFFERENT vreg dst/tied-src
+     (as in the ISel output `%5 = ADD_rr %3, %4`), the copy will be inserted
+     by TwoAddressInstructionPass. The combination "%t = COPY %y; %t = COM_r
+     %t" gives "Multiple virtual register defs in SSA form" (MachineVerifier).
+     The verifier checks that the tied operands are identical only after
+     TwoAddressInstructionPass (`TiedOpsRewritten`: "Two-address instruction
+     operands must be identical"; there is no "tied operands are not
+     identical" message in LLVM 23). The invariant of sec. 3.7 item 2 has
+     been corrected.
+92. **A new CodeGen form -> compare the MIOperandInfo of the operands of the
+     canonical instruction** (the invariant of sec. 3.7 item 7): in `XOR`
+     (F3) the leading operand is `PDP11RegOp` = ONE MCOperand register, then
+     GenOp (a triple). Adding `XOR_rr` to the common list "GenOp, GenOp"
+     gave an assert `isReg()` in MCInst.h (the first operand is a mode imm).
+     The canonical `XOR` got `PDP11MCRel<"XOR", 1>`.
+93. **`InstrEmitter::AddOperand` takes `getSExtValue()` of a constant**: an
+     i16 constant 0177400 from XForm would become imm -256 ("bic #-400").
+     For unsigned masks XForm returns `getTargetConstant(..., MVT::i32)` (the
+     ARM canon `t2_so_imm_not_XFORM`): "bic #177400", "bic #177776",
+     "bic #100000" -- as in the spec. For `mov`/`xor` with a negative i16
+     constant from the IR the signed printing remains ("mov #-100000" in
+     fneg) -- this is the general rule for printing i16.
+94. **A "single use" PatFrag must carry the predicate.** `and_su` was
+     declared without `[{ return N->hasOneUse(); }]` -- the BIT pattern also
+     matched a multi-use `and` (the flags were set by `bit`, the value was
+     recomputed with `com; bic`). SelectionDAG mechanics: a "register
+     class" leaf in a pattern matches ANY node of that type, including one
+     not yet selected (`cmp (add x,y), 0` -> `tst` with the vreg of the
+     `add` node created when emitting cmp; the node is selected later, the
+     scheduler places it before cmp) -- the "materialization" of the cmp
+     operand happens by itself.
+95. **The agent's file reading tool may return STALE content**
+     (PDP11ISelLowering.cpp showed the former line layout at the start of
+     the E3.2 session): the exact text for patches -- from disk
+     (`[IO.File]::ReadAllLines`, the patcher `e26-patch.ps1` reads the
+     disk); anchors in specs -- ASCII strings, without "counting spaces by
+     hand" (an extra space in an anchor -- MISMATCH; continuations in TD --
+     21 spaces under `PatFrag<(`); `; PREFIX: text` in a test comment is a
+     FileCheck directive (in the MIR-check block write "In MIR ...", not
+     "MIR: ...").
+96. **Numbers are cross-checked only with a tool.** 16776960 is 0x00FFFF00,
+     not 0x00FF00FF (16711935): the "distorted masks" of the legalizer
+     turned out to be a translation error; the suspicion of a common LLVM
+     bug (x86-64 i128, MSP430 i32) cost ~1.5 hours -- instrumenting
+     `ExpandIntRes_Constant` (with a revert via `git checkout`) showed the
+     correct values. Same place: Windows PowerShell 5.1 `'{0:x}' -f [bigint]`
+     prints a WRONG hex for values longer than 64 bits (the parsing is
+     correct) -- cross-check big numbers in Python
+     (`E:\etc\miniconda3\envs\llvm-pdp11\python.exe`). Rule: before looking
+     for a bug upstream -- recompute the expectation with a second tool and
+     check it on a second target/build.
+97. **`update_llc_test_checks.py` + PDP11:** `ASM_FUNCTION_PDP11_RE`
+     (`^_?(?P<func>[^:\n]+):[ \t]*;+[ \t]*@"?(?P=func)"?\n(?P<body>.*?)\n\.Lfunc_end[0-9]+:\n`),
+     `scrub_asm_pdp11` and entries in `get_run_handler` are sufficient. On
+     Windows: files with Cyrillic -- only with `PYTHONUTF8=1` (`common.py`
+     opens in the locale encoding, cp1251); the suite
+     `llvm\test\tools\UpdateTestChecks` is entirely Unsupported on the host
+     (`lit.local.cfg` looks for `llc` without `.exe`) -- check by running
+     directly: a copy without MIR lines -> the tool -> the RUN lines of the
+     generated file (`e32-utc-cross2.ps1`; at E3.2: 27 functions, 448 CHECK
+     lines, 4/4 RUN). The tool preserves foreign CHECK lines with regular
+     expressions -- for full generation feed it IR without them.
+98. **A separate `Pat` for a two-address instruction lists only the `ins`
+     operands** (the ARM canon `t2BICri`):
+     `(BIC_ir GR16Alloc:$src1, inv16imm:$src2)`; XForms (`SDNodeXForm` + a
+     `PatLeaf` with it) are written both in the left and in the right part.
+     `SDNodeXForm<imm, ...>` returns an SDValue
+     (`CurDAG->getTargetConstant`).
+99. **FileCheck: `-stop-after=finalize-isel` works in both llc pipelines
+     with an IR input** (the MIR output is identical) -- criteria of the
+     form "in MIR exactly X; Y" are checked in the test itself (RUN lines
+     with the MIR prefix; vregs -- with regular expressions). For
+     interleaved pairs ("com; bic" between moves) -- `CHECK-DAG-COUNT-N`
+     (COUNT-N searches from the previous match, item 88). The "0 warnings"
+     criterion -- for both compilers: a TU recompiled because of the
+     regenerated `.inc` shows the old warnings (clang
+     `-Wunused-private-field`: the unused field `Ctx` in PDP11MCCodeEmitter
+     since E1 -- eliminated in E3.2).
+
+100. **The contract of `ReplaceNodeResults` -- one value per node result**
+     (`DAGTypeLegalizer::CustomLowerNode`: `Results.size() ==
+     N->getNumValues()`, each `Results[i]` replaces `SDValue(N, i)`); the type
+     of a value may be illegal. Returning the "words" directly (one push_back
+     per word) is not allowed -- the assert "Custom lowering returned the
+     wrong number of results!". A target node with 2/4 i16 results is packed
+     into `BUILD_PAIR` (i64 -- `BUILD_PAIR(BUILD_PAIR(w0,w1),
+     BUILD_PAIR(w2,w3))`), `ExpandRes_BUILD_PAIR` splits it back into the same
+     words. The canon: ARM `ExpandREAD_REGISTER`, AArch64 (i128).
+101. **`MachineInstr::isDead` does not delete instructions with a def of a
+     reserved register** ("Don't delete ... any reserved register defs") -- on
+     PDP-11 an instruction with `Defs = [PSW]` is never dead for
+     DeadMachineInstructionElim, even with the dead flag. For multi-result
+     forms (ADD32) the words with a dead result have to be skipped at
+     expansion: `MRI.use_nodbg_empty` on the def operands of the pseudo in
+     the custom inserter (FinalizeISel -- all users already exist; ISel
+     substitutes IMPLICIT_DEF for dead words). A side consequence of the same
+     rule: "dead" loads are not deleted at -O0 (lo_only in i32.ll: two
+     superfluous "mov X(SP), R0").
+102. **DAGCombiner canonicalizes "x - c" into "add x, -c"** (at -O0 as well):
+     the SUB...I (immediate) forms are unreachable -- take this into account
+     when designing subtraction forms with a constant; SUB32/SUB64 are general
+     (the constant comes in a register).
+103. **The asm output is octal, the MIR is decimal.** "mov 14(SP), R2" in the
+     asm = offset 12 in the MIR; when comparing argument offsets, do not mix
+     them (a false alarm about "going beyond the arguments" cost ~20 minutes).
+104. **PowerShell: variable names are NOT case-sensitive** -- `$l` and `$L`,
+     `$out` and `$Out` (a parameter), `$exe` and `$Exe` are one and the same
+     variable: the loop `$l = $L[$i]` clobbers the array, the assignment
+     `$exe = ...` corrupts the parameter. Three times in one step. Rule: names
+     that do not differ only by case; inline commands with `\(`, `| $_ ...`
+     inside parentheses, here-strings are unreliable -- everything goes into
+     script files (item 71); `Try` is a keyword (it cannot be a function
+     name); `-print-after=X` silently does not work -- only
+     `-print-after-all`.
+105. **FileCheck in MIR blocks:** (a) the capture `[[X:%[0-9]+]]` includes
+     the `%` (`%0:gr16alloc`) -- it is written WITHOUT a leading `%`,
+     otherwise the regex requires "%%"; the uses of `[[X]]` are also without
+     `%`; `%{{[0-9]+}}` -- without a capture; (b) a `CHECK-LABEL` of one and
+     the same line cannot match twice: the "boundary" of a block and the
+     "start" of the next block with the same name -- leave one of them; (c) a
+     `CHECK-NOT` without a following MATCH pattern stretches to the end of
+     the file -- close every NOT block with a LABEL; (d) the typo `]]`
+     instead of `}}` -- "found start of regex string with no end".
+106. **Formatting of the added lines only:** `clang-format-diff.py -p1
+     [-i]` (over `git diff -U0`) or `e33-fmt.py --check` (clang-format with
+     `-lines=<added ranges>`, comparison via difflib -- the index shift
+     caused by other lines does not interfere; at E3.3: 220 lines, 0
+     changes). Checking the whole file (`e32-fmt-added.ps1`) gives false
+     alarms: OLD lines of a paragraph get re-flowed together with the new
+     ones (comment headers are not folded "greedily"; line 1 of
+     `PDP11ISelLowering.h` -- 81 columns, since E2). clang-format here counts
+     columns in code points (Cyrillic -- 1). After `clang-format-diff -i` the
+     file gets MIXED line endings (LF fragments in a CRLF file) -- normalize
+     (`e33-eol.ps1 -Path <file> -Eol crlf|lf`), check with `git ls-files
+     --eol`.
+107. **DEFECT E2.5 (found in E3.3, FIXED -- sec. 3.11, lessons 111-120): a
+     phi copy between the compare and the branch.** `llvm::findPHICopyInsertPoint` (PHIEliminationUtils.cpp)
+     returns `MBB->getFirstTerminator()` -- the copy is placed before the
+     first terminator of the predecessor; in our target CMP is not a
+     terminator, while Bcc is -> `CMP; COPY...; Bcc`; after RA COPY =
+     MOV_rr/MOV_rm (N/Z!), RegAllocFast folds it into a spill store. At
+     -O1/-O2 `TailDuplicator::duplicateSimpleBB` removes the empty copyT (it
+     contains only BR) and redirects Bcc to merge -- the "fresh blocks" of
+     E2.5 do not protect. DIAG: `report_fatal_error` is not an option (the
+     code is silently wrong); the detector is `e33-scan-hazard.ps1` (a
+     flag-setting instruction between tst/cmp/bit and Bcc in the asm; all
+     positive tests x -O0/-O1/-O2 x both pipelines): in the suite the only
+     hit is `call.ll: farloop` -O0 (pinned by CHECK lines since E2.6: `cmp
+     R1, R2; mov R1, 10(SP); mov R0, 12(SP); bge`). Reproducers: `e33-phi.ll`
+     (O0: phi_edge/phi_fall/loop_phi), `e33-sel.ll` (O2: sel_press), the
+     user's E3.2 build -- the same. PARTIAL measures are no good: explicit
+     copies in copyT/copyF (the MSP430 Select16 canon) fix only select;
+     "sinking CMP towards the branch" post-RA breaks on `tst R2; mov R0, R2;
+     bcc` (the copy corrupts an operand of the compare). The proposal is in
+     sec. 3.10 (CMP+Bcc as one pseudo until post-RA, or isTerminator on the
+     compare form used for branches + analyzeBranch via Cond with the compare
+     operands). FIXED -- sec. 3.11: the compare operands travel in the
+     consumer nodes, and "compare + branch" is one pseudo-terminator until
+     the last pass before emission.
+108. **Flag chains and the scheduler:** the pair "def PSW -> use PSW" cannot
+     be broken by a flag-setting instruction: for a later (in program order)
+     instruction X with a def PSW there is an anti-dependence on the use in
+     Bcc/ADC (X will not be raised above the use), for an earlier one -- an
+     output dependence with CMP/ADD (it will not sink below it). Therefore in
+     ADD/ADC chains `Uses = [PSW]` on the reading forms is sufficient, and
+     PHIElim/RA copies between the instructions of a chain are safe for C
+     (MOV sets only N/Z). Only copies BETWEEN the compare and its branch are
+     dangerous (item 107).
+109. **`update_llc_test_checks.py` on a test with an OBJ prefix:** the copy
+     made for the tool must also lose the RUN line "llvm-objdump ...
+     FileCheck --check-prefix=OBJ" (otherwise the tool crashes, rc=1, 0 CHECK
+     lines -- a dummy "PASS": FileCheck without any checks).
+     `e33-utc-check.ps1`: comparison of the multiset of the test's CHECK/OPT
+     lines with the regenerated ones + a run of the regenerated RUN lines (at
+     E3.3: 490/846/388 -- equal).
+110. **TableGen/patcher:** an unclosed `>` of template arguments (`F2<...,
+     "adc $dst",` + a line break) -- "expected comma before next argument" on
+     the next argument; in the regex patcher an empty replacement in mode R
+     now deletes lines (before, it left an empty line -- the "SUB...I" would
+     have remained as holes in `let`); anchors in specs are short ASCII
+     substrings (`E3\.2: 1138`), not "word for word" ones with Cyrillic;
+     there is no `\K` in .NET regexes.
+111. **The E2.5 fix -- a flag consumer is fused with its producer as ONE
+    pseudo-terminator** (`BRCC_*`, sec. 3.11). What the generic passes
+    expect of such an instruction (checked in the LLVM 23 code): it must
+    have `isBranch` + `isTerminator` and NOT `isBarrier` (then
+    `isConditionalBranch()` works for BranchRelaxation, TailDuplicator
+    and BranchFolder); `analyzeBranch` may return a Cond of any length
+    with register operands (TailDuplicator::duplicateSimpleBB, BranchFolder
+    and MachineBasicBlock::updateTerminator pass it opaquely to
+    `insertBranch`); tail merging compares instructions with
+    `isIdenticalTo` -- a fused BRCC is compared as a whole; PHI copies
+    (`findPHICopyInsertPoint`) and `TailDuplicator::appendCopies` go
+    before `getFirstTerminator()`. A new pseudo that reaches the
+    AsmPrinter is caught by MCInstLower with the honest "without a
+    CodeGenToMC entry".
+112. **The pass order decides WHERE a pseudo may be expanded.** LLVM 23:
+    RA -> PEI -> MachineLateOptimization (BranchFolder, TailDuplicate,
+    MachineCopyPropagation) -> ExpandPostRAPseudos -> PostRAScheduler ->
+    BlockPlacement (+ BranchFolder after the placement) -> the target's
+    `addPreEmitPass` (BranchRelaxation) -> ... -> `addPreEmitPass2` ->
+    AsmPrinter. `expandPostRAPseudo` expands BEFORE the layout passes;
+    what must stay one instruction for them (our CMP+Bcc) is expanded in
+    `addPreEmitPass2` (both pipelines: `PDP11PassConfig::addPreEmitPass2`,
+    `PDP11CodeGenPassBuilder::addPreEmitPass2`). In the legacy pipeline
+    the MachineVerifier runs after every pass (including after
+    `addPreEmitPass`); in the new PM -- once at the very end.
+113. **A pass of the target for BOTH pipelines** (the canon -- the
+    wrappers of the AsmPrinter): the class `PassInfoMixin<XPass>` with
+    `PreservedAnalyses run(MachineFunction &, MachineFunctionAnalysisManager
+    &)` is declared in `PDP11.h`; the legacy part is an anonymous
+    `MachineFunctionPass` with `INITIALIZE_PASS(XLegacy, "x-name", ...)` +
+    `createXPass()` + `initializeXLegacyPass(PR)` in
+    `LLVMInitializePDP11Target`; for the new PM a row
+    `MACHINE_FUNCTION_PASS("x-name", XPass())` in `PDP11PassRegistry.def`.
+    Then `-stop-after=x-name` works in BOTH pipelines (in the legacy one
+    only if the initializer was called). The header is `llvm/PassRegistry.h`
+    (NOT `llvm/Pass/PassRegistry.h`); `INITIALIZE_PASS` lives in
+    `llvm/InitializePasses.h`. `PassInfoMixin::name()` is derived from the
+    class name (`getTypeName`) -- no `name()` of its own is needed.
+114. **`MachineOperand` has no `operator==`** (only `isIdenticalTo`, which
+    ignores kill/renamable) -- `SmallVector<MachineOperand>` cannot be
+    compared with `==` (C3889 in `std::equal`); a loop over
+    `isIdenticalTo` is needed (`isSameBranchCond`).
+115. **insertBranch builds the instruction from Cond: what is NOT an
+    operand of the instruction must not get into it.** With Cond =
+    {Bcc, the compare form, the operands} the first version added ALL of
+    Cond to the BRCC -- after Early Tail Duplication (`duplicateSimpleBB`
+    = removeBranch + insertBranch) the MIR showed
+    `BRCC_r 359, 491, %0, %bb.2` (the form 491 = TST_r became an operand)
+    and MachineSinking died on the assert `isMBB()`. Rule: after changing
+    the representation of branches, look at the MIR after EVERY pass that
+    re-creates them (`-print-after-all`: Early Tail Duplication,
+    BranchFolder, BlockPlacement), not only after ISel.
+116. **The MIR of `-stop-after=<pass>` is a YAML dump** (`name: fn`,
+    `bb.N (...)`, every line is indented by two spaces), not the
+    `# Machine code for function` of `-print-after-all`; a blank line
+    inside a body consists of two spaces -- FileCheck's `-EMPTY` does not
+    accept it (it matched only a really empty line far away), so after a
+    blank line use `CHECK:`, not `CHECK-NEXT:` (stepped on it again in the
+    fix of defect (a): `MIROPT-NEXT` on the PHI of the block after a BRCC;
+    the YAML goes to `-o` -- item 124).
+117. **PowerShell `>` of the stdout of a native tool RE-ENCODES the text**
+    (UTF-16/cp866): `clang-format.exe f > out.cpp` + Copy-Item over the
+    source produced a "binary" file (noticed by a byte count and
+    `git ls-files --eol`). Never redirect the output of tools over
+    sources: use subprocess (bytes: `e25fix-fmtfile.py`) or `cmd /c "a >
+    b"`. Related: `git stash push/pop` with `core.autocrlf=true` rewrites
+    the working copies with CRLF -- after a stash cycle normalize the EOLs
+    again (`e33-eol.ps1`) and check `git ls-files --eol`.
+118. **How to classify a newly found failure: ours or pre-existing?**
+    `git stash push --include-untracked` -> rebuild the control build
+    (1.5 min) -> run the probes -> `git stash pop` -> rebuild. That is how
+    both defects of sec. 3.11 (now closed -- sec. 3.12, sec. 3.13) were
+    shown to exist on the E3.3 code
+    (the crash on select of stack-passed i32, the verifier failure of a
+    select inside a call sequence), and the debug-info probe was shown to
+    classify identically before and after the fix.
+119. **The codegen consequences of fusing CMP+Bcc are visible in three
+    places** (sec. 3.11): -O0 -- the phi copy now stands BEFORE the
+    compare, and RegAllocFast can no longer let the copy reuse the
+    register of the compare operand (`farloop`: +12 bytes); -O2 -- a block
+    "mov; cmp; bcc" becomes "mov; BRCC" (one instruction shorter) and
+    falls under the tail-duplication threshold (TailDupSize = 2): the loop
+    header is duplicated into the predecessors (`branches.ll: while`);
+    -O2 in pressure tests the greedy allocator may swap registers (the
+    compare no longer occupies a slot of its own: `i64.ll: press`). All
+    three are correct; re-pin such tests from the tool.
+120. **Checked false alarms of this step (do not repeat):** `BranchFolder::
+    HoistCommonCode` is NOT a hazard for "cmp; bcc": Bcc has an implicit
+    REGISTER use of PSW, so `findHoistingInsertPosAndDeps` sees the
+    flag-setting instruction before a conditional branch and does not
+    separate them (the probe `e25fix-hoist.ll`). `MachineSinking` cannot
+    sink a terminator. The DAG scheduler cannot CREATE a hazard either:
+    the anti/output dependences on PSW keep a flag-setting instruction
+    out of the span between a CMP and its Bcc (item 108); only passes
+    that INSERT copies at fixed points can (PHIElimination, RA,
+    TailDuplicator).
+121. **A leaf `frameindex` in a pattern puts the RAW FrameIndex node into
+    the machine node** (the fix of defect (a), sec. 3.12). The matcher
+    copies a leaf operand as is (`OPC_RecordChild0` ->
+    `OPC_MorphNodeTo1<ADDframe>`); later `selectFrameIndexValue` selects
+    the same node as a VALUE (morphing in place or `ReplaceNode`) and that
+    operand becomes the result of `ADDframe fi, 0` -> "ADDframe %vreg,
+    imm" without a frame index (PEI skips it; the AsmPrinter -- an honest
+    fatal). It does not even take several uses: the user holding the node
+    is the matched instruction itself. Rule: a pattern takes only a
+    TargetFrameIndex -- the XForm `to_tframeindex` (the canon of
+    RISCV/Sparc); in an instruction pattern with an implicit result --
+    through a PatLeaf in the SOURCE (`tfi_leaf:$fi`, like `inv16imm`); in
+    `def : Pat` the XForm stands in the result dag. The same class of
+    trouble: any leaf that C++ selection morphs or replaces (Register
+    nodes are safe -- CopyFromReg is matched as a whole).
+122. **Describe a defect by its MECHANISM, not by the first reproducer.**
+    Sec. 3.11 recorded defect (a) as "select of i32/i64 stack arguments at
+    -O1+; -O0 is not affected" -- from the reproducer at hand. A
+    five-line probe built from the mechanism (one use of "add FI, imm" as
+    a value) crashed at -O0..-O3. Before fixing: enumerate the shapes the
+    mechanism predicts (a single use / several uses / the addresses
+    absorbed by SelectAddr / what DAGCombiner reassociates) and run them
+    at ALL levels in both pipelines with the verifier; the "compiles"
+    shapes also explain why the suite did not catch the defect (E2.6
+    tested the offset 0 only).
+123. **TableGen: `SDNodeXForm` / `PatLeaf` records have no `Defs`** --
+    inside `let Defs = [PSW] in { ... }` they give "Value 'Defs' unknown!"
+    (one error per use); such helper records go before the block, the
+    instruction stays inside. The XForm code sees `<opc.SDClass>* N`
+    (here `FrameIndexSDNode *N`) and `CurDAG`: `N->getIndex(),
+    N->getValueType(0)`.
+124. **`-stop-after=<pass>` writes the YAML machine function to `-o`**: `-o
+    NUL` -- nothing is printed (the first `fixa-dump.py` printed nothing),
+    `-o -` -- to stdout (the RUN lines of the tests). The layout: the IR
+    is embedded at the top (`--- |`), then per function `---`, `name:` at
+    column 0 and padded (`name:            fn`), `body: |`, block lines
+    with two spaces, instructions with four (`    %0:gr16alloc = ADDframe
+    %stack.0.q, 2, implicit-def dead $psw`); the operands are printed
+    WITHOUT register classes there.
+125. **The OBJ block and the double syntax check of a test must be at the
+    same opt level.** Two valid variants of the template: all -O0
+    (`cmp-branch.ll`) or all -O2 (`pointers.ll`, `frame-value.ll`); a mix
+    (an -O2 object for OBJ, an -O0 asm for the check) "fails" with a diff
+    of two different objects -- the first lit run of `frame-value.ll`.
+126. **`update_llc_test_checks.py` and `-stop-after` RUN lines**: hide
+    them from the tool (a copy without these lines -- it is meant for asm
+    output) and put them back by index (`fixa-gen.py`); once a comment
+    wrapped in two lines got between the restored RUN lines -- splice
+    back whole comment blocks and look at the result.
+127. **The `edit` tool and Cyrillic (re-checked 2026-12-18 after the
+    OpenCode update -- at the user's request).** A controlled experiment
+    (`fixa-edittest-setup.py`, `expected.json`, `-verify.py`: a synthetic
+    file with Russian lines, em dashes, angle quotes, the letter yo and
+    the numero sign, in LF and CRLF variants; 14 cases x 2): pure ASCII,
+    mixed, Cyrillic-only, multi-line, `replaceAll`, a substring of a
+    Russian word, new Russian text -- 26 of 26 byte-exact against the
+    expected result computed in Python (the original with the
+    replacement, the EOL of the file); the failure cases (not found / old
+    == new / two matches without replaceAll) leave the file intact; the
+    "\n" of newString becomes CRLF in a CRLF file, no CR appears in an LF
+    file. Real files: the td, the cpp, `unsupported.ll` (-21 lines),
+    `PDP11.md` (a row appended to a 206 KB file) -- `fixa-check.py`
+    (strict UTF-8, BOM/NUL/U+FFFD, the EOL style, every line outside the
+    hunks byte-identical to HEAD): clean. CONCLUSION: the UTF-8 patchers
+    (`e26-patch.ps1`, `e33-patch2.ps1`, `e25fix-patch.py`) are no longer
+    needed for Cyrillic edits -- use `edit`. What remains: (1) the tool
+    has a "fuzzy retry" -- if oldString is not found exactly, it silently
+    matches a span that differs in typographic dashes, quotes or spaces
+    (an em dash vs a hyphen) -- copy oldString from `read` exactly and
+    look at `git diff` afterwards; (2) several `edit` calls on ONE file
+    in one parallel block are a race (read-modify-write): they happened
+    to land twice in this step, but send them one at a time and verify;
+    (3) what is NOT about `edit` and still holds: inline Cyrillic in
+    PowerShell commands, the `>` redirect of a native tool's stdout, the
+    CRLF after `git stash pop` (items 71, 117). The old failure ("the
+    edit tool stumbles even on single ASCII lines next to Cyrillic",
+    E2.7) is not reproducible with the current version.
+128. **A "no matches" of the `grep` tool on `PDP11-STATE-EN.md` was
+    wrong** (a three-way alternation, all three fragments present --
+    Select-String found them): with a complex regex confirm a negative
+    through another tool before concluding.
+129. **A custom inserter that creates blocks sets their call frame size**
+    (the fix of defect (b), sec. 3.13). `MachineBasicBlock::CallFrameSize`
+    is the size of the call frame at the ENTRY of the block (0 by default);
+    `MachineVerifier::verifyStackFrame` carries the frame state along a DFS
+    path and reports "Call frame size on entry does not match value
+    computed from predecessor" on a mismatch; a fresh block of an inserter
+    has 0 while it is entered with the frame set up. The canon of
+    X86/RISCV/AVR: `unsigned CallFrameSize = TII.getCallFrameSizeAt(MI);
+    NewMBB->setCallFrameSize(CallFrameSize);` on every new block (the
+    backward search finds ADJCALLSTACKDOWN/UP in the block, otherwise the
+    entry size of the block -- a second diamond of the same sequence gets
+    the right value). On the PDP-11 any call with two or more arguments has
+    a nonzero frame (only R0 carries an argument).
+130. **Where the MachineVerifier runs.** The legacy pipeline: after ISel
+    (`TargetPassConfig::printAndVerify("After Instruction Selection")`)
+    and at the end (`addMachinePostPasses`). The new PM: only at the end --
+    in `CodeGenPassBuilder::addCoreISelPasses` the line
+    `// printAndVerify("After Instruction Selection");` is commented out;
+    the final `MachineVerifierPass` is added unless `-disable-verify`.
+    So a defect of the state right after ISel is invisible in the new PM's
+    normal run (PEI has repaired the state by then): pin it in MIR
+    (`-stop-after=finalize-isel`, both pipelines), do not rely on the RUN
+    lines alone. `MIRParser` always verifies the parsed machine function
+    (`MF.verify(nullptr, nullptr, &errs())`) -- a MIR dump of a defective
+    state fails on input, in both pipelines, before any pass runs.
+131. **The new PM of `llc` ignores `-run-pass`**: only the legacy flow of
+    `llc.cpp` reads it (`getRunPassNames`); with `-enable-new-pm` the WHOLE
+    pipeline runs -- every "single pass" experiment on a MIR file is a full
+    compile from the parsed body (the pipeline listing in a crash dump
+    shows it). A chosen list of machine passes -- `-p
+    "machine-function(a,b)"` with MIR input (`-passes`/`-p` is "for .mir
+    file only"); `-stop-after=<pass>` from IR works in both pipelines. The
+    pass names differ: `prologue-epilog` (legacy) / `prolog-epilog` (new);
+    `-print-pipeline-passes` prints the list only in the new PM (the legacy
+    output is empty). A bisection by `-stop-after` over the pipeline order
+    -- `fixb-bisect.ps1 -In <ll> -Passes "a,b,..."` (the first FAIL is the
+    pass; the truncated pipeline has no final verifier).
+132. **Defect (c) (open, common code): a pass that erases instructions AND
+    uses a cached SlotIndexes.** `MachineSinkingPass::run` (new PM) takes
+    `SlotIndexesAnalysis`/`LiveIntervalsAnalysis` from the MFAM cache (the
+    legacy pass: `getAnalysisIfAvailable`, null before RA);
+    `PerformTrivialForwardCoalescing` erases a copy with a plain
+    `eraseFromParent()` -- no delegate is registered, the erased address
+    stays in `mi2iMap`; then `SplitCriticalEdge` (BreakPHIEdge after the
+    MIR `early-tailduplication`) indexes the new branches, the allocator
+    recycles the erased address -> `assert(!mi2iMap.contains(&MI) && "Instr
+    already indexed.")`. The pass does not preserve the analysis, so
+    without assertions nothing happens. Diagnosis without symbols: a
+    temporary `errs()` in common code (sec. 5 item 133). The reproducer and
+    the proposals -- sec. 3.13.
+133. **A crash stack without symbols.** The control build has no PDB for
+    `llc.exe` (`llvm-symbolizer` answers `??`; PDBs exist per library only,
+    `-Fdlib\CodeGen\...\LLVMCodeGen.pdb`); there is no gdb/lldb for the
+    Release build. The way out: temporary `errs()` prints in the common
+    sources (`MachineFunction::deleteMachineInstr`: the pointer, the
+    delegate, the MI; `~SlotIndexUpdateDelegate`: the insertions;
+    `MachineSinkingPass::run`: the cached analysis pointers), `fbuild.cmd
+    llc` (3 TUs + the link, ~2 min), then `git checkout -- <files>` and a
+    rebuild to return to the clean baseline (verified: `git status` is
+    empty, the prints are gone). The first edit failed on a line with 9
+    leading spaces, not 10 -- copy oldString from `read`.
+134. **FileCheck: outside `{{ }}` the check text is LITERAL** --
+    parentheses, `+`, `.`, `@` are not metacharacters; a backslash is a
+    literal character too: `bb.1 \(%ir-block.0, call-frame-size 8\):`
+    never matches, `bb.1 (%ir-block.0, call-frame-size 8):` does (as does
+    `blt 50 <sel_arg+0x28>` of `cmp-branch.ll`). Only `{{...}}` and
+    `[[...]]` are regexes. (`fixb-fctest.py` -- the probes.)
+135. **Immediates in the asm are OCTAL** (the project's hook
+    `MCAsmInfo::printInt`, upstream candidate No. 3): `sub #10, SP` is 8
+    (`ADJCALLSTACKDOWN 8`), `#177776` is -2. A false alarm of this step:
+    "the asm prints 10 where the MIR says 8" -- compare an asm immediate
+    with MIR through the octal, or look at the encoded word in the objdump
+    (`c6 e5 08 00`).
+136. **A defect by its mechanism -- and a failing probe is a NEW defect
+    until proven otherwise** (lesson 122, once more). (b) was recorded as
+    "a select as an argument of a call"; the probe by mechanism showed that
+    on the PDP-11 the frame of ANY call with two or more arguments is
+    nonzero -- every select diamond the scheduler puts inside such a
+    sequence. Two probe functions (`p10_i32`, `p11_loads`) failed for
+    another reason (their diamonds stood BEFORE the call sequence) -- that
+    was defect (c). And: take the functions of a test VERBATIM from the
+    probe where the position of the diamond was verified in MIR -- the same
+    select with other arms (`%b, %c` instead of `%a, %b`) made the
+    scheduler put it before the call sequence, and the attribute did not
+    appear.
+137. **PowerShell, once more (items 71, 117).** `--args "-debug-only=x"`:
+    argparse takes the value for an option of its own -- write
+    `--args="-x"`; `$t.log` is a property access (empty + ".log") --
+    `${t}.log`; `& $x = '...'` is a syntax error; a Python `-c "...$..."`
+    or with nested quotes inside a PowerShell string is mangled -- write a
+    script file with the `write` tool instead; `$_.Line` on strings prints
+    nothing; `Select-Object -First/-Last` hides the head/tail of an output
+    -- in a failure read the log file.
+138. **`fixb-run.py`, `fixb-mir.py`, `fixb-err.py`, `fixb-fixb.py`** (a
+    run of llc with the captured output; the MIR after a pass, per block
+    with the attributes; the whole stderr; only the instrumentation lines)
+    -- the tools of this step for "where exactly does it fail"; an explicit
+    `--ver` is needed for `-verify-machineinstrs` (without it a probe is
+    silent about the verifier defects -- the first run of the step).
+139. **Check the upstream BEFORE preparing a common-code fix** (the
+    preparation of the fix of defect (c), 2026-12-21). The same defect may
+    already be fixed there. The way: the raw file of the current main --
+    `curl.exe -L -s -o <file> https://raw.githubusercontent.com/llvm/
+    llvm-project/main/<path>`; the recent commits of the file --
+    `https://api.github.com/repos/llvm/llvm-project/commits?path=<path>
+    &per_page=20` (JSON; the titles of the last months); the files and the
+    hunks of a PR -- `.../pulls/<N>/files`. That is how PR #238888 turned
+    out to be our defect (c), found upstream independently a month and a
+    half earlier ("the SI became corrupted in
+    PerformTrivialForwardCoalescing which destroys MI without updating
+    SI") -- the prepared own fix (guard the erase sites, sec. 3.13
+    proposal A) was superseded by a backport of an upstream-reviewed
+    change. The upstream reproducer may already sit in the tree: our
+    `llvm/test/CodeGen/X86/setuge.ll` crashes on i686 in the new PM -- a
+    ready negative control.
+140. **`fixa-probe.py` does not carry global definitions** (the fix of
+    defect (c)). The splitter keeps only the header up to the first
+    `define` -- a probe function using a global (`fixb-probe2.ll:
+    r6_i32_glob`) "fails" in EVERY run with "use of undefined value" at
+    all opt levels in both pipelines; that is the probe's artifact, not a
+    defect: compile the whole file with `fixb-run.py` to check such a
+    function.
+141. **A common-code step and the user's shared-lib build** (the fix of
+    defect (c)). `e32-user-build.cmd` is target-only -- for a common
+    CodeGen change take `fixc-user-build.cmd` (the same + LLVMCodeGen).
+    The build relinks `libLLVMCodeGen.dll` but NOT `llc.exe`: the import
+    library does not change (the fix exports nothing new), and ninja's
+    restat turns the remaining targets into no-ops ("no work to do" on
+    the re-run; the log shows only the TU + the DLL link). That the fix
+    is live is verified by PROBING the build's llc, not by exe timestamps
+    (llc.exe still carries the old date -- it loads the new DLL).
+142. **The world of i1 (E3.4): the result of SETCC in the DAG is i1, not
+    i16** (a comment of the old code and the preparation of the step said
+    i16). Consequences, all verified with `-debug-only=isel,legalize-types`
+    on the Debug build: the type legalizer walks bottom-up and visits
+    SETCC BEFORE its consumer BRCOND, promotes its i1 result into a COPY
+    SETCC' (the same wide operands) and puts the copy into the worklist
+    AT ONCE -- whatever its liveness; `LowerOperation(SETCC)` therefore
+    fires on the TYPE legalization, for the copy only. The generic
+    `ExpandBRCOND -> BR_CC` of the old path is never reached for a wide
+    setcc. Three entry points are needed: BR_CC Custom (a direct setcc:
+    DAGCombiner folds `brcond(setcc)` before the type legalization when
+    BR_CC is legal/custom for the operand type), BRCOND i1 Custom (the
+    inversions of the DAG builder: `xor (setcc), -1` for icmp/fcmp,
+    `setcc (setcc), 1, ne` for other booleans such as the overflow bit;
+    and `br (fcmp)`), SETCC Custom (the copy -> a legal marker). To
+    decide the liveness of the copy by its readers is WRONG: part of the
+    consumers is not processed yet (bottom-up), "no readers now" is not
+    "dead" -- a silent wrong code instead of a diagnostic (checked).
+143. **The DAG builder inverts a branch when the true successor is the
+    next block** (so the fallthrough is the true path); on -O2 and when
+    the successor is not the next one the condition stays direct. Both
+    shapes MUST be in the tests ("t" next and "f" next). The DAGCombiner
+    canonicalizes against the constant: `x < C` -> `x <= C-1`, `x > C` ->
+    `x >= C+1` (a constant shifted by one arrives), an inversion made by
+    the builder is NOT re-canonicalized ("lt C+1" arrives as is);
+    "sle 0x7FFFFFFE" is reduced to "ne 0x7FFFFFFF", "sle 0x7FFFFFFF" --
+    to a constant ("mov #1; tst; bne"): a test with a trivially true or
+    false comparison tests nothing. The promoted copy of a float setcc
+    softens: `br (fcmp)` reaches the BRCOND hook as a float setcc -- call
+    `TargetLowering::softenSetCCOperands` (public in TargetLowering.h)
+    with the chain in/out and splice the libcall chain into the branch
+    chain; the generic duplicate of the call (built for the copy) dies by
+    itself. `select` with i16 arms over an icmp i32 never sees the hook
+    nor the marker: DAGCombiner folds `select (setcc)` into SELECT_CC
+    first -- the generic select_cc tree (correct, long; checked by
+    execution; since E3.5 -- the target chain, sec. 3.17).
+144. **How to read our CMP**: the flags are "src - dst" -- the FIRST
+    operand minus the second (spec sec. 1.3; the mnemonic of a Bcc relates
+    to "the first operand vs the second"). In the I-form "cmp #imm, a;
+    Bcc" the constant is the source, so the mnemonic relates to "imm vs
+    a" ("bgt" = a < imm, "bhi" = a <u imm) -- read "naturally" (as
+    "dst - src") the chains of E3.4 look inverted. `tst` clears C: "bcs"
+    after it is dead, "bhi" = "the operand is nonzero" -- the zero word of
+    the constant needs no swap in the inserter. The tool to settle such
+    doubts is an EXECUTABLE check: `e34-sim.py` runs the object code of
+    the new functions in a small simulator against the IR semantics (the
+    text checks of lit prove the shape, not the semantics). The reference
+    table of the simulator must mirror the test's calling convention
+    EXACTLY (an i32 argument -- a lo/hi pair with a step of 4 bytes; i16
+    arguments after i32 ones -- on the stack with an alignment gap; a
+    wrong table gives a flood of false mismatches -- check the prologue
+    of the function in the listing first).
+145. **FinalizeISel continues scanning from the block a custom inserter
+    returns** (FinalizeISel.cpp:67): an inserter that creates a chain of
+    blocks and moves the trailing branch away must return the LAST block
+    (returning thisMBB leaves a dangling iterator -- a crash or a skipped
+    instruction). `MachineBasicBlock::removeSuccessor` in this LLVM does
+    NOT update the PHIs of the successor: an inserter that redirects edges
+    fixes the PHI entries itself (one entry per new predecessor). In the
+    .td of such pseudos `$cc` is an ISD::CondCode when the pseudo is
+    expanded by the inserter (NOT a Bcc opcode as with BRCC_*) -- say so in
+    a loud comment; the numeric Bcc opcodes in a MIR check are stable
+    (new pseudos are appended after the old ones).
+146. **The FileCheck conventions of the suite (rakes of the hand-written
+    lines of E3.4)**: a virtual register is captured WITHOUT the percent
+    sign before the brackets -- `[[X:%[0-9]+]]:gr16alloc` (the regex
+    itself starts with `%`); `%[[X:...]]` requires a doubled percent sign
+    and never matches; a stack slot -- `[[S:%stack.[0-9]+]]`. Loads that
+    come in an unknown order -- MIR-DAG (a plain `MIR:` that does not
+    match in ITS function silently matches later in the file and shifts
+    every following check). `MIR-NOT:` is a RANGE: from the previous check
+    to the NEXT check of the same prefix -- at the end of a function it
+    covers the next function too unless that one has a `-LABEL` of the
+    same prefix. `CHECK-COUNT-N:` finds N occurrences by itself (a
+    `CHECK:` after it looks for the N+1-th). After the register allocator
+    the lines of the MIR dump start with `$rN = `, not with the opcode.
+    The branch order of a hand-written block is cross-checked against the
+    dump by a script (`e34-verify.py`), never by eye.
+147. **A hand-written check that no RUN line executes is dead** (found in
+    E3.4): the OBJ block of `i64.ll` (E3.3) had OBJ lines but the RUN line
+    with `--check-prefix=OBJ` was missing, and the blocks went not in the
+    order of the section. After writing a check block -- make lit FAIL
+    once by breaking it (or run FileCheck with that prefix by hand) before
+    trusting it. The other tests were checked: only `i64.ll` had OBJ lines
+    without a RUN line.
+148. **The regeneration cycle of a test with hand-written lines**:
+    `e34-cycle.ps1 -Test <t> -Add <add-file> -ExpRun` = the HEAD bytes of
+    the test (through `cmd /c "git show ... > file"` -- a PowerShell
+    pipeline recodes Cyrillic and splits CRLF wrongly) + the add-file (the
+    source of truth of the new sections: IR, comments, MIR/EXP lines) +
+    `e34-gen.py`; the diff must be ONE purely additive hunk (the existing
+    CHECK/OPT regenerate byte-for-byte -- an extra "no regression"
+    control). The header edits (a paragraph, OBJ lines, extra RUN lines)
+    are made in the tree by hand and are LOST by the next cycle: redo them
+    after it. `update_llc_test_checks.py` reorders the RUN lines and
+    may drop the ones of unused prefixes -- `e34-gen.py` restores the
+    layout. `Set-Content -Encoding UTF8` in Windows PowerShell writes a
+    BOM (llc then says nothing useful) -- write probes with
+    `[IO.File]::WriteAllText(..., UTF8Encoding($false))`.
+149. **EXP checks at -O0** (as in `cmp-branch.ll`): at -O2 the block
+    placement rebuilds the chain (the conditions are inverted, the trailing
+    branches vanish), so the pairs "compare + Bcc" in the order of the
+    chain and the phi copies before the compare are pinned at -O0; MIR
+    right after ISel -- at -O2 (as the ADD chains of E3.3). A phi needs at
+    least two predecessors in the IR to become a machine PHI at all
+    (`br i1 %c, label %t, label %o; o: br label %t`), and a PHI entry
+    needs a real edge (`[10, %entry]` into a block that is not a successor
+    of entry -- the verifier refuses the module).
+150. **The replay stand and the Debug build**: `e27-user-replay.ps1 -Bin
+    D:\dev\llvm\llvm-aipdp11-debug\bin -Tag e34` needs
+    `E:\etc\msys2\clang64\bin` on PATH (the Debug llc loads the clang64
+    runtime DLLs); `e32-user-build.cmd` (target-only, 33 steps at E3.4) is
+    enough for a step without common code. That the new code is really in
+    the build is verified by compiling one of the new tests with that llc
+    before the stand runs.
+151. **The value forms of the world of i1 (E3.5)** -- what a consumer of
+     a comparison looks like in the legalized DAG (verified with
+     `-debug-only=isel` on the Debug build): zext -> `and (copy), 1` (the
+     promotion of ZERO_EXTEND adds the generic mask); sext -> DAGCombiner
+     `foldSextSetcc` turns it into `select_cc ..., -1, 0` BEFORE the type
+     legalization when the result type is legal (i16), and into
+     `select (setcc), -1, 0` when it is not (i32/i64); `select (setcc)`
+     with i16 arms -> SELECT_CC (`visitSELECT` needs
+     `isOperationLegalOrCustom(SELECT_CC, VT)`, which REQUIRES a legal
+     type -- a select with i32/i64 arms NEVER becomes SELECT_CC); an i1
+     argument/return -> `CopyToReg $r0, (copy)` without a mask.
+152. **Where a Custom hook fires**: `ExpandIntegerOperand(N, OpNo)` calls
+     `CustomLowerNode(N, operand VT, false)` FIRST -> `LowerOperation`
+     with the operands still illegal (the action is keyed by the OPERAND
+     type: SETCC/BR_CC/SELECT_CC Custom for i32/i64);
+     `ExpandIntegerResult(N, ResNo)` calls `CustomLowerNode(N, result VT,
+     true)` FIRST -> `ReplaceNodeResults` (keyed by the RESULT type:
+     SELECT/SELECT_CC/ADD/SUB). The results of a node are scanned BEFORE
+     its operands: `ReplaceNodeResults` sees the raw operands. An EMPTY
+     `Results` means "not mine" -> the generic expansion
+     (`CustomLowerNode`: `if (Results.empty()) return false`).
+153. **The visit order decides the shape of a condition**: for `select`
+     with an i32 result the legalizer has (as a rule) already visited the
+     SETCC, so the condition is our materialization node; to say "not
+     mine" by the shape is safe only when EVERY own shape is enumerated
+     (a raw SETCC with wide operands; our node with the arms 1/0 -- also
+     under a surviving `and x, 1`; the narrowed `SELECT_CC(x, y, cc, 1,
+     0)`); anything else returns an empty result -> the generic route
+     (correct by construction).
+154. **Known bits remove generic masks**: `PromoteIntOp_ZERO_EXTEND` adds
+     `and x, 1`; `TargetLowering::SimplifyDemandedBits` (ISD::AND) drops
+     it when the upper bits of x are known zero; for a target node that
+     needs `computeKnownBitsForTargetNode` (the signature: `(const SDValue
+     Op, KnownBits &Known, const APInt &DemandedElts, const SelectionDAG
+     &DAG, unsigned Depth = 0) const`; for a select-like node a bit is
+     known iff known the same way in both arms: Zero = Zt & Zf, One = Ot &
+     Of). The hook is the tool; no .td Pat for the mask was needed.
+155. **`shouldAvoidTransformToShift`: our shifts are libcalls.** Without
+     the hook `zext (icmp slt x, 0)` became `trunc (srl x, bw-1)` = a
+     libcall instead of "tst; blt" (`foldSelectCCToShiftAnd`: "(X < 0) ? A
+     : 0 -> and (srl X, ...), A"; the same for sext and for select by the
+     sign). It had been there for i16 since E2.5/E3.1 -- unnoticed because
+     no test had the shape. MSP430 overrides the hook too (with its own
+     Amount threshold); we return true for everything until E3.10-E3.12.
+     A test "a comparison against zero as a value" is mandatory on a
+     target without shift instructions.
+156. **A custom inserter must not leave a "bare branch" block with two or
+     more predecessors** (found on the first build of E3.5: the assertion
+     "Blocks must be added in order" of `SlotIndexes::insertMBBInMaps`,
+     -O2 in the new PM only). The chain: Early Tail Duplication
+     (`TailDuplicator::duplicateSimpleBB`) folds a block that consists of
+     ONE unconditional branch into its predecessors (redirecting them to
+     its successor) BEFORE phi-node-elimination; then PHIElimination has
+     to split the critical edges (the arm value is live-out through the
+     PHI of both predecessors) and calls `insertMBBInMaps` on the CACHED
+     SlotIndexes (computed by `stack-coloring`); meanwhile
+     `unreachable-mbb-elimination` called `RenumberBlocks()`: the removed
+     block was the LAST numbered one -> no surviving number changed -> the
+     `Renumbered` check (the fix of E2.7, upstream candidate No. 1) does
+     not fire -> the analyses are preserved stale -> the number of the new
+     block != `MBBRanges.size()`. In the legacy PM PHIElimination has no
+     SlotIndexes (`getAnalysisIfAvailable` -> null) -- no assert. The
+     SELECT_cg diamond is folded too, but its arm block has ONE
+     predecessor and no edge split follows (lesson 111-120: the copy lands
+     in the compare block). Fix in the target: the arm block with the
+     explicit branch carries a COPY of its value into a fresh vreg (what
+     PHIElimination would insert anyway) -- not a "simple BB", not
+     completely duplicable (the predecessors have two successors) -> the
+     block survives; the outcome block stays empty (it can fall through --
+     ETM does not touch it). The residual common bug -- upstream candidate
+     No. 6 (sec. 6); a release build would NOT assert but work with a
+     stale block range.
+157. **The opcode enum of TableGen is sorted by NAME, not by the order of
+     the definitions**: `SELCCW*` = 471..482 landed between `JMP_cg` (437)
+     and `SELECT_cg_*` (483+), shifting the latter by 12. Lesson 145 said
+     "new pseudos are appended after the old ones" -- true only for names
+     that sort after all the existing ones. The Bcc opcodes (355..397)
+     sort before everything added so far -> stable; the MIR checks pin
+     only them.
+158. **A multi-result SDTypeProfile**: `SDTypeProfile<NumResults,
+     NumOperands, [SDTCisVT<0, i16>, ...]>` -- the constraints are indexed
+     results first, then operands (m + m + 1 + 2n entries for our nodes); a
+     missing entry fails TableGen ("expected ']' at end of list value").
+     The profiles and the 12 pseudos are GENERATED (`e35-mktd2.py`: the
+     counts cannot be mistyped, the style of the file -- 79 columns). The
+     Read tool renders the `>` of a `)]>;` sequence unreliably in .td
+     files (it showed `)])];`) -- check bytes with python `ascii()` or
+     `fixa-check.py`, never by eye; the `edit` tool then fails to find
+     such lines -- patch with a script.
+159. **The EXP blocks are generated and then cross-checked**: the chain of
+     every function (compares, branches, calls in the order of the dump)
+     is written by `e35-expblocks.py <add> <test> --regen` from the real
+     -O0 dump after the last pass; `MIR-NOT`/`EXP-NOT` is a RANGE until
+     the next label of the same prefix (lesson 146) -- every function
+     with a compare needs its own block, or the NOT of the previous block
+     covers it and fails. A compare folded into a BIT test is a compare
+     too (`BIT_rr` is in the KIND list of the checker). The simulator
+     spec of a function with mixed argument types: i32 -- a lo/hi pair,
+     i64 -- a quad, i16 -- one word, all consecutive from 2(SP); an
+     absolute operand with a relocation prints as `@#0` for EVERY field
+     of the global (the relocation line after the instruction names the
+     symbol) -- the listing parser maps `g`/`g+0x2` to artificial
+     addresses; the iteration count of a loop test stays small (the
+     simulator is slow: 0x7FFF iterations x 25 instructions x 3000 cases).
+160. **The promotion of i8/i1 (the type legalizer, E3.6)**: `trunc i16 ->
+     i8/i1` is the IDENTITY (the value is the word, the low byte/bit is
+     significant, the upper bits are whatever they were); `zext` is "and x,
+     255" / "and x, 1" (BIC_ir); `sext` is `sign_extend_inreg x, VT` -- a
+     node with an i16 RESULT that reaches ISel and MUST have a pattern
+     (`sext_inreg` in TableGen, the VT operand a bare `i8`/`i1` leaf); a
+     truncstore STAYS a truncstore (the default of TruncStoreActions and
+     LoadExtActions is Legal -- `memset(..., 0, ...)`); a plain `load i8`
+     becomes an ANYEXT load (`load<..., anyext from i8>`, result i16). A
+     SIGNED icmp sign-extends both operands (two sext_inreg); an unsigned
+     or equality one adds "and x, 255" only when the operand is not known
+     to fit (AssertSext/AssertZext arguments, sextload results).
+161. **The anyext trap (why `shouldReduceLoadWidth` must keep the anyext
+     narrowing of a word load forbidden)**: a stack-passed zeroext argument
+     is read as a word and wears `AssertZext i8`; the generic code then
+     compares FULL registers without masks. If the combiner narrowed that
+     load to an anyext byte load, our MOVB would sign-extend bytes >= 0200
+     (0x0080 -> 0xFF80) under the AssertZext -- `icmp eq i8` of a register
+     argument and a stack argument would be silently wrong. Besides, the
+     trunc of a promoted value is the identity, so the consumers see the
+     whole word. Only the EXACT narrowings are safe: sextload (the
+     extension is defined) and zextload (Expand adds "and 255").
+162. **`load i1` = Promote (the MSP430/AVR canon) -- and the mask under
+     AssertZext**: the op legalizer promotes the memory of an i1 to a byte
+     (`extload i8` + `AssertZext i1`; sext -> `sign_extend_inreg (extload
+     i8), i1`); the DAG combiner folds "zext (load i1)" into a zextload
+     BEFORE the legalization without a legality check (`tryToFoldExtOfLoad`),
+     and the Promote KEEPS the ZEXTLOAD type (`LegalizeDAG.cpp`: "NewExtType
+     = ExtType == ISD::ZEXTLOAD ? ISD::ZEXTLOAD : ISD::EXTLOAD") -> with
+     "ZEXTLOAD i8 = Expand" the generic code builds "and (extload i8), 255"
+     UNDER the AssertZext, AFTER the last DAGCombine: "movb; bic #177400"
+     where one movb would do (an i1 in memory is the byte 0/1: `store i1`
+     is legalized into "truncstore i8 (and x, 1)"). AND: `AssertSext` /
+     `AssertZext` / `AssertAlign` are TRANSPARENT for the DAG ISel --
+     `SelectionDAGISel::SelectCodeCommon` replaces them with their operand
+     BEFORE any pattern match (the ISEL trace shows no "Starting pattern
+     match" for the node); a Pat rooted at an AssertZext is DEAD CODE (one
+     was written, generated by all the nine generators, and proven dead:
+     484 asm files identical with and without it; the `assertzext` PatFrag
+     of LoongArch/Mips/AArch64 work only as INNER nodes of a pattern, with
+     the VT read by `cast<VTSDNode>(N->getOperand(1))->getVT()` -- in this
+     LLVM the TableGen profile `SDT_assert` has ONE operand). Such a late
+     mask can only be removed by a pre-ISel hook
+     (`SelectionDAGISel::PreprocessISelDAG`) or a Custom action -- an E4
+     candidate, the user's decision.
+163. **TableGen, once more (E3.6)**: two "(set $dst ...)" alternatives in
+     the Pattern list of ONE instruction -- "cannot set 'dst' multiple
+     times" -> one PatFrag (`ldi8sx` = sextload i8 OR anyext i8, the
+     predicate on the LoadSDNode); a typed literal in the RESULT of a Pat is
+     unified with the operand class and fails ("Type set is empty") -> an
+     SDNodeXForm (`(inv16imm_XFORM (i32 1))` for the mask of BIC_ir); a Pat
+     may use an instruction only AFTER its definition (`NEG_r` is defined
+     in the one-operand block); the operator is `sext_inreg`, not
+     `sign_extend_inreg`; MayLoad/MayStore are inferred through the
+     PatFrag (the descriptor of MOVB_rm carries MayLoad).
+164. **A TableGen/C++ draft is checked BEFORE the tree is touched**: the six
+     edited files are applied to COPIES (`e36-apply.py --dir <copies>`),
+     the nine generators of `build.ninja` run on the copies (`llvm-tblgen
+     -gen-... -I <copy first>`, `e36-tdgen.py`), the generated matcher is
+     read (SwitchOpcode / CheckPredicate / MorphNodeTo -- it showed both
+     draft defects at once), and a syntax-only compile (/Zs) of all the TUs
+     of the target from the copies with the build's DEFINES/FLAGS/INCLUDES
+     and its PCH (`e36-syntax2.py --pch`) gives 0 errors / 0 warnings
+     before any edit. The anchors are asserted to match exactly once; the
+     file keeps ITS EOL (CRLF for PDP11ISelLowering.cpp); the script stays
+     the source of truth (`e36-sync.py`: the tree = HEAD + the script).
+165. **The opcode enum is sorted by NAME (lesson 157 again)**: `MOVB`,
+     `MOVB_im/mr/rm/rr` = 442..446 sort BEFORE `MOV_im` (447..) -- every
+     former opcode from MOV_im on shifted by 5; only the Bcc numbers
+     (355..397) are pinned by the MIR tests.
+166. **`allowsMisalignedMemoryAccesses`**: return true and set `*Fast =
+     1` -- Fast must be non-zero for the overlapping word pairs of an odd
+     tail (`SelectionDAG::getMemcpy`/`getMemSet`); the width of an inline
+     copy/fill follows the alignment (`findOptimalMemOpLowering`: "the
+     largest integer type whose alignment constraints are satisfied") --
+     with the hook an align-1 memcpy/memset goes in WORDS plus a byte pair
+     for the odd tail, not in byte pairs. Before the hook `load i16, align
+     1` was an UNLISTED refusal (the expansion into bytes did not even
+     select).
+167. **`shouldReduceLoadWidth` in LLVM 23**: the hook is consulted by
+     `isLegalNarrowLdSt` AFTER the types are legal (before the
+     legalization the combiner narrows without a legality check -- lesson
+     67); the ExtTy depends on the call site: NON_EXTLOAD for "trunc
+     (load)", SEXTLOAD for `sext_inreg`/`sra`, ZEXTLOAD for `srl`/`and`
+     /"trunc (srl (load), c)"; i1 is NOT a "round" type -- a load is never
+     narrowed to i1; `InferPtrAlign` refines the alignment of a load in
+     place (`getExtLoad` returns the same node).
+168. **-O0 vs -O2 for a stack-passed argument of the ENTRY block**: at -O2
+     `SelectionDAGISel::LowerArguments` turns it into a LOAD from
+     `%fixed-stack.N` (so "sext (trunc (load i16))" is ONE movb); at -O0
+     it is a CopyFromReg (no load node to narrow: "mov 4(SP),R0; movb
+     R0,R0"). Read both levels before writing the expected shape into a
+     comment.
+169. **Constants of truncstores** are canonicalized zero-extended to the
+     memory width: `store i8 200` -> `Constant:i16<200>`, `store i8 -1` ->
+     0xFFFF (MOVB writes the low byte); the printer prints the unsigned
+     OCTAL (#310, #377). For `lshr i8 %x, 5` the generic "and x, 255" is
+     narrowed to the bits that matter: "bic #177437" (= and x, 0360).
+170. **objdump** prints negative displacements as unsigned octal
+     (177774(R1) = -2), an absolute operand with a relocation as `@#0`
+     plus a relocation line (`R_PDP11_16 g8`, `arr8+0x2`), and the
+     jsr target as a number; FileCheck collapses whitespace, so OBJ lines
+     are "bytes   mnemonic"; the encodings are taken ONLY from the real
+     objdump (MOVB = 11SSDD, MOV = 01SSDD: 00 12 vs 00 92).
+171. **FileCheck (E3.6)**: (a) a `CHECK-NOT:` placed right after a
+     function's `CHECK-LABEL:` is USELESS -- its region ends at the next
+     directive's match, the "; %bb.0:" line, so the body is never checked
+     (a broken such NOT did not fail lit); a whole-BLOCK negative needs a
+     NOT-only prefix with the NOT BETWEEN two LABELs; a whole-FILE one
+     needs `--implicit-check-not` in a run that also has a positive check
+     (otherwise "no check strings found"); (b) FileCheck sees a directive
+     ANYWHERE in a line -- a comment "; В MIR: ..." was taken for a MIR
+     directive: never write "PREFIX:" in a comment; (c) in the MIR output
+     the label line has no trailing colon (`name: trunc_w`); (d) OBJ
+     blocks list the functions in ADDRESS order (FileCheck searches
+     forward) and `OBJ-NEXT` counts a relocation line as a line; (e) an
+     optional line: "CHECK-NOT: forbidden" then a plain "CHECK: next"
+     (a NEXT with an alternation plus a later CHECK of the same text fails
+     on the shorter form).
+172. **Lesson 147 again -- the negative control of the DELIBERATE lines**
+     (`e36-litfail.py`): break one deliberate line at a time, run lit, it
+     must FAIL BY ITS OWN directive (compare the error's directive with
+     the broken one), restore byte-identically; tolerant lines are run by
+     FileCheck against synthetic inputs (both accepted forms and the
+     wrong ones). It found: the useless NOTs, a mistyped MIR label (a
+     trailing colon), and a tolerant line that rejected one of its forms.
+173. **The simulator (E3.6)**: (a) functions WITHOUT arguments were run
+     ZERO times -- the driver built only per-argument cases ("cases 0"
+     lines, 14 functions: the global loads/stores); now one case each and
+     "NO CASES" for a function in the listing is an ERROR; (b) a mismatch
+     is a SPEC error OR an IR error: the draft's sum8 was a DO-WHILE loop
+     returning the phi (the sum WITHOUT the last byte; one iteration for
+     n <= 0) while its reference summed n bytes (2371 mismatches) -> the
+     IR became a while-loop with a guard; the codegen was right; (c) byte
+     memory: a word is two bytes at any address, MOVB extends the sign of
+     the byte into the whole destination REGISTER and writes one byte to
+     memory; a byte store is compared as a WHOLE block.
+174. **The user's Debug build (clang64, -O0) fires a GENERIC LLVM
+     assertion**: `DAGCombiner.cpp:21835 NewLoad.getNode() == N` in
+     `visitLOAD` at -O2 for ANY i8 load whose IR alignment is 1 while the
+     address is inferred as 2-aligned (the first field of an align-2
+     struct global; a plain load, a sext- or a zext-load) -- the
+     refinement `getExtLoad(..., align 2)` does not find the node in the
+     CSE map and creates a duplicate; reproduced for x86_64 in the same
+     build; NOT in the Release + assertions build (MSVC). Not this
+     backend's (upstream candidate No. 7); lesson 150 (compile the new
+     tests with the Debug llc BEFORE the stand) caught it; the test avoids
+     the shape (`align 1` on the global). In kind the same
+     build-sensitivity of a CSE lookup explains a ONE-OFF difference in
+     the Release build (a probe once came out without a redundant mask;
+     not reproducible in 20+ runs) -- pin only what is deterministic.
+175. **Windows Storage Sense**: the scheduled task
+     `\Microsoft\Windows\DiskCleanup\SilentCleanup` deletes under the
+     user's TEMP (`R:\etc\temp\opencode` -- the working directory AND the
+     control build) every file that has not been ACCESSED for 7 days: the
+     generated headers and `lib\LLVMTableGen.lib` of the control build
+     vanished (2124 steps to rebuild, 0 warnings), `e25fix-fndiff.py` is
+     lost. Run `fbuild.cmd` once at the start of every session and check
+     that the tools and the baselines exist; "touch" does not help (the
+     rule is the access time).
+176. **Tool discipline of the session**: `str.count(sub, start)` counts to
+     the END of the string (not "the first occurrence") -- a wrong anchor
+     check; every `edit` tool call needs its `path` key (five calls in a
+     row failed without it); `findstr` quotes inside `cmd /c` break a
+     pipeline and a python script may die on the closed stdout AFTER it
+     has written some of its files -- drive a multi-step generation from
+     ONE python driver (`e36-mktests.py`) with logs per step, never
+     through PowerShell pipes.

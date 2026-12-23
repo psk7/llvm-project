@@ -32,10 +32,13 @@ include "PDP11InstrFormats.td"
 
 let Defs = [PSW] in {
 
-// MOV/MOVB: ставят N и Z; C не трогают.
+// MOV/MOVB: ставят N и Z; C не трогают. Канонические строки отношения
+// CodeGenToMC — для CodeGen-форм MOV_rr/rm/mr/im и MOVB_rr/rm/mr/im
+// (E3.6, байтовые операции §7.5).
 def MOV  : F1<0b0001, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "mov $src, $dst">,
           PDP11MCRel<"MOV", 1>;
-def MOVB : F1<0b1001, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "movb $src, $dst">;
+def MOVB : F1<0b1001, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "movb $src, $dst">,
+          PDP11MCRel<"MOVB", 1>;
 
 // CMP/CMPB: ставят N Z V C.
 def CMP  : F1<0b0010, (outs), (ins PDP11OpSrc:$src, PDP11OpDst:$dst), "cmp $src, $dst">,

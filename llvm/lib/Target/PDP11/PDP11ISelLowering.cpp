@@ -30,9 +30,8 @@
 // Финализация E2 (E2.7): libcall'ы функций памяти (memcpy/memmove/memset —
 // PDP11SystemLibrary в llvm/include/llvm/IR/RuntimeLibcalls.td, §11) идут
 // обычным вызовом внешнего символа; libcall без описанной для цели
-// реализации (пустое имя) — честный отказ вместо разыменования nullptr;
-// сужение загрузки до байта запрещено (shouldReduceLoadWidth): байтовых
-// команд нет (E3), а стековый i8/i1-аргумент обязан читаться словом.
+// реализации (пустое имя) — честный отказ вместо разыменования nullptr.
+// Сужение загрузки: с E3.6 — см. shouldReduceLoadWidth ниже.
 // Операции без инструкций — libcall'ы (E3.1, §11): имена описывает
 // PDP11SystemLibrary (llvm/include/llvm/IR/RuntimeLibcalls.td), здесь —
 // только действия легализации: mul/div/rem i16 — LibCall (генерик), сдвиги,
@@ -52,6 +51,13 @@
 // слова значений, 1/0 или −1/0 для материализации) → псевдо SELCCW*; та же
 // цепочка блоков + ромб значений (PHI в merge). Хук known-bits объявляет
 // узел значением 0/1 (снимает генерическую маску «and x, 1» промоции).
+// Байтовые операции i8/i1 (E3.6, §7.4/§7.5): формы MOVB_rr/rm/mr/im —
+// паттерны (sextload/anyext-загрузка байта, truncstore i8, расширение
+// знака i8 в регистре); здесь — только действия легализации: zextload i8 →
+// Expand («MOVB; BIC #177400»), загрузки i1 → Promote (байтовая загрузка);
+// shouldReduceLoadWidth разрешает ТОЧНОЕ сужение слова до байта
+// (sextload/zextload), anyext-сужение запрещено (слово читается словом);
+// данные не требуют выравнивания (allowsMisalignedMemoryAccesses).
 //
 //===----------------------------------------------------------------------===//
 
@@ -293,6 +299,29 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::STACKRESTORE,      MVT::Other, Custom);
   setOperationAction(ISD::DYNAMIC_STACKALLOC, MVT::i16, Custom);
   setOperationAction(ISD::VASTART,           MVT::Other, Custom);
+
+  // Байтовые операции (E3.6, §7.5): MOVB — sextload/anyext-загрузка байта
+  // (MOVB_rm), truncstore i8 (MOVB_mr/MOVB_im), расширение знака i8 в
+  // регистре (MOVB_rr = sign_extend_inreg i8) — паттерны, без действий.
+  // Целевые действия — только там, где одиночной команды нет:
+  //   * zextload i8 → Expand: генерик строит «and (extload i8), 255» =
+  //     «MOVB_rm; BIC #177400». Альтернатива «CLR R; BISB mem,R» короче на
+  //     2 байта, но требует псевдо с инсертером и RMW-форму BISB с
+  //     приёмником-регистром (старший байт не пишется, §7.5) — кандидат E4;
+  //   * загрузки i1 (anyext/sext/zext) → Promote: генерик заменяет память
+  //     i1 байтом (канон MSP430/AVR; значение i1 в памяти хранится байтом
+  //     0/1 — записи генерик так и делает: «truncstore i1» → «truncstore
+  //     i8 (and x, 1)»): anyext → «extload i8» + AssertZext i1 (одна
+  //     MOVB), sext → «sign_extend_inreg (extload i8), i1», zext →
+  //     «zextload i8» + AssertZext i1 — последнее попадает под Expand:
+  //     «movb; bic #177400» (маска избыточна, но создаётся ПОСЛЕ всех
+  //     свёрток, под AssertZext — узел прозрачен для селектора, паттерном
+  //     маску не снять; кандидат E4 — класс «маска после булевого значения»).
+  // i8↔i16 в регистрах — генерик: zext i8 = «and x, 255» (BIC_ir, E3.2),
+  // sext i8 = sign_extend_inreg i8 (MOVB_rr), trunc i16→i8/i1 — тождество.
+  setLoadExtAction(ISD::ZEXTLOAD, MVT::i16, MVT::i8, Expand);
+  setLoadExtAction({ISD::EXTLOAD, ISD::SEXTLOAD, ISD::ZEXTLOAD}, MVT::i16,
+                   MVT::i1, Promote);
 
   // Логика i16 (E3.2, §9): and/xor/not/bswap селектируются паттернами
   // PDP11InstrCodeGen.td без целевых действий — BIC_ir (инверсия маски),
@@ -684,16 +713,47 @@ PDP11TargetLowering::LowerReturn(SDValue Chain, CallingConv::ID CallConv,
   return DAG.getNode(PDP11ISD::RET_GLUE, dl, MVT::Other, RetOps);
 }
 
-// Сужение загрузки до байта запрещено (см. объявление в заголовке):
-// байтовых команд нет (§7.5 — этап E3), суженная загрузка стала бы
-// anyext-загрузкой байта. Прочие сужения — как по умолчанию.
+// Сужение загрузки (E2.7 → E3.6): байтовые загрузки есть (MOVB_rm, §7.5),
+// поэтому ТОЧНОЕ сужение слова до байта разрешено (little-endian: байт
+// лежит по младшему адресу):
+//   * SEXTLOAD: «sign_extend_inreg (load i16), i8» → sextload i8 = одна
+//     MOVB (иначе «MOV; MOVB_rr»); «sra (load i16), 8» → MOVB со смещением
+//     1 (иначе libcall сдвига);
+//   * ZEXTLOAD: «and (load i16), 255», «srl (load i16), 8» → байтовая
+//     загрузка (действие Expand дорастит маску «and 255»).
+// Сужение до ANYEXT-байта (NON_EXTLOAD/EXTLOAD: «trunc (load i16)»)
+// остаётся ЗАПРЕЩЁННЫМ — слово читается словом. Причина не только
+// традиция «стековый i8/i1-аргумент читается словом»: усечение
+// продвинутого значения — тождество, и потребители видят всё слово;
+// AssertZext i8 над zeroext-аргументом разрешает генерику сравнивать
+// полные регистры без маски, а MOVB расширил бы знак байта ≥ 0200 —
+// «icmp eq i8» стал бы неверным. (i1 — не «круглый» тип, DAGCombiner его
+// не сужает; EXTLOAD с маской не встречается — проверка точная.)
 bool PDP11TargetLowering::shouldReduceLoadWidth(
     SDNode *Load, ISD::LoadExtType ExtTy, EVT NewVT,
     std::optional<unsigned> ByteOffset) const {
-  if (NewVT.getScalarSizeInBits() < 16)
-    return false;
+  if (NewVT.getScalarSizeInBits() < 16) {
+    if (NewVT.getScalarSizeInBits() != 8)
+      return false;
+    return ExtTy == ISD::SEXTLOAD || ExtTy == ISD::ZEXTLOAD;
+  }
   return TargetLoweringBase::shouldReduceLoadWidth(Load, ExtTy, NewVT,
                                                     ByteOffset);
+}
+
+// Данные не требуют выравнивания (E3.6): слово читается и пишется с любого
+// адреса (нечётность адреса имеет смысл только для выборки команд). Хук
+// разрешает генерику доступы i16 с align 1 без раскладки в байты —
+// раскладка «extload; zextload; shl 8; or» до E3.10 несёт libcall сдвига;
+// memcpy/memset с align 1 идут словами (+ байтовый хвост нечётного
+// размера). Скорость — как у выровненного (Fast = 1): и перекрывающиеся
+// пары нечётного хвоста разрешены.
+bool PDP11TargetLowering::allowsMisalignedMemoryAccesses(
+    EVT VT, unsigned AddrSpace, Align Alignment,
+    MachineMemOperand::Flags Flags, unsigned *Fast) const {
+  if (Fast)
+    *Fast = 1;
+  return true;
 }
 
 // llvm.ctlz/cttz (см. объявление): целые типы, для которых есть libcall.

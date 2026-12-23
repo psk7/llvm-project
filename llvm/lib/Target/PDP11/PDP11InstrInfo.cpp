@@ -335,6 +335,8 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case PDP11::ADC_r:
   case PDP11::SBC_r:
   case PDP11::TST_r:
+  // MOVB_rr — «movb Rsrc,Rdst» (E3.6): два регистра, без доп. слов.
+  case PDP11::MOVB_rr:
   case PDP11::MOV_rr:
   case PDP11::ADD_rr:
   case PDP11::SUB_rr:
@@ -383,9 +385,14 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   // будущий X(SP): режим 6, доп. слово есть всегда, независимо от
   // текущего disp-слота. MOV_im дополнительно несёт доп. слово
   // непосредственного источника (#imm, режим 27): 4/6 байт.
+  // Байтовые формы MOVB_rm/mr/im (E3.6) — те же режимы и размеры.
+  case PDP11::MOVB_rm:
   case PDP11::MOV_rm:
-  case PDP11::MOV_mr: {
-    unsigned ModeIdx = MI.getOpcode() == PDP11::MOV_rm ? 1 : 0;
+  case PDP11::MOV_mr:
+  case PDP11::MOVB_mr: {
+    unsigned ModeIdx =
+        (MI.getOpcode() == PDP11::MOV_rm ||
+         MI.getOpcode() == PDP11::MOVB_rm) ? 1 : 0;
     const MachineOperand &ModeMO = MI.getOperand(ModeIdx);
     const MachineOperand &BaseMO = MI.getOperand(ModeIdx + 1);
     assert(ModeMO.isImm() && "ожидание: операнд mode — imm (тройка cgmem)");
@@ -396,7 +403,8 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
                           : PDP11::SPRegIdx;
     return 2 + (PDP11::hasExtWord(ModeMO.getImm(), RegIdx) ? 2 : 0);
   }
-  case PDP11::MOV_im: {
+  case PDP11::MOV_im:
+  case PDP11::MOVB_im: {
     // Операнды [mode, base, disp, imm]: источник #imm — всегда доп.
     // слово; приёмник-память — по режиму.
     const MachineOperand &ModeMO = MI.getOperand(0);

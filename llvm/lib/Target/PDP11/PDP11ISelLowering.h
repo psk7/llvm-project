@@ -38,8 +38,13 @@
 //     DYNAMIC_STACKALLOC — Custom (§7.3, §7.4): кадр с FP (R5);
 //   * libcall'ы функций памяти — memcpy/memmove/memset (RuntimeLibcalls.td,
 //     §11); libcall без описанной реализации — честный отказ (E2.7);
-//   * сужение загрузки до байта запрещено — shouldReduceLoadWidth (E2.7):
-//     байтовых команд нет (E3), стековый i8/i1-аргумент читается словом.
+//   * сужение загрузки (shouldReduceLoadWidth): точное сужение слова до
+//     байта разрешено (SEXTLOAD/ZEXTLOAD — E3.6: байтовые загрузки есть),
+//     сужение до anyext-байта запрещено — стековый i8/i1-аргумент читается
+//     словом (E2.7);
+//   * байтовые операции i8/i1 (E3.6, §7.4/§7.5): формы MOVB_rr/rm/mr/im —
+//     паттерны; zextload i8 → Expand («MOVB; BIC #177400»), загрузки i1 →
+//     Promote; данные без выравнивания (allowsMisalignedMemoryAccesses).
 //   * операции без инструкций — libcall'ы (E3.1, §11; имена описывает
 //     PDP11SystemLibrary в llvm/include/llvm/IR/RuntimeLibcalls.td):
 //     mul/div/rem i16 — действие LibCall (генерик строит вызовы сам),
@@ -224,15 +229,25 @@ public:
                       bool IsVarArg, const SmallVectorImpl<ISD::OutputArg> &Outs,
                       LLVMContext &Context, const Type *RetTy) const override;
 
-  /// Сужение загрузки до байта (i1/i8) запрещено (E2.7): байтовых
-  /// загрузок нет (байтовые операции — этап E3, §7.5), и суженная
-  /// «load i8» после легализации остаётся anyext-загрузкой байта →
-  /// «Cannot select». Проверка легальности сужения у DAGCombiner
-  /// выполняется только после легализации, а до неё «trunc (load i16)»
-  /// стекового i8/i1-аргумента (слово локации → усечение) сужается.
+  /// Сужение загрузки (E2.7 → E3.6): байтовые загрузки есть (MOVB_rm), и
+  /// точное сужение слова до байта разрешено — little-endian: «sext_inreg
+  /// (load i16), i8» → sextload i8 (одна MOVB), «and/srl (load i16), …» →
+  /// байтовая загрузка. Сужение до anyext-байта («trunc (load i16)»)
+  /// запрещено: слово читается словом — усечение продвинутого значения
+  /// тождество, и AssertZext i8 над zeroext-аргументом не должен стоять
+  /// над MOVB (знак байта ≥ 0200; сравнение полных регистров без маски).
+  /// Проверка легальности сужения у DAGCombiner выполняется только после
+  /// легализации — хук работает на всех уровнях.
   bool shouldReduceLoadWidth(
       SDNode *Load, ISD::LoadExtType ExtTy, EVT NewVT,
       std::optional<unsigned> ByteOffset = std::nullopt) const override;
+
+  /// Данные не требуют выравнивания (E3.6): доступы i16 с align 1 —
+  /// обычный MOV, без раскладки в байты (memcpy/memset align 1 — словами).
+  bool allowsMisalignedMemoryAccesses(
+      EVT VT, unsigned AddrSpace = 0, Align Alignment = Align(1),
+      MachineMemOperand::Flags Flags = MachineMemOperand::MONone,
+      unsigned *Fast = nullptr) const override;
 
   /// llvm.ctlz/cttz(x, i1 false) дешевле спекулировать, чем ветвиться:
   /// libcall подсчёта нулей даёт ширину типа для нулевого аргумента, а

@@ -23,6 +23,8 @@
 // Bcc» от EmitInstrWithCustomInserter),
 // E3.5 (значение сравнения i32/i64: узлы SELECT_CC_WIDE*, псевдо
 // SELCCW* — та же цепочка + ромб значений).
+// E3.6 (байтовые операции i8/i1: формы MOVB_rr/rm/mr/im — sextload/truncstore
+// i8, sign_extend_inreg i8; «neg (and x, 1)» для sign_extend_inreg i1).
 // Фикс дефекта E2.5: «сравнение + ветвь» — ОДИН псевдо-терминатор
 // (BRCC_rr/BRCC_ir/BRCC_r/BRBIT_rr/BRBIT_ir) до последнего прохода перед
 // эмитом; операнды сравнения — в узлах BR_CC/SELECT_CC (узла CMP нет).
@@ -313,6 +315,18 @@ def to_tframeindex : SDNodeXForm<frameindex, [{
 }]>;
 def tfi_leaf : PatLeaf<(frameindex), [{ return true; }], to_tframeindex>;
 
+// Байтовая загрузка для MOVB (E3.6): sextload i8 ИЛИ anyext-загрузка i8 —
+// для MOVB это одна команда (приёмник-регистр получает расширенный знак
+// байта, §1.4 п.1); zextload сюда не входит — действие Expand. Запись
+// «два (set $dst …)» в одной инструкции TableGen запрещает («cannot set
+// 'dst' multiple times») — поэтому общий PatFrag.
+def ldi8sx : PatFrag<(ops node:$ptr), (unindexedload node:$ptr), [{
+  auto *LD = cast<LoadSDNode>(N);
+  return LD->getMemoryVT() == MVT::i8 &&
+         (LD->getExtensionType() == ISD::EXTLOAD ||
+          LD->getExtensionType() == ISD::SEXTLOAD);
+}]>;
+
 // MOV: пересылка. Паттерн-«копия» (set $dst, $src) НЕ объявляем:
 // TableGen не умеет отличать её от «узел сам по себе» (RecordNode) и
 // генерирует всесъедающую ветку матчера, перехватывающую ЛЮБЫЕ
@@ -361,6 +375,37 @@ def MOV_mr : PDP11CG<(outs), (ins cgmem:$dst, GR16Alloc:$src), "#MOV_mr",
 def MOV_im : PDP11CG<(outs), (ins cgmem:$dst, i16imm:$src), "#MOV_im",
                      [(store (i16 imm:$src), addr:$dst)]>,
             PDP11MCRel<"MOV">;
+
+// Байтовые операции (E3.6, §7.5): MOVB — единственная байтовая команда,
+// приёмник-РЕГИСТР которой получает все 16 бит: «MOVB src,R» расширяет
+// знак байта на весь регистр (§1.4 п.1). Поэтому:
+//   * MOVB_rm — sextload i8 и anyext-загрузка i8 (ldi8sx: старшие биты
+//     не важны, значение всё равно расширено знаком); результат — весь
+//     регистр GR16Alloc, никаких подрегистров. zextload i8 отдельно не
+//     селектируется: действие Expand (PDP11ISelLowering.cpp) — генерик
+//     строит «and (extload), 255» → «MOVB_rm; BIC_ir #177400»;
+//   * MOVB_rr — sign_extend_inreg i8 («movb R,R»): байт значения в
+//     регистре со знаком (sext i8 → i16, знаковые сравнения и знаковое
+//     деление i8). Приёмник только пишется (не RMW) — без tied-операнда;
+//   * MOVB_mr / MOVB_im — truncstore i8: в память пишется ТОЛЬКО
+//     адресуемый байт (соседний байт слова не трогается) — store i8
+//     (store i1 генерик приводит к байту 0/1, LegalizeDAG).
+// Прочие байтовые команды с приёмником-регистром меняют только младший
+// байт (CLRB/BISB/INCB…, §7.5) — здесь не используются; RMW байта в
+// памяти (CLRB/INCB с приёмником-памятью) — load/op/store до E4.
+def MOVB_rr : PDP11CG<(outs GR16Alloc:$dst), (ins GR16Alloc:$src), "#MOVB_rr",
+                      [(set GR16Alloc:$dst,
+                            (sext_inreg GR16Alloc:$src, i8))]>,
+             PDP11MCRel<"MOVB">;
+def MOVB_rm : PDP11CG<(outs GR16Alloc:$dst), (ins cgmem:$src), "#MOVB_rm",
+                      [(set GR16Alloc:$dst, (ldi8sx addr:$src))]>,
+             PDP11MCRel<"MOVB">;
+def MOVB_mr : PDP11CG<(outs), (ins cgmem:$dst, GR16Alloc:$src), "#MOVB_mr",
+                      [(truncstore GR16Alloc:$src, addr:$dst)]>,
+             PDP11MCRel<"MOVB">;
+def MOVB_im : PDP11CG<(outs), (ins cgmem:$dst, i16imm:$src), "#MOVB_im",
+                      [(truncstore (i16 imm:$src), addr:$dst)]>,
+             PDP11MCRel<"MOVB">;
 }
 
 // RMW-формы: dst = dst <op> src; приёмник связан с первым входом
@@ -515,6 +560,14 @@ def NEG_r  : PDP11OneRmw<"NEG",  []>, PDP11MCRel<"NEG">;
 def SWAB_r : PDP11OneRmw<"SWAB",
                          [(set GR16Alloc:$dst, (bswap GR16Alloc:$src))]>,
             PDP11MCRel<"SWAB">;
+
+// Расширение знака i1 → i16 (E3.6, §7.4): «sign_extend_inreg x, i1» —
+// знаковое расширение младшего бита (0 → 0, 1 → −1), т.е. «neg (and x, 1)»
+// = «BIC #177776; NEG». MOVB_rr здесь не годится (он расширяет бит 7).
+// Маска — через XForm (как у BIC_ir): инверсия 1 → 177776, константа i32
+// печатается беззнаковой (урок E3.2). NEG_r определён выше.
+def : Pat<(i16 (sext_inreg GR16Alloc:$src, i1)),
+          (NEG_r (BIC_ir GR16Alloc:$src, (inv16imm_XFORM (i32 1))))>;
 
 // ADC/SBC (E3.3, §7.4): одноместные RMW с чтением переноса («dst += C»,
 // «dst −= C») — читают И ставят PSW: Uses = [PSW] обязателен (инвариант
@@ -1176,7 +1229,8 @@ def : Pat<(i16 (PDP11Wrapper tblockaddress:$src)), (MOV_ir tblockaddress:$src)>;
 
 //===----------------------------------------------------------------------===//
 // Далее по плану (PDP11-STATE.md §4):
-//   E3.6–E3.14 — байтовые формы (§7.5), сдвиги командами (§8, E3.10–12),
+//   E3.7–E3.14 — сдвиги командами (§8, E3.10–12), байтовые RMW-формы
+//          в памяти и «CLR R; BISB mem,R» (§7.5 — кандидаты E4),
 //          RMW/память как операнд арифметики (§9), фолды (INC/DEC/CLR),
 //          быстрые случаи setcc §7.6 (SXT / CLR;CMP;ADC); отрицание i32/i64
 //          цепочкой COM/INC и смешанные формы «слово-константа» — общая

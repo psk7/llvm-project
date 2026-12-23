@@ -4,15 +4,17 @@
 ; Значения i1/i8 живут в регистрах как i16; арифметика и сравнения
 ; выполняются над i16 (для аргументов с signext/zeroext старший байт
 ; специфицирован атрибутом). Явные преобразования trunc/zext/sext между
-; i1/i8 и i16, байтовые load/store, операции and/xor — этап E3
-; (unsupported.ll); расширение i1/i8-аргумента БЕЗ атрибута до i16 — тоже
-; (требует and).
+; i1/i8 и i16, байтовые load/store, операции and/xor — сделаны на
+; E3.2/E3.6 (and-or-xor.ll, sext-zext.ll, byte-ops.ll, i8.ll, i1.ll);
+; расширение i1/i8-аргумента БЕЗ атрибута до i16 — тоже (требует and:
+; zext = «bic»). Вывод этого теста от этого не изменился.
 ;
 ; Стековый i8/i1-аргумент загружается СЛОВОМ из своей локации (слот 2
 ; байта). DAGCombiner до легализации сужал бы «trunc (load i16)» такого
-; аргумента до байтовой загрузки — запрещено целевым хуком
+; аргумента до байтовой загрузки — anyext-сужение запрещено целевым хуком
 ; PDP11TargetLowering::shouldReduceLoadWidth (E2.7: раньше «Cannot select:
-; load (s8)» уже на i8-аргументе, переданном вторым).
+; load (s8)» уже на i8-аргументе, переданном вторым; E3.6 разрешил хуком
+; только ТОЧНОЕ сужение — sextload/zextload, sext-zext.ll).
 ;
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O2 -verify-machineinstrs -o - %s | FileCheck %s --check-prefix=CHECK
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O2 -verify-machineinstrs -enable-new-pm -o - %s | FileCheck %s --check-prefix=CHECK

@@ -1,4 +1,4 @@
-; ЭТАПЫ E2.7/E3.1/E3.2/E3.3/E3.4/E3.5 (PDP11-STATE.md §4): ИЗВЕСТНО НЕСДЕЛАННОЕ —
+; ЭТАПЫ E2.7/E3.1/E3.2/E3.3/E3.4/E3.5/E3.6 (PDP11-STATE.md §4): ИЗВЕСТНО НЕСДЕЛАННОЕ —
 ; честные отказы.
 ;
 ; Всё, что выходит за рамки сделанного (E2: i16, вызовы, кадр, load/store,
@@ -6,17 +6,17 @@
 ; libcall'ы, libcalls.ll; E3.2: and/xor/not/bswap — and-or-xor.ll; E3.3:
 ; ADD/SUB i32/i64 — i32.ll, i64.ll; E3.4: ветвление по сравнению i32/i64 и
 ; по fcmp — i32.ll, i64.ll, libcalls.ll; E3.5: значение сравнения i32/i64 и
-; fcmp — i32.ll, i64.ll, libcalls.ll), обязано заканчиваться диагностикой,
+; fcmp — i32.ll, i64.ll, libcalls.ll; E3.6: типы i8/i1 — байтовые load/store,
+; преобразования sext/zext/trunc — byte-ops.ll, i8.ll, sext-zext.ll, i1.ll),
+; обязано заканчиваться диагностикой,
 ; а НЕ молчаливым неверным кодом. Здесь — операции, у которых пока нет
 ; селекции: общий код LLVM останавливается с «LLVM ERROR: Cannot select: …»
 ; (для EH — eh-diag.ll).
 ;
 ; Исполняемый перечень для следующих этапов — реализуя пункт, этап убирает
 ; его строку отсюда и добавляет позитивный тест:
-;   * E3 — типы i1/i8/i32/i64 (ТЗ §2): sext i8 → i16 (sign_extend_inreg),
-;     байтовые load/store — zextload/truncstore i8 (§7.5);
-;     llvm.{s,u}mul.with.overflow — полное произведение и цепочки переноса
-;     (E3.8, E3.14);
+;   * E3 — типы i1/i8/i32/i64 (ТЗ §2): llvm.{s,u}mul.with.overflow — полное
+;     произведение и цепочки переноса (E3.8, E3.14);
 ;     llvm.{s,u}add/sub.with.overflow i32/i64 — значение компилируется
 ;     (E3.3), бит переполнения как ЗНАЧЕНИЕ — сделано на E3.5 (i32.ll
 ;     cmp_val_uaddov, i64.ll cmp64_val_ssubov); ветвление по fcmp и по биту
@@ -29,10 +29,6 @@
 ;     (naked.ll).
 ;
 ; RUN: split-file %s %t
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/sext.ll 2>&1 | FileCheck %s --check-prefix=SEXT
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/i8load.ll 2>&1 | FileCheck %s --check-prefix=BYTE
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/i8store.ll 2>&1 | FileCheck %s --check-prefix=BYTE
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/memcpy1.ll 2>&1 | FileCheck %s --check-prefix=BYTE
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/jumptable.ll 2>&1 | FileCheck %s --check-prefix=JT
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/indirectbr.ll 2>&1 | FileCheck %s --check-prefix=BRIND
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/atomicload.ll 2>&1 | FileCheck %s --check-prefix=ATOMIC
@@ -42,46 +38,12 @@
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/umulo32.ll 2>&1 | FileCheck %s --check-prefix=UMULO32
 ; RUN: not llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/asmreg.ll 2>&1 | FileCheck %s --check-prefix=ASMREG
 
-; SEXT: LLVM ERROR: Cannot select: {{t[0-9]+: i16 = sign_extend_inreg}}
-; BYTE: LLVM ERROR: Cannot select: {{t[0-9]+: .*(load|store).*\(s8\)}}
 ; JT: LLVM ERROR: Cannot select: {{t[0-9]+: ch = br_jt}}
 ; BRIND: LLVM ERROR: Cannot select: {{t[0-9]+: ch = brind}}
 ; ATOMIC: LLVM ERROR: Cannot select: {{t[0-9]+: .*(AtomicLoad|AtomicStore)}}
 ; SMULO: LLVM ERROR: PDP11: llvm.smul.with.overflow.i16 {{.*}}E3.8/E3.14
 ; UMULO32: LLVM ERROR: PDP11: llvm.umul.with.overflow.i32 {{.*}}E3.8/E3.14
 ; ASMREG: could not allocate output register for constraint 'r'
-
-;--- sext.ll
-define i16 @f(i16 %x) nounwind {
-  %t = trunc i16 %x to i8
-  %s = sext i8 %t to i16
-  ret i16 %s
-}
-
-;--- i8load.ll
-%s = type { i16, i16, [4 x i8] }
-@g = global %s zeroinitializer
-define i16 @f() nounwind {
-  %p = getelementptr inbounds %s, ptr @g, i16 0, i32 2, i16 0
-  %v = load i8, ptr %p
-  %z = zext i8 %v to i16
-  ret i16 %z
-}
-
-;--- i8store.ll
-define void @f(ptr %p) nounwind {
-  store i8 7, ptr %p
-  ret void
-}
-
-; memcpy с выравниванием 1: общий код разворачивает его в байтовые
-; пары load/store (восьмеричный вывод тут ни при чём — байтовых команд нет).
-;--- memcpy1.ll
-define void @f(ptr %d, ptr %s) nounwind {
-  call void @llvm.memcpy.p0.p0.i16(ptr %d, ptr %s, i16 8, i1 false)
-  ret void
-}
-declare void @llvm.memcpy.p0.p0.i16(ptr, ptr, i16, i1)
 
 ;--- jumptable.ll
 define i16 @f(i16 %x) nounwind {
