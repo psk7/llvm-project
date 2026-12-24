@@ -1543,3 +1543,108 @@
      has written some of its files -- drive a multi-step generation from
      ONE python driver (`e36-mktests.py`) with logs per step, never
      through PowerShell pipes.
+177. **Features are NOT visible in the TargetLowering constructor** when
+     the subtarget owns it BY VALUE and parses the feature string in its
+     constructor body: every `hasXxx()` there returns the default, so a
+     feature-dependent `setOperationAction` silently gets the default
+     (E3.7: with +mul/+eis the MUL would have stayed a libcall forever).
+     Fix (the Mips canon): `std::unique_ptr<const TargetLowering>`
+     created in the constructor body AFTER `ParseSubtargetFeatures`.
+     Found only by a build; the sketch's wording was silently false.
+178. **A private build of the target from copies** (`e37-mkpriv.py`):
+     cl.exe on the 24 TUs with the DEFINES/FLAGS/INCLUDES of
+     build.ninja, lib.exe x 5, link.exe x 4 with the link lines of the
+     build, the PDP11 libraries replaced; ~18 s; the whole step
+     (the code, the tests, the simulator, the negative controls) is
+     rehearsed BEFORE the tree is touched.
+179. FileCheck: text outside `{{ }}` is LITERAL -- `R[024]` is not a
+     character class, a NOT with it never fires. (Bit me again in the
+     same step: `mov R[45], @R[45]` outside `{{}}` is literal text; the
+     class must be `R{{[45]}}`.)
+180. FileCheck: a NOT placed BEFORE a positive directive (a COUNT) is
+     checked only AFTER that directive's match -- "LABEL, NOT, COUNT,
+     LABEL" is as useless as "LABEL, NOT". NOT-only and COUNT-only
+     prefixes between their own labels.
+181. FileCheck: CHECK-COUNT-N means "AT LEAST N" -- the exact number is
+     COUNT-N + NOT after it; in error messages a COUNT-1 is named "CNT:"
+     and a COUNT-26 "CNT-COUNT:".
+182. FileCheck: a NOT after the last generated chain of a function
+     covers only the file tail; `--implicit-check-not` does not see a
+     line that is itself the next positive match. Tail NOTs are
+     controlled with synthetic inputs; the explicit NOTs of a NOT-only
+     prefix are the reliable form.
+183. **The EIS textual order is «mul src,R»** (MACRO-11 / GNU as; binutils
+     PDP11_OPCODE_REG_OP_REV): the register operand goes SECOND and must
+     be a BARE register -- E1 took «mul R,src» and did not check, so the
+     standard text `mul #3,r1` assembled silently into `mul PC,R1`.
+     jsr/xor stay «jsr R,dst». The MCInst layout did not change.
+184. objdump/llvm-mc need `--mattr=+eis` / `--mcpu=vm1g` for the gated
+     instructions (otherwise `<unknown>` and a desynchronized extra
+     word); the e_flags: +eis -> 0x9, vm1g -> 0x1C.
+185. The opcode enum is name-sorted: MUL=454, MUL_ir=455, MUL_rr=456;
+     everything after shifts by +3 (BRCC_r=399). The Bcc codes (354..397)
+     do not move -- they are the only numbers pinned in MIR checks.
+186. DAGCombiner::visitMUL folds WITHOUT a legality check: `x*2^k` ->
+     shl (a libcall until E3.10 -- NOT a MUL), x*0/1/-1, the constant to
+     the right; `(2^k +- 1)` only with decomposeMulByConstant (false
+     here). expandMUL_LOHI needs a Legal/Custom MULHS/MULHU/SMUL_LOHI/
+     UMUL_LOHI -> mul i32/i64 stay libcalls with +mul.
+187. **The tied pair with different classes** (def GR16Odd, use
+     GR16Alloc): the matcher does NOT insert a copy (InstrEmitter
+     constrains within MinRCSize=4 > |GR16Odd|=3) -- the ISel output has
+     different vregs; TwoAddressInstructionPass prepends the COPY; the
+     coalescer joins it through getCommonSubClass; isCommutable lets the
+     two-address pass swap the operands (mul_comm).
+188. The simulator: an i32 FIRST argument goes to the stack ENTIRELY
+     (not R0+stack); the wide libcalls (__mulsi3/__muldi3) read all
+     their words from the stack; a loop with a post-condition runs once
+     for n <= 0 (check the reference, not the intuition).
+189. The test generator: update_llc_test_checks.py reorders RUN lines
+     (the diff line goes back before the first -stop-after); a MIR-line
+     generator must skip liveins:/successors:/«...»; an explanatory
+     comment must not contain "PREFIX:".
+190. The objdump listing names the object file in a header line -- strip
+     it before comparing two listings; the replay stand's files are CRLF.
+191. **A check that cannot fail**: the "PASS name lists" comparison of
+     the regression always said "base=0 now=0 differences=0" -- the lit
+     logs were taken with -sv, and in this lit version -s is
+     --succinct: NO per-test lines for passing tests. Take the log with
+     -v (e37-regv.ps1), keep a named base (e37v-base.log), and PROVE
+     the comparison fails on a synthetic base (3 removed + 2 foreign +
+     1 unsupported removed -> exactly 3+2+1 differences, rc 1).
+192. e37-sync.py: a tree file is overwritten only in a state the script
+     knows (HEAD / its own previous output / the new output); run `--go`
+     right after the first `e37-apply.py --go` so that apply-head\ records
+     the applied state. `git show HEAD:<path>` gives LF
+     (core.autocrlf=true): convert to the EOL of the working copy before
+     comparing (two files are CRLF in the working copy).
+193. **The incremental build of the R: control build is UNRELIABLE after
+     a header or .inc change**: its ninja deps log holds #deps 0 for many
+     TUs (PDP11ISelDAGToDAG, PDP11TargetMachine, PDP11AsmPrinter,
+     PDP11FrameLowering, ...) and partial lists (4-18 of hundreds) for
+     the rest -- the MSVC /showIncludes chain records almost nothing, so
+     a changed header does NOT rebuild the TUs that include it. E3.7
+     linked the NEW libraries against the STALE matcher object: every
+     select failed ("Cannot select: PDP11ISD::RET_GLUE") while the
+     generated tables were correct. RULE: after ANY target header or
+     generated .inc change, delete `lib\Target\PDP11\**\*.obj` in the
+     build dir and rebuild (38 steps, ~2 min). The USER's Debug build
+     (msys2 clang64, gccdepfile) is healthy: ~1000 deps per TU -- an
+     incremental `e32-user-build.cmd` is enough there. The first probe
+     matrix after a build IS the detector: "Cannot select" on every
+     function = a stale link, not a codegen bug.
+194. **Session discipline, E3.7 edition**: (a) a regeneration into a dir
+     that already holds the tests must ALSO start from the drafts -- a
+     "copy only if absent" guard fed the DECORATED files to the
+     generator (the utc tool saw the NOW/CNT/diff RUN lines and polluted
+     the file, RUN=34 instead of 23); (b) e37-sim.py shares its temp
+     object names (`e37-sim-O0/-O2.o`) -- run the three test files
+     SEQUENTIALLY, a parallel start collides; (c) the replay stand's
+     PHASE2 compiles every test with the DEFAULT CPU (no +eis) -- the
+     mul tests legitimately contain `jsr PC, __mulhi3` there; (d) a
+     scheduler-order region in a fully-generated test must be relaxed
+     like call.ll's farloop (two loads + a store before `jsr PC,
+     __mulhi3` differ between Debug/clang64 and Release/MSVC: the same
+     set of lines, both correct -- the simulator on each build's own
+     objects proves it; the relaxed lines get their own negative-control
+     cases).

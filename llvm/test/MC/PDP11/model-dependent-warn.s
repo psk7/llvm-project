@@ -15,8 +15,8 @@ _start:
   cmp (r2)+, 2(r2)     ; (а): упоминание в индексной форме
   jsr r5, (r5)+        ; (б) + (г): регистр JSR совпадает с базой
   xor r1, -(r1)        ; (б)
-  mul r0, (r1)+        ; (б): пара MUL R0:R1
-  div r4, -(r5)        ; (б): пара DIV R4:R5
+  mul (r1)+, r0        ; (б): пара MUL R0:R1
+  div -(r5), r4        ; (б): пара DIV R4:R5
   mov sp, -(sp)        ; (а) + (в): классический сомнительный push
   mov pc, 4(r5)        ; (в): приёмник с доп. словом
   mov pc, @#170000     ; (в) ТОЛЬКО: «#»/«@#» с PC — не авто± (исключение (д))
@@ -28,7 +28,7 @@ _start:
   mov pc, r4           ; (в): разрешённая PIC-форма «MOV PC,Rn»
   mov #100, -(sp)      ; обычный push
   mov r1, (r2)+        ; разные регистры
-  ash r2, (r3)+        ; ASH работает с одиночным регистром — пары нет
+  ash (r3)+, r2        ; ASH работает с одиночным регистром — пары нет
   jmp #100             ; «#» с PC — не авто±
   br .+2               ; цель перехода — голое выражение (режим 67)
 
@@ -60,9 +60,9 @@ _start:
 # ENC: encoding: [0x55,0x09]
 # ENC: xor R1, -(R1)
 # ENC: encoding: [0x61,0x78]
-# ENC: mul R0, (R1)+
+# ENC: mul (R1)+, R0
 # ENC: encoding: [0x11,0x70]
-# ENC: div R4, -(R5)
+# ENC: div -(R5), R4
 # ENC: encoding: [0x25,0x73]
 # ENC: mov SP, -(SP)
 # ENC: encoding: [0xa6,0x11]
@@ -84,7 +84,7 @@ _start:
 # ENC: encoding: [0xe6,0x15,0x40,0x00]
 # ENC: mov R1, (R2)+
 # ENC: encoding: [0x52,0x10]
-# ENC: ash R2, (R3)+
+# ENC: ash (R3)+, R2
 # ENC: encoding: [0x93,0x74]
 # ENC: jmp #100
 # ENC: encoding: [0x57,0x00,0x40,0x00]

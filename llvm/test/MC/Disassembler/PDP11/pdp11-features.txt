@@ -11,10 +11,10 @@
 # RUN: not llvm-mc -disassemble -triple=pdp11-unknown-none-elf %s 2>&1 | FileCheck --check-prefix=BARE %s
 
 # FEAT-NOT: warning:
-[0x01 0x70]	# FEAT: mul R0, R1
-[0x01 0x72]	# FEAT: div R0, R1
-[0xc4 0x74]	# FEAT: ash R3, R4
-[0x84 0x76]	# FEAT: ashc R2, R4
+[0x01 0x70]	# FEAT: mul R1, R0
+[0x01 0x72]	# FEAT: div R1, R0
+[0xc4 0x74]	# FEAT: ash R4, R3
+[0x84 0x76]	# FEAT: ashc R4, R2
 [0x00 0x7a]	# FEAT: fadd R0
 [0x09 0x7a]	# FEAT: fsub R1
 [0x12 0x7a]	# FEAT: fmul R2

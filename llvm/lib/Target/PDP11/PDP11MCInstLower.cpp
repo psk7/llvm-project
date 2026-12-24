@@ -23,6 +23,10 @@
 //   * байтовые формы (E3.6): MOVB_rr/rm/mr/im — те же операнды, что у MOV
 //     (источник, затем приёмник); меняется только каноническая мнемоника
 //     (InstrMapping CodeGenToMC: MOVB).
+//   * форма «регистр + общий операнд» (формат F3; E3.7): MUL_rr/MUL_ir →
+//     «mul <источник>,Rodd» — ведущий регистр (один MCOperand, биты 8-6)
+//     + GenOp источника (биты 5-0); общий хелпер AppendF3 (XOR_rr; далее
+//     DIV/ASH/ASHC — E3.9–E3.12).
 //
 // Символьный операнд #sym уходит НЕ-PCRel релокацией (канон E1: fixup
 // 16 бит на секцию) — см. журнал §20 о выборе режима 27 против 67.
@@ -248,6 +252,24 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
     AppendGenOp(PDP11::AM_Imm, MCRegister(PDP11::R7), LowerExt(MO));
   };
 
+  // «Регистр + общий операнд» (формат F3: XOR/JSR/MUL…): ведущий регистр —
+  // ОДИН MCOperand (RegOp: биты 8-6 команды, не GenOp), затем GenOp второго
+  // операнда (биты 5-0: регистр, #imm или символ). В MCInst регистр — всегда
+  // операнд 0, какой смысл он ни имеет: у XOR это ИСТОЧНИК («xor Rsrc,Rdst»),
+  // у MUL — ПРИЁМНИК («mul src,Rdst»). E3.7: хелпер введён для форм
+  // умножения MUL_rr/MUL_ir (XOR_rr переведён на него); DIV/ASH/ASHC
+  // (E3.9–E3.12) добавляются строками.
+  auto AppendF3 = [&OutMI, &AppendGenOpReg, &AppendGenOpImmOrSym](
+                      const MachineOperand &RegMO, bool SrcIsImm,
+                      const MachineOperand &SrcMO) {
+    assert(RegMO.isReg() && "ожидался регистр");
+    OutMI.addOperand(MCOperand::createReg(RegMO.getReg().asMCReg()));
+    if (SrcIsImm)
+      AppendGenOpImmOrSym(SrcMO);
+    else
+      AppendGenOpReg(SrcMO);
+  };
+
   // Память CodeGen (E2.4): тройка (mode, base, disp) → GenOp.
   // base — физический регистр ПОСЛЕ eliminateFrameIndex (SP/Rn либо
   // PC — носитель синтетических форм @#A/rel); disp — imm или символ.
@@ -400,13 +422,21 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
     AppendGenOpReg(MI->getOperand(MI->getNumExplicitOperands() - 1));
     AppendGenOpReg(MI->getOperand(0));
     return;
-  // XOR_rr — «xor Rsrc, Rdst» (074RDD, E3.2): ведущий регистр-источник —
-  // ОДИН MCOperand (RegOp: регистр в битах 8-6 команды, не GenOp), затем
-  // приёмник GenOp (режим 0) — как у канонического XOR (F3).
+  // XOR_rr — «xor Rsrc, Rdst» (074RDD, E3.2): ведущий регистр-ИСТОЧНИК
+  // (последний операнд MI), затем приёмник (операнд 0) — AppendF3.
   case PDP11::XOR_rr:
-    OutMI.addOperand(MCOperand::createReg(
-        MI->getOperand(MI->getNumExplicitOperands() - 1).getReg().asMCReg()));
-    AppendGenOpReg(MI->getOperand(0));
+    AppendF3(MI->getOperand(MI->getNumExplicitOperands() - 1),
+             /*SrcIsImm=*/false, MI->getOperand(0));
+    return;
+  // Умножение (E3.7): «mul <источник>,Rodd» — ведущий регистр-ПРИЁМНИК
+  // (def-операнд 0; связанный с ним $src1 — тот же регистр, в MC не
+  // переносится), источник — ПОСЛЕДНИЙ операнд MI: регистр (MUL_rr) или
+  // #imm (MUL_ir).
+  case PDP11::MUL_rr:
+  case PDP11::MUL_ir:
+    AppendF3(MI->getOperand(0),
+             /*SrcIsImm=*/MI->getOpcode() == PDP11::MUL_ir,
+             MI->getOperand(MI->getNumExplicitOperands() - 1));
     return;
   case PDP11::MOV_ir:
   case PDP11::ADD_ir:

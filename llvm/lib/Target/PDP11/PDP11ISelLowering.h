@@ -47,8 +47,10 @@
 //     Promote; данные без выравнивания (allowsMisalignedMemoryAccesses).
 //   * операции без инструкций — libcall'ы (E3.1, §11; имена описывает
 //     PDP11SystemLibrary в llvm/include/llvm/IR/RuntimeLibcalls.td):
-//     mul/div/rem i16 — действие LibCall (генерик строит вызовы сам),
-//     i32/i64 mul/div/rem — генерик по Expand-типу; сдвиги, sdivrem,
+//     mul i16 — при +mul Custom: узел PDP11ISD::MUL → формы MUL_rr/
+//     MUL_ir («mul src,Rodd», E3.7), без +mul — LibCall; div/rem i16 —
+//     действие LibCall (генерик строит вызовы сам), i32/i64 mul/div/rem
+//     — генерик по Expand-типу; сдвиги, sdivrem,
 //     подсчёт битов — Custom → makeLibCall; soft-float f32/f64 —
 //     генерик (SoftenFloat) без целевого кода; умножение с переполнением —
 //     честный отказ (E3.8/E3.14);
@@ -100,6 +102,8 @@ public:
   ///   * BR_CC/SETCC/SELECT_CC i16 — сравнения (E2.5): EmitCMP → TargetCC,
   ///     ветви/селект — целевые узлы с операндами сравнения
   ///     (BRCC_*/SELECT_cg_*);
+  ///   * MUL i16 (E3.7): при +mul — целевой узел PDP11ISD::MUL → формы
+  ///     MUL_rr/MUL_ir (приёмник — нечётный регистр GR16Odd);
   ///   * BR_CC i32/i64 и BRCOND с i1-условием «setcc i32/i64» (E3.4):
   ///     lowerWideBrCC/lowerWideBrcond — перехват на типовой легализации,
   ///     до генерик-расщепления с его select_cc-деревьями: целевой узел

@@ -346,6 +346,9 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   // доп. слов (E3.2). Псевдо AND_rr/XOR_ir до сюда не доходят — их
   // раскрывает FinalizeISel.
   case PDP11::XOR_rr:
+  // MUL_rr — «mul Rsrc,Rodd» (E3.7): регистр-источник + приёмник-
+  // регистр, без доп. слов.
+  case PDP11::MUL_rr:
   case PDP11::CMP_rr:
   case PDP11::BIT_rr:
     return 2;
@@ -366,6 +369,8 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case PDP11::BIC_ir:
   case PDP11::CMP_ir:
   case PDP11::BIT_ir:
+  // MUL_ir — «mul #imm,Rodd» (E3.7): доп. слово источника.
+  case PDP11::MUL_ir:
   // Подстройка SP пролога/эпилога (E2.4, §7.3): «SUB/ADD #n,SP» —
   // доп. слово у непосредственного источника.
   case PDP11::SUBSP_i:

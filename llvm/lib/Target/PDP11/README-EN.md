@@ -19,7 +19,7 @@ longer updated; this file is maintained instead.
 - **Target triple**: `pdp11-unknown-none-elf`.
 - **Enabling in the build**: `-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=PDP11`.
 
-## Current state (2026-12-23)
+## Current state (2026-12-24)
 
 Stages E0 (architecture registration), E1 (MC layer) and E2 (minimal
 CodeGen) are complete; stage E3 (types i1/i8/i32/i64, shifts,
@@ -29,10 +29,13 @@ and/xor/not/bswap), E3.3 (multiword ADD/SUB i32/i64), E3.4 (branching
 on comparisons i32/i64 -- word-wise CMP + Bcc chains; branching on fcmp
 and on the overflow bit included), E3.5 (the VALUE of comparisons
 i32/i64 -- the same chains with a value diamond; a select with i32/i64
-arms is one chain with a PHI per word) and E3.6 (byte operations i8/i1:
+arms is one chain with a PHI per word), E3.6 (byte operations i8/i1:
 the loads and stores of bytes with MOVB, the conversions between i1/i8
 and i16; the exact narrowing of a word load to a byte; unaligned data)
-are done, the
+and E3.7 (the multiplication i16: with +mul/+eis the instruction MUL
+into an odd register -- the low 16 bits of the product; together with
+it the assembler's EIS textual order is fixed to MACRO-11 «mul src,R»
+with a bare-register check) are done, the
 critical defect E2.5 (a phi copy between the compare and the conditional
 branch), the defect of the `ADDframe` pattern (the address of a frame
 slot with an offset as a value -- it crashed at every opt level), the
@@ -76,6 +79,16 @@ the next steps follow the plan in `PDP11-STATE-EN.md` sec. 4.
   = a byte load at +1, `sext (trunc (load i16))` = one movb), the anyext
   one stays forbidden; unaligned data: `i16` with align 1 is a plain MOV,
   memcpy/memset with align 1 go in words;
+- the multiplication i16 (`PDP11.md` sec. 8.3): with +mul/+eis the
+  instruction «MUL src,Rodd» (the low 16 bits of the product, the
+  destination an odd register R1/R3/R5, callee-saved and
+  saved/restored around it), the immediate and register forms, the
+  register-register form commutable; `mul i32/i64` and `x * 2^k` stay
+  libcalls (`__mulsi3`/`__muldi3`, the shift family -- until E3.8/
+  E3.10); without the feature the libcall `__mulhi3` as before; the
+  assembler's EIS textual order is MACRO-11 «mul src,R» (the register
+  operand second, a bare register -- also checked for jsr/xor; the E1
+  defect of the reversed order and the missing check is closed);
 - branching, comparisons, select, switch (as a chain of compares), the
   stock BranchRelaxation; "compare + branch" is selected as ONE
   pseudo-terminator (`BRCC_*`) that is expanded into CMP/BIT/TST + Bcc by
@@ -100,7 +113,7 @@ MC layer: the complete instruction set of the 11/40 base + EIS/FIS/K1801VM1
 -- a hand-written assembler with octal lexing and local labels `n$`,
 assembler output, disassembler, ELF objects with `R_PDP11_*` relocations.
 
-The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (37 tests, the
+The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (40 tests, the
 MachineVerifier in every RUN); the regression over the adjacent sets
 (`MC/PDP11`, `MC/Disassembler/PDP11`, tools, MC X86/MSP430) is green.
 
@@ -215,6 +228,32 @@ of every test is byte-identical. The tests: the target's
   Release + assertions build) -- recorded as an upstream candidate and
   avoided in the test; 686 486 executed cases of the new functions, 0
   mismatches.
+- E3.7 (2026-12-24) -- the multiplication i16: with +mul/+eis the node
+  `PDP11ISD::MUL` and the forms `MUL_rr`/`MUL_ir` (out `GR16Odd`, the
+  sources `GR16Alloc`, tied, commutable) select «MUL src,Rodd» -- the
+  low 16 bits of the product; the action is Custom/LibCall by
+  `STI.hasMUL()`; MULHS/SMUL_LOHI stay Expand, so `mul i32/i64` stay
+  libcalls and `x * 2^k` stays a shift libcall until E3.10; no memory
+  form (E4). The subtarget now creates its TargetLowering AFTER the
+  feature parsing (the Mips canon; before, `hasMUL()` in the
+  TargetLowering constructor was always false -- the MUL would never
+  have been selected). TOGETHER: the assembler's EIS textual order is
+  fixed to MACRO-11 «mul src,R» (binutils REG_OP_REV) with a
+  bare-register check (the EIS four and jsr/xor; the E1 defect: «mul
+  #3,r1» used to assemble silently into «mul PC,R1»; the MCInst
+  layout is unchanged; 4 MC tests rewritten, `eis-syntax-invalid.s`
+  added). Tests: `mul-eis.ll` (25 functions + MIR + the diff-based
+  equivalence +mul/vm1g/new-PM vs +eis), `mul-noeis.ll` (the libcall,
+  vm1a/lsi11 == generic, no mul at all), `cpu-vm1g-mul.ll` (vm1g: mul
+  but no div/ash -> the libcalls; the EF flags 0x1C); 410 RUN lines in
+  40 tests; the regression 1153 = 1097 + 55 + 1 over the 9 paths (the
+  PASS names 1093 -> 1097, exactly the four new tests), the extended
+  run 5652 unchanged; 206 060 executed cases, 0 mismatches (also on
+  the user's Debug build for the scheduler-sensitive loop). Found on
+  the way: a pre-existing generic crash `llvm.smul.fix.i16` (an
+  E3.14 candidate, no owner yet); the control build's ninja deps log
+  records almost nothing -- after a header change the PDP11 objects
+  are force-rebuilt (lesson 193).
 
 Details and decisions -- `PDP11.md` sec. 20.
 

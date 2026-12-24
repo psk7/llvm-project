@@ -1,13 +1,12 @@
 ; ЭТАП E2.7 (PDP11.md §17 «cpu: cpu-vm1a.ll, cpu-vm1g-mul.ll,
 ; cpu-lsi11-mxps.ll» в рамках E2): ЦЕЛЕВОЙ CPU В CODEGEN.
 ;
-; На E2 ни одна инструкция не зависит от features (EIS/FIS/MUL — этапы
-; E3/E6): код для всех CPU одинаков. Что -mcpu меняет уже сейчас — e_flags
-; объекта (PDP11ELFStreamer: EF_PDP11_* по features субтаргета, §3.2):
+; Функции этого файла намеренно НЕ содержат команд, зависящих от features:
+; с E3.7 код умножения зависит от +mul (mul-eis.ll, cpu-vm1g-mul.ll), и код
+; для разных CPU уже не обязан совпадать. Что -mcpu меняет — e_flags объекта
+; (PDP11ELFStreamer: EF_PDP11_* по features субтаргета, §3.2):
 ;   generic (11/40) — 0; vm1a — MXPS|VM1; vm1g — MUL|MXPS|VM1; lsi11 — MXPS.
-; «Нет EIS-команд на vm1*» здесь подтверждается только тождеством кода
-; всем остальным CPU; содержательная проверка — с появлением EIS-селекции
-; (E3).
+; «MUL есть только на vm1g» содержательно проверяет cpu-vm1g-mul.ll (E3.7).
 ;
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -mcpu=generic -O2 -verify-machineinstrs -filetype=obj -o %t.generic.o %s
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -mcpu=vm1a -O2 -verify-machineinstrs -filetype=obj -o %t.vm1a.o %s

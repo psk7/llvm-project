@@ -16,6 +16,13 @@
 // а также простые регистры (JSR/SOB/RTS/FIS), числа (MARK/EMT/TRAP) и
 // цели переходов (Bcc/SOB).
 //
+// Порядок операндов «регистр + операнд» (§0 п.4: MACRO-11 / GNU as):
+// JSR/XOR — «jsr R,dst» (регистр ПЕРВЫЙ); EIS MUL/DIV/ASH/ASHC —
+// «mul src,R» (регистр ВТОРОЙ). До E3.7 EIS-четвёрка разбиралась как
+// JSR/XOR, и первый операнд не проверялся на «голый регистр»: текст
+// «mul #3,r1» собирался молча в «mul PC,R1» (E1.3..E3.6; исправлено в
+// E3.7 — первым шагом, порождающим EIS из CodeGen).
+//
 // Регистронезависимые мнемоники; алиасы BHIS=BCC, BLO=BCS.
 // Feature-гейтинг: mul/eis/fis/mxps/vm1 с сообщением
 // «instruction requires: <feature>».
@@ -1113,7 +1120,8 @@ static unsigned matchMnemonicOpcode(StringRef Name) {
 enum MnemGroup {
   GR_2GenOp,   ///< MOV..SUB: GenOp, GenOp
   GR_1GenOp,   ///< CLR..ASL/SWAB/SXT/JMP/MFPS/MTPS: GenOp
-  GR_Reg_GenOp,///< JSR/XOR/MUL/DIV/ASH/ASHC: Reg, GenOp
+  GR_Reg_GenOp,///< JSR/XOR: Reg, GenOp («jsr R,dst»)
+  GR_GenOp_Reg,///< MUL/DIV/ASH/ASHC: GenOp, Reg («mul src,R»)
   GR_Br,       ///< BR/Bcc: цель (выражение)
   GR_SOB,      ///< SOB: Reg, цель
   GR_Reg,      ///< RTS/FIS: Reg
@@ -1139,8 +1147,9 @@ static MnemGroup getMnemonicGroup(unsigned Opcode) {
   case PDP11::MFPS: case PDP11::MTPS:
     return GR_1GenOp;
   case PDP11::JSR: case PDP11::XOR:
-  case PDP11::MUL: case PDP11::DIV: case PDP11::ASH: case PDP11::ASHC:
     return GR_Reg_GenOp;
+  case PDP11::MUL: case PDP11::DIV: case PDP11::ASH: case PDP11::ASHC:
+    return GR_GenOp_Reg;
   case PDP11::BR: case PDP11::BNE: case PDP11::BEQ: case PDP11::BGE:
   case PDP11::BLT: case PDP11::BGT: case PDP11::BLE: case PDP11::BPL:
   case PDP11::BMI: case PDP11::BHI: case PDP11::BLOS: case PDP11::BVC:
@@ -1296,6 +1305,14 @@ bool PDP11AsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned &,
     // Первый операнд мог быть разобран как GenOp-режим 0 (голый регистр)
     // или как k_Reg (не бывает в GenOp-потоке) — приводим к регистру.
     const PDP11Operand &RegOp = GetOp(0);
+    // Ведущий операнд — ТОЛЬКО «голый» регистр (режим 0): иначе модификатор
+    // терялся бы молча («jsr (r5)+,dst» собирался бы как «jsr r5,dst»).
+    if (RegOp.getKind() == PDP11Operand::k_GenOp &&
+        RegOp.getMode() != PDP11::encodeMode(PDP11::AM_Rn))
+      return getParser().Error(
+                 RegOp.getStartLoc(),
+                 "ожидается регистр (Rn) без модификаторов адресации"),
+             true;
     MCRegister Reg =
         RegOp.getKind() == PDP11Operand::k_GenOp ? RegOp.getGenReg()
                                                  : RegOp.getReg();
@@ -1303,6 +1320,27 @@ bool PDP11AsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned &,
     if (GetOp(1).getKind() != PDP11Operand::k_GenOp)
       return getParser().Error(IDLoc, "ожидается операнд адресации"), true;
     GetOp(1).addGenOpOperands(Inst);
+    break;
+  }
+
+  case GR_GenOp_Reg: {
+    if (N != 2)
+      return getParser().Error(IDLoc, "ожидается операнд и регистр"), true;
+    // MACRO-11 / GNU as: «mul src,R» — источник ПЕРВЫЙ (любой режим
+    // адресации), регистр — ВТОРОЙ и только «голый» (режим 0): иначе
+    // модификатор терялся бы молча. В MCInst порядок полей прежний, как у
+    // всей группы F3: ведущий регистр (операнд 0), затем тройка GenOp.
+    const PDP11Operand &RegOp = GetOp(1);
+    if (RegOp.getKind() != PDP11Operand::k_GenOp ||
+        RegOp.getMode() != PDP11::encodeMode(PDP11::AM_Rn))
+      return getParser().Error(
+                 RegOp.getStartLoc(),
+                 "ожидается регистр (Rn) без модификаторов адресации"),
+             true;
+    Inst.addOperand(MCOperand::createReg(RegOp.getGenReg()));
+    if (GetOp(0).getKind() != PDP11Operand::k_GenOp)
+      return getParser().Error(IDLoc, "ожидается операнд адресации"), true;
+    GetOp(0).addGenOpOperands(Inst);
     break;
   }
 

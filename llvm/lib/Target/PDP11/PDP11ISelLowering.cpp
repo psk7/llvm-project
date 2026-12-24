@@ -34,7 +34,8 @@
 // Сужение загрузки: с E3.6 — см. shouldReduceLoadWidth ниже.
 // Операции без инструкций — libcall'ы (E3.1, §11): имена описывает
 // PDP11SystemLibrary (llvm/include/llvm/IR/RuntimeLibcalls.td), здесь —
-// только действия легализации: mul/div/rem i16 — LibCall (генерик), сдвиги,
+// только действия легализации: mul i16 — Custom при +mul (E3.7) или LibCall;
+// div/rem i16 — LibCall (генерик), сдвиги,
 // sdivrem и подсчёт битов — Custom → makeLibCall; i32/i64 mul/div/rem и
 // soft-float f32/f64 генерик раскрывает в libcall'ы сам.
 // Логика i16 (E3.2, §9): and/xor/not/bswap — паттерны (без действий
@@ -58,6 +59,9 @@
 // shouldReduceLoadWidth разрешает ТОЧНОЕ сужение слова до байта
 // (sextload/zextload), anyext-сужение запрещено (слово читается словом);
 // данные не требуют выравнивания (allowsMisalignedMemoryAccesses).
+// Умножение i16 (E3.7, §8.3): при +mul (в т.ч. +eis) действие Custom —
+// LowerOperation(MUL) строит узел PDP11ISD::MUL → формы MUL_rr/MUL_ir («mul
+// src,Rodd», приёмник — нечётный регистр); без +mul — libcall __mulhi3.
 //
 //===----------------------------------------------------------------------===//
 
@@ -241,12 +245,20 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
 
   // Операции без инструкций — libcall'ы (E3.1, §11; имена —
   // PDP11SystemLibrary в llvm/include/llvm/IR/RuntimeLibcalls.td).
-  //   * mul/div/rem i16 — LibCall: генерик сам строит вызовы (__mulhi3,
-  //     __divhi3, __modhi3, __udivhi3, __umodhi3). Команды, которые их
-  //     заменят: MUL при +mul — E3.7, SDIV/SREM при +eis — E3.9.
+  //   * mul i16 — при +mul (в т.ч. +eis; субтаргет известен в конструкторе
+  //     — одна субтаргет на TM) команда MUL: действие Custom, LowerOperation
+  //     строит узел PDP11ISD::MUL → формы MUL_rr/MUL_ir (E3.7, §8.3; MUL при
+  //     +mul есть и без EIS — К1801ВМ1Г); без +mul — LibCall: генерик сам
+  //     строит вызов __mulhi3;
+  //   * div/rem i16 — LibCall: генерик сам строит вызовы (__divhi3,
+  //     __modhi3, __udivhi3, __umodhi3). Команды, которые их заменят:
+  //     SDIV/SREM при +eis — E3.9;
   //   * mul/div/rem i32/i64 — без изменений: тип Expand, генерик сам
-  //     строит вызовы (__mulsi3, __divdi3…), когда имена описаны.
-  setOperationAction(ISD::MUL,  MVT::i16, LibCall);
+  //     строит вызовы (__mulsi3, __divdi3…), когда имена описаны (expandMUL
+  //     не строит «школьное» умножение из MUL i16: для этого нужны легальные
+  //     или Custom MULHS/MULHU/SMUL_LOHI — ниже они Expand).
+  setOperationAction(ISD::MUL,  MVT::i16,
+                     STI.hasMUL() ? Custom : LibCall);
   setOperationAction(ISD::SDIV, MVT::i16, LibCall);
   setOperationAction(ISD::SREM, MVT::i16, LibCall);
   setOperationAction(ISD::UDIV, MVT::i16, LibCall);
@@ -977,6 +989,15 @@ SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
     if (Op.getOperand(0).getValueType() == MVT::i16)
       return LowerShiftLibCall(Op, DAG);
     return SDValue();
+  case ISD::MUL:
+    // i16 при +mul (Custom-действие — только тогда узел сюда попадает):
+    // целевой узел PDP11ISD::MUL → формы MUL_rr/MUL_ir («mul src,Rodd»,
+    // E3.7, §8.3). Умножение i8 приходит как mul продвинутых слов: младший
+    // байт произведения верен при любых старших битах операндов.
+    assert(Op.getValueType() == MVT::i16 &&
+           "PDP11: Custom-действие MUL — только i16");
+    return DAG.getNode(PDP11ISD::MUL, SDLoc(Op), Op.getValueType(),
+                       Op.getOperand(0), Op.getOperand(1));
   case ISD::SDIVREM:
   case ISD::UDIVREM:
     if (Op.getOperand(0).getValueType() == MVT::i16)

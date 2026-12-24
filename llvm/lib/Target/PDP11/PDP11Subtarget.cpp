@@ -50,8 +50,12 @@ PDP11Subtarget &PDP11Subtarget::initializeSubtargetDependencies(StringRef CPU,
 PDP11Subtarget::PDP11Subtarget(const Triple &TT, const std::string &CPU,
                                const std::string &FS, const TargetMachine &TM)
     : PDP11GenSubtargetInfo(TT, CPU, /*TuneCPU*/ CPU, FS),
-      InstrInfo(*this), FrameLowering(*this), TLInfo(TM, *this) {
+      InstrInfo(*this), FrameLowering(*this) {
+  // Сначала features (-mcpu/-mattr), затем TargetLowering: его таблица
+  // действий легализатора зависит от флагов (E3.7: MUL при +mul; EIS/FIS —
+  // E3.9+). InstrInfo и FrameLowering от features не зависят.
   initializeSubtargetDependencies(CPU, FS);
+  TLInfo = std::make_unique<PDP11TargetLowering>(TM, *this);
   TSInfo = std::make_unique<PDP11SelectionDAGInfo>();
 }
 

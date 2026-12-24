@@ -5,10 +5,10 @@
 # см. feature-gate-invalid.s). Позитивная часть матрицы фич.
 
 _start:
-  mul r2, (r5)+
-  mul r4, @#100
+  mul (r5)+, r2
+  mul @#100, r4
 
-# CHECK: mul R2, (R5)+
+# CHECK: mul (R5)+, R2
 # CHECK: encoding: [0x95,0x70]
-# CHECK: mul R4, @#100
+# CHECK: mul @#100, R4
 # CHECK: encoding: [0x1f,0x71,0x40,0x00]

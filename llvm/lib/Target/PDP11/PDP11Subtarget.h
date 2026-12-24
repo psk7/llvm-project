@@ -57,8 +57,13 @@ class PDP11Subtarget : public PDP11GenSubtargetInfo {
 
   /// TargetLowering (минимальный, этап E2.3 — раньше плана E2.4:
   /// ExpandIRInstsPass разыменовывает getTargetLowering() до селекции;
-  /// см. PDP11ISelLowering.h и журнал PDP11.md §20).
-  PDP11TargetLowering TLInfo;
+  /// см. PDP11ISelLowering.h и журнал PDP11.md §20). Владение — unique_ptr
+  /// (канон Mips), создание — в ТЕЛЕ конструктора ПОСЛЕ разбора features
+  /// (E3.7): таблица действий легализатора строится по флагам субтаргета
+  /// (hasMUL — E3.7, далее hasEIS — E3.9+), а в списке инициализации флаги
+  /// ещё не разобраны — там hasXxx() возвращают умолчания (при владении по
+  /// значению MUL не выбирался бы ни при каких -mcpu/-mattr).
+  std::unique_ptr<const PDP11TargetLowering> TLInfo;
 
   /// Информация SelectionDAG (PDP11SelectionDAGInfo). Хранится через
   /// unique_ptr как у MSP430: объект небольшой и не требует члена
@@ -98,7 +103,7 @@ public:
   }
 
   const PDP11TargetLowering *getTargetLowering() const override {
-    return &TLInfo;
+    return TLInfo.get();
   }
 
   const SelectionDAGTargetInfo *getSelectionDAGInfo() const override {

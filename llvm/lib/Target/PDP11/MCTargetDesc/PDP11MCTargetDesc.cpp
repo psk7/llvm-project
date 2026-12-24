@@ -131,13 +131,16 @@ unsigned PDP11MCChecks::findModelDependent(
   };
   // Порядковый номер операнда в исходной строке (для позиции
   // диагностики): у двухоперандных источник — 0, приёмник — 1;
-  // у JSR/XOR/MUL/DIV/ASH(C) GenOp — второй (после ведущего
-  // регистра); у однооперандных — первый.
+  // у JSR/XOR GenOp — второй (после ведущего регистра), у EIS
+  // (MUL/DIV/ASH(C), текст «mul src,R») — первый; у однооперандных —
+  // первый.
   auto ordinal = [&](unsigned GenIdx) -> unsigned {
     if (F == Fmt1)
       return GenIdx == L.SrcIdx ? 0 : 1;
-    if (F == FmtJSR || F == FmtXOR || F == FmtEIS)
+    if (F == FmtJSR || F == FmtXOR)
       return 1;
+    if (F == FmtEIS)
+      return 0;
     return 0;
   };
   // Не более одного срабатывания на форму: первая позиция важнее.
@@ -193,8 +196,10 @@ unsigned PDP11MCChecks::findModelDependent(
     // ведущим регистром (R:R+1); ASH работает с одиночным регистром.
     bool HasPair = (Opcode == MUL || Opcode == DIV || Opcode == ASHC) &&
                    (CR % 2) == 0;
+    // Ведущий регистр в тексте: JSR/XOR — первый операнд (0), EIS
+    // («mul src,R») — второй (1).
     if (CR == BR || (HasPair && BR == CR + 1))
-      note(MD_RegBaseClash, CR, 0);
+      note(MD_RegBaseClash, CR, F == FmtEIS ? 1 : 0);
     break;
   }
   default:
