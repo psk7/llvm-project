@@ -1717,7 +1717,7 @@ define i16 @pair_trunc(i16 %a, i16 %b) nounwind {
 ; MIR:       [[V0:%[0-9]+]]:gr16alloc = COPY $r0
 ; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
 ; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_ir 0, implicit-def dead $psw
-; MIR-NEXT:  BRCC_r 385, [[V1]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 387, [[V1]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
 ; MIR-LABEL: name: pair_call
 ; MIR:       [[V0:%[0-9]+]]:gr16alloc = COPY $r0
 ; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = IMPLICIT_DEF

@@ -29,6 +29,8 @@
 // приёмник — нечётный регистр, класс GR16Odd).
 // E3.8 (полное произведение i16: узел MUL_LOHI, формы MUL_PAIR_rr/
 // MUL_PAIR_ir — «mul src,Reven», результат — пара GR32Pair).
+// E3.9 (деление i16 со знаком при +eis: узел DIVREM, псевдо DIVMOD_rr/
+// DIVMOD_ir — «div src,Reven»; формы DIV_rr/DIV_ir и SXT_r).
 // Фикс дефекта E2.5: «сравнение + ветвь» — ОДИН псевдо-терминатор
 // (BRCC_rr/BRCC_ir/BRCC_r/BRBIT_rr/BRBIT_ir) до последнего прохода перед
 // эмитом; операнды сравнения — в узлах BR_CC/SELECT_CC (узла CMP нет).
@@ -45,7 +47,7 @@
 // компилирует; узлы объявлены: Wrapper (E2.1), RET_GLUE (E2.3),
 // BR_CC/SELECT_CC (E2.5), CALL (E2.6), ADD32/SUB32/ADD64/SUB64 (E3.3),
 // BR_CC_WIDE2/BR_CC_WIDE4 (E3.4), SELECT_CC_WIDE* (E3.5), MUL (E3.7),
-// MUL_LOHI (E3.8).
+// MUL_LOHI (E3.8), DIVREM (E3.9).
 //
 //===----------------------------------------------------------------------===//
 
@@ -591,6 +593,90 @@ def RELOAD_PAIR : PDP11CG<(outs GR32Pair:$dst), (ins cgmem:$src),
   let mayLoad = 1;
 }
 
+//===----------------------------------------------------------------------===//
+// Деление i16 со знаком (E3.9, §8.3): «div src,Reven» — пара регистров
+//===----------------------------------------------------------------------===//
+//
+// Команда DIV делит 32-битное СО ЗНАКОМ делимое пары (R:R+1; старшее слово
+// в чётном регистре R, младшее в R+1) на источник: частное → R (sub_hi пары
+// GR32Pair), остаток → R+1 (sub_lo), знак остатка — как у делимого (§1.4
+// п.7). Делимое шириной 16 бит расширяется знаком: «MOV делимое,R+1; SXT R;
+// DIV src,R» — MOV ставит N по делимому, SXT даёт 0177777 при N=1, иначе 0.
+//
+// Псевдо DIVMOD_rr / DIVMOD_ir: результат — ЦЕЛАЯ пара GR32Pair, операнды —
+// делимое (слово) и делитель (регистр / #imm). Входной пары и двухадресной
+// связки нет: делимое заносит в нечётный регистр само раскрытие —
+// PDP11InstrInfo::expandPostRAPseudo (после регаллокации и PEI): «MOV_rr
+// Rodd,делимое; SXT_r Reven; DIV_rr/ir src,Reven». Раскрывать ДО
+// регаллокации (custom inserter FinalizeISel) нельзя: спиллы и копии
+// регаллокатора — MOV, ставящий N/Z, — попали бы между MOV и SXT, и SXT
+// читал бы чужой N; после регаллокации цепочка неразделима для всех общих
+// проходов. isPseudo — проход ExpandPostRAPseudos спрашивает цель только о
+// псевдоинструкциях. Паттернов нет — строит C++
+// (PDP11DAGToDAGISel::selectDivRem), слова результата читают
+// EXTRACT_SUBREG sub_hi (частное) / sub_lo (остаток) — только используемые.
+//
+// earlyclobber у результата DIVMOD_rr: раскрытие пишет нечётный регистр
+// пары (MOV делимого) ДО того, как DIV прочтёт делитель-регистр. Для
+// настоящей команды все чтения раньше любых записей, и регаллокатор вправе
+// посадить делитель в регистр ТОЙ ЖЕ пары; здесь это портило бы делитель
+// (найдено симулятором на репетиции E3.9: div_bz, пара R0:R1, делитель в
+// R1 — «mov R0,R1» затирал его). Early clobber результата (Constraints
+// «@earlyclobber $dst») запрещает делителю накладываться на пару-результат
+// (FastRA и Greedy это учитывают). У DIVMOD_ir накладываться на пару может
+// только делимое — оно читается первой же командой раскрытия, до любых
+// записей; ограничение не нужно.
+//
+// Формы DIV_rr / DIV_ir — «div src,Reven» / «div #imm,Reven»: результат и
+// первый источник — ПАРЫ (GR32Pair), связанные двухадресно (Constraints =
+// "$src1 = $dst"): команда читает делимое из пары-приёмника и пишет в неё
+// же. В MC уходит ЧЁТНЫЙ регистр пары + GenOp источника (AppendF3,
+// PDP11MCInstLower — как MUL_PAIR). Селекция их не строит — только
+// раскрытие DIVMOD; поэтому в MIR они существуют лишь после
+// регаллокации, с физическими регистрами.
+//
+// Узел PDP11ISD::DIVREM — два результата i16 (значение 0 — частное, 1 —
+// остаток); строит LowerOperation из SDIV/SREM/SDIVREM i16 при +eis
+// (действия Custom; без +eis — libcall'ы __divhi3/__modhi3,
+// PDP11ISelLowering.cpp). udiv/urem — всегда libcall: DIV знаковый
+// (частное > 32767 не представимо, §8.3). Переполнение (V=1: делитель 0;
+// INT16_MIN / −1 — регистры не определены, §1.4 п.7) по семантике LLVM —
+// UB, дополнительной обработки нет.
+def SDT_PDP11DivRem : SDTypeProfile<2, 2, [SDTCisSameAs<0, 1>,
+                                           SDTCisSameAs<1, 2>]>;
+def PDP11divrem : SDNode<"PDP11ISD::DIVREM", SDT_PDP11DivRem>;
+
+def DIVMOD_rr : PDP11CG<(outs GR32Pair:$dst),
+                        (ins GR16Alloc:$dividend, GR16Alloc:$divisor),
+                        "#DIVMOD_rr",
+                        []> {
+  let isPseudo = 1;
+  let Constraints = "@earlyclobber $dst";
+}
+def DIVMOD_ir : PDP11CG<(outs GR32Pair:$dst),
+                        (ins GR16Alloc:$dividend, i16imm:$divisor),
+                        "#DIVMOD_ir",
+                        []> {
+  let isPseudo = 1;
+}
+def DIV_rr : PDP11CG<(outs GR32Pair:$dst),
+                     (ins GR32Pair:$src1, GR16Alloc:$src2),
+                     "#DIV_rr",
+                     []>,
+              PDP11MCRel<"DIV"> {
+  let Defs = [PSW];
+  let Constraints = "$src1 = $dst";
+}
+def DIV_ir : PDP11CG<(outs GR32Pair:$dst),
+                     (ins GR32Pair:$src1, i16imm:$src2),
+                     "#DIV_ir",
+                     []>,
+              PDP11MCRel<"DIV"> {
+  let Defs = [PSW];
+  let Constraints = "$src1 = $dst";
+}
+
+
 
 //===----------------------------------------------------------------------===//
 // Логика i16 (E3.2, §9): and / xor / not / bswap
@@ -741,6 +827,16 @@ def SBC_r : PDP11OneRmwCarry<"SBC">, PDP11MCRel<"SBC">;
 let Defs = [PSW] in
 def TST_r : PDP11CG<(outs), (ins GR16Alloc:$dst), "#TST_r", []>,
            PDP11MCRel<"TST">;
+
+// SXT (E3.9): «sxt R» — 0177777 при N=1, иначе 0 (расширение знака флага N
+// в слово; N и C не меняет, Z ставит по результату, V очищает). Читает И
+// ставит PSW: Uses = [PSW] обязателен (инвариант §3.7 п.5) — иначе
+// планировщик разорвал бы цепочку «MOV (N по делимому); SXT; DIV» флаговой
+// командой. Строит только expandPostRAPseudo (раскрытие DIVMOD), паттерна
+// нет; sext i16 → i32 («TST lo; SXT hi») — E3.10.
+let Uses = [PSW], Defs = [PSW] in
+def SXT_r : PDP11CG<(outs GR16Alloc:$dst), (ins), "#SXT_r", []>,
+            PDP11MCRel<"SXT">;
 
 //===----------------------------------------------------------------------===//
 // Многословные ADD/SUB i32/i64 (E3.3, §7.4): цепочки ADD/ADC и SUB/SBC

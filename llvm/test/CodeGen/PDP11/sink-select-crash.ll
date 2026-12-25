@@ -132,7 +132,7 @@ define i16 @sel_crash(i16 %a, i16 %b, i16 %c, i16 %d, i16 %e) {
 ; MIR:   %3:gr16alloc = MOV_rm 6, %fixed-stack.0
 ; MIR:   %2:gr16alloc = MOV_rm 6, %fixed-stack.1
 ; MIR:   %1:gr16alloc = MOV_rm 6, %fixed-stack.2
-; MIR:   BRCC_rr 385, %0, %3, %bb.3
+; MIR:   BRCC_rr 387, %0, %3, %bb.3
 ; MIR: bb.1 (%ir-block.0):
 ; MIR: bb.2 (%ir-block.0):
 ; MIR:   %4:gr16alloc = PHI %1, %bb.3, %2, %bb.1
@@ -153,7 +153,7 @@ define i16 @sel_crash(i16 %a, i16 %b, i16 %c, i16 %d, i16 %e) {
 ; MIROPT:   %2:gr16alloc = COPY killed %1
 ; MIROPT:   %3:gr16alloc = ADDframe %fixed-stack.1
 ; MIROPT:   %4:gr16alloc = ADDframe %fixed-stack.2
-; MIROPT:   BRCC_rr 385, %0, killed %2, %bb.3
+; MIROPT:   BRCC_rr 387, %0, killed %2, %bb.3
 ; MIROPT: bb.1 (%ir-block.0):
 ; MIROPT: bb.2 (%ir-block.0):
 ; MIROPT:   %5:gr16alloc = PHI %4, %bb.3, %3, %bb.1

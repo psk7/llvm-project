@@ -20,7 +20,11 @@
 //   * пары GR32Pair (E3.8: результат и множимое MUL_PAIR) — copyPhysReg двумя
 //     MOV по словам; спилы пар — по ОДНОЙ псевдоинструкции SPILL_PAIR /
 //     RELOAD_PAIR (объект 4 байта), раскрываются двумя MOV_mr / MOV_rm в
-//     expandPostRAPseudo; смешанные и прочие комбинации — честный отказ.
+//     expandPostRAPseudo; смешанные и прочие комбинации — честный отказ;
+//   * деление со знаком (E3.9: псевдо DIVMOD_rr/ir, результат — пара
+//     GR32Pair) — раскрывается в expandPostRAPseudo в «MOV делимое,Rodd; SXT
+//     Reven; DIV src,Reven»: цепочка MOV → SXT по флагу N неразделима
+//     именно после регаллокации.
 //
 // Ветви (§12) анализируются по опкодам. РЕШЕНИЕ E2.3 (зафиксировано в
 // PDP11.md §20): машинные ветви — CodeGen-only опкоды (BR_cg/Bcc_cg с
@@ -258,9 +262,60 @@ void PDP11InstrInfo::loadRegFromStackSlot(
 // for physical register») — берётся сам подрегистр. Адрес (mode, base, disp)
 // переносится как есть: проход ExpandPostRAPseudos идёт ПОСЛЕ PEI, база
 // FrameIndex уже раскрыта eliminateFrameIndex в физический регистр.
+//
+// Деление со знаком (E3.9, §8.3): псевдо DIVMOD_rr/ir → «MOV делимое,Rodd;
+// SXT Reven; DIV src,Reven». Тоже после регаллокации и PEI, операнды уже
+// физические: цепочка «MOV (ставит N по делимому) → SXT (читает N)»
+// неразделима для всех общих проходов — спиллы и копии регаллокатора (MOV,
+// ставящий N/Z) и копии PHI не могут встать между MOV и SXT; раскрывать до
+// регаллокации (custom inserter) нельзя именно поэтому. Частное — чётный
+// регистр пары (sub_hi), остаток — нечётный (sub_lo); туда же раскрытие
+// заносит делимое. Флаги: MOV_rr и SXT_r читают/ставят PSW, DIV_rr/ir
+// ставит; CodeGen флаги DIV не читает (потребитель ставит их сам).
 bool PDP11InstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
-  const bool IsStore = MI.getOpcode() == PDP11::SPILL_PAIR;
-  if (!IsStore && MI.getOpcode() != PDP11::RELOAD_PAIR)
+  const unsigned Opc = MI.getOpcode();
+  if (Opc == PDP11::DIVMOD_rr || Opc == PDP11::DIVMOD_ir) {
+    MachineBasicBlock &MBB = *MI.getParent();
+    const DebugLoc DL = MI.getDebugLoc();
+    const Register PairReg = MI.getOperand(0).getReg();
+    assert(PairReg.isPhysical() && PDP11::GR32PairRegClass.contains(PairReg) &&
+           "PDP11: DIVMOD раскрывается после регаллокации");
+    // Физический регистр-операнд не несёт индекса подрегистра — берутся сами
+    // подрегистры пары: чётный (частное) и нечётный (делимое, затем остаток).
+    const MCRegister Even = RI.getSubReg(PairReg.asMCReg(), PDP11::sub_hi);
+    const MCRegister Odd = RI.getSubReg(PairReg.asMCReg(), PDP11::sub_lo);
+    const MachineOperand &Dividend = MI.getOperand(1);
+    const MachineOperand &Divisor = MI.getOperand(2);
+    const RegState DefFlags =
+        getDefRegState(true) | getDeadRegState(MI.getOperand(0).isDead());
+    // mov делимое,Rodd — ставит N/Z по делимому (V=0, C не трогает).
+    BuildMI(MBB, MI, DL, get(PDP11::MOV_rr))
+        .addReg(Odd, DefFlags)
+        .addReg(Dividend.getReg(), getKillRegState(Dividend.isKill()) |
+                                      getUndefRegState(Dividend.isUndef()));
+    // sxt Reven — 0177777 при N=1, иначе 0: старшее слово делимого.
+    BuildMI(MBB, MI, DL, get(PDP11::SXT_r)).addReg(Even, DefFlags);
+    // div src,Reven — частное → Reven, остаток → Rodd. Пара и читается, и
+    // пишется: источник — ЯВНЫЙ операнд $src1, связанный с def констрейнтом
+    // «$src1 = $dst» (флаг ties ставит addOperand по дескриптору). Флаг
+    // RegState::Implicit ставить нельзя: такой операнд уходит в КОНЕЦ списка,
+    // за неявные def/use, а PDP11MCInstLower адресует источник по номеру из
+    // дескриптора (getNumExplicitOperands − 1) и взял бы $psw (репетиция:
+    // assert getRegIndex).
+    MachineInstrBuilder Div =
+        BuildMI(MBB, MI, DL,
+                get(Opc == PDP11::DIVMOD_rr ? PDP11::DIV_rr : PDP11::DIV_ir));
+    Div.addReg(PairReg, DefFlags);
+    Div.addReg(PairReg, getUndefRegState(false));   // обычное чтение, без флагов
+    if (Opc == PDP11::DIVMOD_rr)
+      Div.addReg(Divisor.getReg(), getKillRegState(Divisor.isKill()));
+    else
+      Div.addImm(Divisor.getImm());
+    MI.eraseFromParent();
+    return true;
+  }
+  const bool IsStore = Opc == PDP11::SPILL_PAIR;
+  if (!IsStore && Opc != PDP11::RELOAD_PAIR)
     return false;
   MachineBasicBlock &MBB = *MI.getParent();
   MachineFunction &MF = *MBB.getParent();
@@ -395,6 +450,13 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   //   * ir — 2 слова (доп. слово #imm у источника);
   //   * ADJCALLSTACK — псевдо (0; PEI удаляет/раскрывает).
   switch (MI.getOpcode()) {
+  // Деление (E3.9): псевдо DIVMOD — размер раскрытия «MOV_rr (2) + SXT_r
+  // (2) + DIV_rr (2) / DIV_ir (4, с доп. словом источника)».
+  case PDP11::DIVMOD_rr:
+    return 6;
+  case PDP11::DIVMOD_ir:
+    return 8;
+
   case PDP11::ADJCALLSTACKDOWN:
   case PDP11::ADJCALLSTACKUP:
     return 0;
@@ -447,6 +509,10 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case PDP11::MUL_rr:
   // MUL_PAIR_rr — «mul Rsrc,Reven» (E3.8): без доп. слов.
   case PDP11::MUL_PAIR_rr:
+  // DIV_rr — «div Rsrc,Reven» (E3.9): без доп. слов.
+  case PDP11::DIV_rr:
+  // SXT_r — «sxt R» (E3.9): однооперандная.
+  case PDP11::SXT_r:
   case PDP11::CMP_rr:
   case PDP11::BIT_rr:
     return 2;
@@ -471,6 +537,8 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case PDP11::MUL_ir:
   // MUL_PAIR_ir — «mul #imm,Reven» (E3.8): доп. слово источника.
   case PDP11::MUL_PAIR_ir:
+  // DIV_ir — «div #imm,Reven» (E3.9): доп. слово источника.
+  case PDP11::DIV_ir:
   // Подстройка SP пролога/эпилога (E2.4, §7.3): «SUB/ADD #n,SP» —
   // доп. слово у непосредственного источника.
   case PDP11::SUBSP_i:

@@ -35,11 +35,15 @@ and i16; the exact narrowing of a word load to a byte; unaligned data)
 and E3.7 (the multiplication i16: with +mul/+eis the instruction MUL
 into an odd register -- the low 16 bits of the product; together with
 it the assembler's EIS textual order is fixed to MACRO-11 «mul src,R»
-with a bare-register check) and E3.8 (the register pairs GR32Pair +
+with a bare-register check), E3.8 (the register pairs GR32Pair +
 the full product of i16: with +mul/+eis «mul src,Reven» -- the high
 half, the whole i32/i64 product of two 16-bit operands and
 llvm.{s,u}mul.with.overflow.i16; the pairs' infrastructure: copies,
-one-pseudo spills) are done, the
+one-pseudo spills) and E3.9 (the division i16 signed: with +eis
+«mov a,Rodd; sxt Reven; div src,Reven» -- the quotient in the even
+register, the remainder in the odd one; udiv/urem -- always
+libcalls; the lever isIntDivCheap(i16, i1) + the target SREM
+combine) are done, the
 critical defect E2.5 (a phi copy between the compare and the conditional
 branch), the defect of the `ADDframe` pattern (the address of a frame
 slot with an offset as a value -- it crashed at every opt level), the
@@ -130,7 +134,7 @@ MC layer: the complete instruction set of the 11/40 base + EIS/FIS/K1801VM1
 -- a hand-written assembler with octal lexing and local labels `n$`,
 assembler output, disassembler, ELF objects with `R_PDP11_*` relocations.
 
-The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (42 tests, the
+The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (44 tests, the
 MachineVerifier in every RUN); the regression over the adjacent sets
 (`MC/PDP11`, `MC/Disassembler/PDP11`, tools, MC X86/MSP430) is green.
 
@@ -299,6 +303,26 @@ of every test is byte-identical. The tests: the target's
   (109 pins, the driver e38-renum.py). Found on the way: the second
   pre-existing generic crash (`llvm.smul.fix.i32`, scale != 0, an
   assert in the type legalizer -- an E3.14 candidate).
+- E3.9 (2026-12-25) -- the division i16 signed: SDIV/SREM i16 ->
+  Custom at +eis (otherwise a libcall), LowerDIVREM -> the node
+  `PDP11ISD::DIVREM` -> the pseudo `DIVMOD_rr/ir` (early clobber) ->
+  «mov dividend,Rodd; sxt Reven; div src,Reven» after regalloc; the
+  lever `isIntDivCheap(i16, i1)` on every CPU (the deviation P1/T:
+  the default CPU keeps one libcall per operation, the «(x % C) ==
+  0» crash of E3.8 is gone, the lost «x % -1 = 0» is returned by a
+  target DAGCombine). Tests: `div-eis.ll` (33 functions), `udiv.ll`
+  (12) -- llvm.sdivrem is not an IR intrinsic, two tests, not three;
+  502 RUN lines in 44 tests; the regression 1157 = 1101 + 55 + 1
+  (the PASS names 1099 -> 1101, exactly the two new tests), the
+  extended run 5652 unchanged; 532 056 executed cases, 0 mismatches
+  (also on the user's Debug build, with +eis and on the default CPU
+  alike). The opcode enum: the two new pseudos sort before every
+  non-pseudo -> the MIR-pinned Bcc_cg opcodes of seven old tests
+  renumbered +2 (113 pins, the driver e39-renum.py). Found on the
+  way (all pre-existing): the VLA + call-frames miscompile at -O1+
+  (the owner: the proposed E3.9b), the rotations i16 crash (E3.10),
+  and the known upstream candidate No. 7 re-surfaced through the
+  draft (avoided: the natural alignment on loads from globals).
 
 Details and decisions -- `PDP11.md` sec. 20.
 

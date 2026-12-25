@@ -1770,3 +1770,112 @@
      control lit (V4) undetected by every specialized tool. The FULL lit
      run is the only complete check of the suite; every "X verified by
      tool Y" statement must name the tool's blind spots.
+215. **A pseudo expanded AFTER RA whose expansion WRITES a register that a
+     LATER instruction of the same expansion still READS needs an EARLY
+     CLOBBER def (`Constraints = "@earlyclobber $dst"`)**: for the real
+     instruction all reads precede all writes, so the RA may allocate an
+     operand into the def register; here the expansion wrote the odd lane
+     before the DIV read the divisor (the simulator found it: div_bz, the
+     pair R0:R1, the divisor in R1). LLVM 23 TableGen has no `earlyclobber`
+     dag keyword. And a scan rule: "the register divisor must not lie in
+     the def pair" (the hazard scanner of e33-scan-hazard-all.ps1).
+216. **RegState::Implicit on an EXPLICIT operand moves it behind the
+     implicit operands**: PDP11MCInstLower addresses the source by the
+     DESCRIPTOR's operand number (getNumExplicitOperands - 1) and took
+     $psw. A tied use post-RA is a plain explicit operand
+     (addReg(..., getUndefRegState(false))); the tie flags are set from
+     the descriptor, not by the builder.
+217. **Libcalls for PURE nodes hang off the ENTRY node (ExpandLibCall),
+     not the current chain; the SDag scheduler orders them by data/chain
+     deps only (no physical-register deps for cheap copies)**. With a
+     dynamic alloca the call frame may be set up before the SP update and
+     the call after it: the callee reads its stack arguments from the
+     VLA. -O0 (SourceOrder) is right; the E3.8 simulator passed pair_vla
+     by the scheduler's choice. A REAL MISCOMPILE at -O1+, pre-existing;
+     owner: a dedicated small step (E3.9b, "the VLA and the call frames");
+     the evidence: e39-probe-vla.ll (vla_call..vla_call4).
+218. **The «(x % C) == 0» crash: prepareSREMEqFold builds a rotate BEFORE
+     ops legalization, and ROTL/ROTR i16 have no lowering; SimplifySetCC
+     asks isIntDivCheap with the TYPE OF THE SETCC RESULT (i1), not the
+     operand type** -- a target lever on "x % C" shapes must answer for
+     i1 (and then holds for every width: the i32/i64 «(x % C) == 0»
+     chains lost 7/7/10 libcalls). isIntDivCheap also closes the generic
+     «x % C -> x - (x/C)*C» -- with it the fold «x % -1 = 0» is lost and
+     must be returned by a TARGET combine (PerformDAGCombine), whose case
+     MUST end with `return SDValue();` -- «break;» falls into the
+     SMULO/UMULO tail of this target's PerformDAGCombine and turned every
+     remainder into a multiplication (152 failed runs in the rehearsal).
+219. **llvm.sdivrem is NOT an IR intrinsic (the class of lesson 204)**:
+     the ISD::SDIVREM node arises from DAGCombiner::useDivRem only; a
+     test for "one DIV for quotient + remainder" uses plain sdiv + srem
+     (+ a MIR block) -- and two identical machine pseudos are CSE'd by
+     the DAG even at -O0 (the "both halves in one function" shape).
+220. **FileCheck NOT-only prefixes: a function name ENDING with the
+     excluded text plus a space (div_cdiv -> «.globl div_cdiv ;» =
+     «cdiv ») satisfies a preceding «NOT: div{{ }}»** -- the function is
+     named div_c100. MIR-LABEL blocks must follow the FUNCTION ORDER of
+     the file (FileCheck matches sequentially); a NOT case must name the
+     libcall that is REALLY emitted (the udiv strength reduction emits
+     __udivhi3, not __divhi3).
+221. **The basic DAGCombiner folds of the division (x/1, x/x, x/-1,
+     x/MIN, known-non-negative -> udiv) and useDivRem run at -O0 too**:
+     "at -O0 there is no combiner" is false for these shapes. The
+     simulator's reference must mask negative constants before s16()
+     (lesson 208 again) and its generators must never produce a zero
+     divisor (the argument types "16nz"/"8nz"/"8snz"; the driver's base
+     case asks 0 for every argument: map a divisor 0 to 1).
+222. **DIV on the PDP-11 (SIMH, the J11/11-70 model): V is set only for a
+     zero divisor, -2^31/-1 and a quotient outside 16 bits -- there is NO
+     conservative check of the high word**; «mov a,Rodd; sxt Reven; div
+     b,Reven» is valid for every divisor but 0 and INT16_MIN/-1 (both UB
+     in LLVM). A zero divisor = Unsupported in the simulator, not a
+     mismatch; the flags after DIV are "unknown" (a branch reading them is
+     Unsupported -- the contract "CodeGen never reads the flags of DIV"
+     is checked, not assumed).
+223. **The rehearsal of a step must run the WHOLE suite on a COPY with
+     the renumbered pins (e39-runall.py: every RUN line of every test,
+     the MIR lines included)** -- oldcmp skips the -stop-after lines
+     (lesson 214); the un-renumbered copy is the negative control
+     (exactly the pinned tests fail). A per-test %t is needed even in a
+     private runner: split-file makes a directory, llc -o %t a file
+     (the shared %t of the first runner version made the control counts
+     32/12 instead of 35/9).
+224. **The «rehearsal lit» tool needs the test suite's own conventions
+     (substitutions, per-test temp names, tools by name); llvm-lit cannot
+     run a directory outside the tree (no lit.cfg.py)** -- a private
+     runner reproducing the RUN lines is the practical equivalent. Its
+     directory argument comes FIRST («e39-runall.py <dir> --ctl»).
+225. **PerformDAGCombine of this target = a switch + the SMULO/UMULO
+     tail: a new case that does not fold must «return SDValue();», not
+     «break;»** -- «break» hands the node to the tail (the SREM case
+     became a multiplication). The whole-suite rehearsal on a COPY plus
+     oldcmp caught it in one run: 152 failed runs, 3 old tests changed.
+     A combine added to a target is tested not only by its own probe
+     (r_cm1: «mov #0, R0») but by EVERYTHING that used to work.
+226. **A tool whose «old» side is the control build is valid only BEFORE
+     that build is rebuilt with the new code**: preserve the old tools
+     (e39\ctl38\bin) and give the tool an --old (e39-oldcmp.py) --
+     otherwise the post-build comparison is the new code against itself
+     (a vacuous IDENTICAL). Read the defaults of every comparison tool
+     before writing its line into a recipe.
+227. **A new test that deliberately includes a shape crashing the OLD
+     code fails in EVERY RUN line of its file on the old build
+     («FileCheck error: '<stdin>' is empty» = llc aborted)**: the correct
+     signature of the negative control, not a test defect -- but such a
+     file cannot run on the old build at all.
+228. **A NEW test can re-trigger a KNOWN upstream candidate of the
+     user's build: when writing test IR with explicit alignments,
+     re-read the recorded candidates first (STATE sec. 3.18/4.5)**. The
+     E3.9 draft gave `align 1` to the loads from globals; at -O2 the
+     DAGCombiner refines that alignment and hits the E3.6-era CSE
+     assert `NewLoad.getNode() == N` (DAGCombiner.cpp:21835, upstream
+     candidate No. 7: the refinement does not find the node in the CSE
+     map and creates a duplicate load; reproduces for x86_64 in the same
+     Debug build, NOT in the Release+asserts one) -- the very shape
+     `byte-ops.ll` had carefully avoided. The remedy is the same
+     avoidance: an explicit NATURAL alignment on loads/stores from
+     INFERABLE pointers (globals); loads via unknown pointer arguments
+     keep align 1 (nothing can be inferred, no refinement runs). Lesson
+     150's rule (compile every new test with the user's Debug llc + the
+     verifier BEFORE the stand) is what catches this class; the control
+     build alone cannot see it.

@@ -20,6 +20,9 @@
 // Полное произведение i16 (E3.8): узел MUL_LOHI выбирает C++
 // (selectMulLoHi): входная пара REG_SEQUENCE, форма MUL_PAIR_rr/ir, слова
 // результата — EXTRACT_SUBREG.
+// Деление i16 со знаком (E3.9): узел DIVREM выбирает C++ (selectDivRem):
+// псевдо DIVMOD_rr/ir (результат — пара GR32Pair), слова результата —
+// EXTRACT_SUBREG.
 //
 // Функции с EH-инструкциями (invoke/landingpad) получают честный отказ до
 // построения DAG (E2.7): обработка исключений вне объёма (PDP11.md §14.2),
@@ -133,6 +136,9 @@ private:
 
   /// Полное произведение i16 (E3.8): узел MUL_LOHI → MUL_PAIR_rr/ir.
   void selectMulLoHi(SDNode *N);
+
+  /// Деление i16 со знаком (E3.9): узел DIVREM → DIVMOD_rr/ir.
+  void selectDivRem(SDNode *N);
 
   /// ComplexPattern addr (§9.1): адрес → (mode, base, disp).
   bool SelectAddr(SDValue N, SDValue &Mode, SDValue &Base, SDValue &Disp);
@@ -445,6 +451,49 @@ void PDP11DAGToDAGISel::selectMulLoHi(SDNode *N) {
   CurDAG->RemoveDeadNode(N);
 }
 
+// Деление i16 со знаком (E3.9, §8.3): узел DIVREM → псевдо DIVMOD_rr
+// (делитель — регистр) или DIVMOD_ir (делитель — константа). Результат —
+// ЦЕЛАЯ пара GR32Pair: делимое заносит в нечётный регистр пары (sub_lo)
+// раскрытие псевдо после регаллокации («mov делимое,Rodd; sxt Reven; div
+// src,Reven», PDP11InstrInfo::expandPostRAPseudo) — входной пары, как у
+// MUL_LOHI, и двухадресной связки нет. Частное — sub_hi (чётный регистр R),
+// остаток — sub_lo (R+1).
+//   * слова результата: машинные узлы EXTRACT_SUBREG — только для
+//     используемых значений (урок E3.8: неиспользуемый ISD-узел, созданный
+//     селектором, не выбирается и рвёт планировщик);
+//   * тип значения узла пары — ЛЕГАЛЬНЫЙ MVT::i16 (не i32: так требует
+//     ILP-планировщик SDAG, см. selectMulLoHi; класс vreg — из дескриптора
+//     инструкции);
+//   * делимое-константа («100 / x»): остаётся ISD::Constant — цикл селекции
+//     материализует его формой MOV_ir (шаблон imm), когда до него дойдёт;
+//     делитель-константа — форма с непосредственным операндом (та же APInt
+//     слова i16, что у imm:$src2 формы MUL_ir, E3.7).
+void PDP11DAGToDAGISel::selectDivRem(SDNode *N) {
+  SDLoc dl(N);
+  SDValue A = N->getOperand(0);
+  SDValue B = N->getOperand(1);
+  bool IsImm = isa<ConstantSDNode>(B);
+  if (IsImm)
+    B = CurDAG->getTargetConstant(cast<ConstantSDNode>(B)->getAPIntValue(), dl,
+                                  MVT::i16);
+  SDValue Ops[2] = {A, B};
+  SDValue Pair(CurDAG->getMachineNode(
+                   IsImm ? PDP11::DIVMOD_ir : PDP11::DIVMOD_rr, dl, MVT::i16,
+                   Ops),
+               0);
+  auto Extract = [&](unsigned SubIdx) {
+    SDValue OpsE[2] = {Pair, CurDAG->getTargetConstant(SubIdx, dl, MVT::i32)};
+    return SDValue(CurDAG->getMachineNode(TargetOpcode::EXTRACT_SUBREG, dl,
+                                          MVT::i16, OpsE),
+                   0);
+  };
+  if (N->hasAnyUseOfValue(0))
+    ReplaceUses(SDValue(N, 0), Extract(PDP11::sub_hi));   // частное
+  if (N->hasAnyUseOfValue(1))
+    ReplaceUses(SDValue(N, 1), Extract(PDP11::sub_lo));   // остаток
+  CurDAG->RemoveDeadNode(N);
+}
+
 void PDP11DAGToDAGISel::Select(SDNode *N) {
   // Адресация собирается ComplexPattern'ом addr (SelectAddr выше);
   // индексные загрузки/автоинкремент (§10) — E4. Остальное — шаблоны
@@ -457,6 +506,11 @@ void PDP11DAGToDAGISel::Select(SDNode *N) {
   // Полное произведение i16 (E3.8): пара регистров — C++ (см. выше).
   if (N->getOpcode() == PDP11ISD::MUL_LOHI) {
     selectMulLoHi(N);
+    return;
+  }
+  // Деление i16 со знаком (E3.9): пара регистров — C++ (см. выше).
+  if (N->getOpcode() == PDP11ISD::DIVREM) {
+    selectDivRem(N);
     return;
   }
   SelectCode(N);

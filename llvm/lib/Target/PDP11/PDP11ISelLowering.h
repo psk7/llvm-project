@@ -48,9 +48,11 @@
 //   * операции без инструкций — libcall'ы (E3.1, §11; имена описывает
 //     PDP11SystemLibrary в llvm/include/llvm/IR/RuntimeLibcalls.td):
 //     mul i16 — при +mul Custom: узел PDP11ISD::MUL → формы MUL_rr/
-//     MUL_ir («mul src,Rodd», E3.7), без +mul — LibCall; div/rem i16 —
-//     действие LibCall (генерик строит вызовы сам), i32/i64 div/rem
-//     — генерик по Expand-типу; сдвиги, sdivrem,
+//     MUL_ir («mul src,Rodd», E3.7), без +mul — LibCall; sdiv/srem i16 —
+//     при +eis Custom: узел PDP11ISD::DIVREM → псевдо DIVMOD_rr/ir («mov;
+//     sxt; div src,Reven», E3.9), иначе LibCall; udiv/urem i16 — всегда
+//     LibCall (DIV знаковый); i32/i64 div/rem — генерик по Expand-типу;
+//     сдвиги, udivrem,
 //     подсчёт битов — Custom → makeLibCall; soft-float f32/f64 —
 //     генерик (SoftenFloat) без целевого кода; умножение с переполнением
 //     i32/i64 и i16 без +mul — честный отказ (E3.14);
@@ -114,6 +116,9 @@ public:
   ///     (BRCC_*/SELECT_cg_*);
   ///   * MUL i16 (E3.7): при +mul — целевой узел PDP11ISD::MUL → формы
   ///     MUL_rr/MUL_ir (приёмник — нечётный регистр GR16Odd);
+  ///   * SDIV/SREM i16 (E3.9): при +eis — целевой узел PDP11ISD::DIVREM
+  ///     (значение 0 — частное, 1 — остаток; псевдо DIVMOD_rr/ir — «mov;
+  ///     sxt; div src,Reven»), иначе сюда не попадают (действие LibCall);
   ///   * UMULO/SMULO (E3.8): сюда попадают только i32/i64 и i16 без +mul —
   ///     честный отказ (E3.14); i16 при +mul перехватывает PerformDAGCombine
   ///     до легализации;
@@ -138,8 +143,28 @@ public:
   /// 16-битных операндов и llvm.{s,u}mul.with.overflow.i16 — узел MUL_LOHI
   /// (слова произведения со знаком; у переполнения флаг — сравнение старшего
   /// слова со знаком младшего / с нулём). Вызывается только для узлов из
-  /// setTargetDAGCombine (конструктор).
+  /// setTargetDAGCombine (конструктор). С E3.9 — ещё «x % -1» = 0 (на любом
+  /// CPU): генерический путь «x % C → x − (x/C)·C», дававший эту свёртку,
+  /// закрыт флагом isIntDivCheap.
   SDValue PerformDAGCombine(SDNode *N, DAGCombinerInfo &DCI) const override;
+
+  /// Деление i16 «дешёвое» (E3.9, §8.3) — на ЛЮБОМ CPU: одна команда DIV при
+  /// +eis, иначе один libcall __divhi3/__modhi3 — дешевле генерических
+  /// последовательностей из сдвигов (до E3.10 сдвиги — libcall'ы). По флагу
+  /// DAGCombiner:
+  ///   * НЕ превращает «x / 2^k», «x % 2^k» в сдвиги (BuildSDIVPow2 /
+  ///     BuildSREMPow2 базового класса возвращают сам узел);
+  ///   * объединяет sdiv+srem с общим делителем — и КОНСТАНТНЫМ — в SDIVREM
+  ///     (одна команда DIV / одна пара вызовов);
+  ///   * НЕ строит «x % C → x − (x/C)·C» и проверку делимости «(x % C) == 0»
+  ///     через mul/rotr (TargetLowering::SimplifySetCC): та последовательность
+  ///     на этой цели до E3.10 вообще не выбирается («Cannot select: rotr» —
+  ///     дефект generic-свёртки при C, не равном степени двойки; найден на
+  ///     E3.9), а после E3.10 дороже одного libcall'а / DIV.
+  /// i1 — тип результата setcc: так SimplifySetCC спрашивает о свёртке
+  /// «(x % C) == 0» для операнда любой ширины (для i32/i64: один вызов
+  /// остатка вместо 5-6). Деления i32/i64 с константой флаг не трогает.
+  bool isIntDivCheap(EVT VT, AttributeList Attr) const override;
 
   SDValue LowerGlobalAddress(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerExternalSymbol(SDValue Op, SelectionDAG &DAG) const;
@@ -169,7 +194,9 @@ public:
   ///     __ashrhi3/__lshrhi3 (для i32/i64 тот же вызов строится в
   ///     ReplaceNodeResults — один __ashlsi3/__ashldi3… вместо цепочки
   ///     пословной раскладки);
-  ///   * LowerDIVREM — SDIVREM/UDIVREM i16: sdiv + srem (два вызова);
+  ///   * LowerDIVREM — SDIVREM/UDIVREM i16 (и одиночные SDIV/SREM i16 при
+  ///     +eis): знаковое деление при +eis — узел PDP11ISD::DIVREM (одна
+  ///     команда, E3.9); иначе — sdiv + srem / udiv + urem (два вызова);
   ///   * LowerBitCounting — CTPOP/CTLZ/CTTZ i16: __popcountsi2/__clzsi2;
   ///     cttz — через тождество cttz(x) = ctpop((x − 1) & ~x).
   SDValue LowerShiftLibCall(SDValue Op, SelectionDAG &DAG) const;

@@ -8,7 +8,8 @@
 ;
 ; Механика (журнал §20):
 ;   * mul i16 — действие LibCall без +mul (при +mul — команда MUL, E3.7);
-;     div/rem i16 — действие LibCall (генерик сам строит вызовы);
+;     div/rem i16 — действие LibCall (генерик сам строит вызовы; sdiv/srem
+;     при +eis — команда DIV, E3.9: div-eis.ll; здесь — CPU по умолчанию);
 ;     i32/i64 mul/div/rem — генерик по Expand-типу;
 ;   * сдвиги: Custom → один вызов (__ashlhi3…, __ashlsi3…), кроме сдвига на
 ;     константу, кратную ширине слова — тот генерик раскладывает
@@ -30,8 +31,9 @@
 ; N и все числа ниже — ВОСЬМЕРИЧНЫЕ). Результат — R0 (старшие слова R1…).
 ; Владельцы имён в runtime — §15.2; команды, которые заменят вызовы:
 ; MUL i16 — E3.7 (команда «mul src,Rodd» при +mul/+eis: mul-eis.ll,
-; cpu-vm1g-mul.ll; здесь — CPU по умолчанию, libcall), SDIV/SREM i16 — E3.9,
-; сдвиги — E3.10–E3.12.
+; cpu-vm1g-mul.ll; здесь — CPU по умолчанию, libcall), SDIV/SREM i16 — E3.9
+; (команда «div src,Reven» при +eis: div-eis.ll; udiv/urem — всегда libcall:
+; udiv.ll; здесь — CPU по умолчанию, libcall), сдвиги — E3.10–E3.12.
 ;
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -o - %s | FileCheck %s --check-prefix=CHECK
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -enable-new-pm -o - %s | FileCheck %s --check-prefix=CHECK

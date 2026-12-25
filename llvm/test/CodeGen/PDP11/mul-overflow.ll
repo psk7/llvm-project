@@ -737,7 +737,7 @@ define i16 @ovf_u_ov(i16 %a, i16 %b) nounwind {
 ; MIR-NEXT:  [[V9:%[0-9]+]]:gr16alloc = COPY [[V6]].sub_hi
 ; MIR-NEXT:  [[V10:%[0-9]+]]:gr16alloc = MOV_ir 0, implicit-def dead $psw
 ; MIR-NEXT:  [[V11:%[0-9]+]]:gr16alloc = MOV_ir 1, implicit-def dead $psw
-; MIR-NEXT:  BRCC_rr 389, killed [[V9]], [[V8]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_rr 391, killed [[V9]], [[V8]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
 ; MIR-LABEL: name: ovf_s_ov
 ; MIR:       [[V0:%[0-9]+]]:gr16alloc = COPY $r0
 ; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
@@ -756,12 +756,12 @@ define i16 @ovf_u_ov(i16 %a, i16 %b) nounwind {
 ; MIR-NEXT:  [[V9:%[0-9]+]]:gr16alloc = COPY [[V6]].sub_hi
 ; MIR-NEXT:  [[V10:%[0-9]+]]:gr16alloc = MOV_ir 0, implicit-def dead $psw
 ; MIR-NEXT:  [[V11:%[0-9]+]]:gr16alloc = MOV_ir 1, implicit-def dead $psw
-; MIR-NEXT:  BRCC_rr 389, killed [[V9]], [[V8]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_rr 391, killed [[V9]], [[V8]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
 ; MIR-LABEL: name: ovf_u
 ; MIR:       [[V0:%[0-9]+]]:gr16alloc = COPY $r0
 ; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
 ; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_ir 0, implicit-def dead $psw
-; MIR-NEXT:  BRCC_r 385, [[V1]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 387, [[V1]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
 
 ; Кодировки: mul парой, затем сравнение старшего слова (флаг переполнения).
 ; OBJ: <ovf_s>:

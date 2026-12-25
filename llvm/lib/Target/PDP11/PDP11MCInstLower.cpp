@@ -26,7 +26,11 @@
 //   * форма «регистр + общий операнд» (формат F3; E3.7): MUL_rr/MUL_ir →
 //     «mul <источник>,Rodd» — ведущий регистр (один MCOperand, биты 8-6)
 //     + GenOp источника (биты 5-0); общий хелпер AppendF3 (XOR_rr; далее
-//     DIV/ASH/ASHC — E3.9–E3.12);
+//     ASH/ASHC — E3.12);
+//   * деление (E3.9): DIV_rr/DIV_ir → «div <источник>,Reven» — как полное
+//     произведение (чётный регистр пары-приёмника + GenOp источника);
+//     SXT_r → «sxt R» (однооперандная, приёмник — операнд 0). Формы строит
+//     только раскрытие псевдо DIVMOD (PDP11InstrInfo::expandPostRAPseudo).
 //   * полное произведение (E3.8): MUL_PAIR_rr/MUL_PAIR_ir → «mul <источник>,
 //     Reven» — ведущий регистр ЧЁТНЫЙ регистр пары-приёмника (sub_hi пары
 //     GR32Pair), остальное — как у MUL_rr/MUL_ir.
@@ -262,8 +266,8 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
   // операнда (биты 5-0: регистр, #imm или символ). В MCInst регистр — всегда
   // операнд 0, какой смысл он ни имеет: у XOR это ИСТОЧНИК («xor Rsrc,Rdst»),
   // у MUL — ПРИЁМНИК («mul src,Rdst»). E3.7: хелпер введён для форм
-  // умножения MUL_rr/MUL_ir (XOR_rr переведён на него); DIV/ASH/ASHC
-  // (E3.9–E3.12) добавляются строками.
+  // умножения MUL_rr/MUL_ir (XOR_rr переведён на него); DIV_rr/DIV_ir (E3.9)
+  // идут теми же строками, что MUL_PAIR; ASH/ASHC — E3.12.
   auto AppendF3 = [&OutMI, &AppendGenOpReg, &AppendGenOpImmOrSym](
                       const MachineOperand &RegMO, bool SrcIsImm,
                       const MachineOperand &SrcMO) {
@@ -389,6 +393,8 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
   case PDP11::ADC_r:
   case PDP11::SBC_r:
   case PDP11::TST_r:
+  // SXT_r — «sxt R» (E3.9): приёмник — операнд 0.
+  case PDP11::SXT_r:
     AppendGenOpReg(MI->getOperand(0));
     return;
   default:
@@ -448,16 +454,22 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
   // с ним $src1 — та же пара, в MC не переносится), источник — ПОСЛЕДНИЙ
   // операнд MI: регистр (MUL_PAIR_rr) или #imm (MUL_PAIR_ir).
   case PDP11::MUL_PAIR_rr:
-  case PDP11::MUL_PAIR_ir: {
+  case PDP11::MUL_PAIR_ir:
+  // Деление (E3.9): «div <источник>,Reven» — то же, что полное
+  // произведение: чётный регистр пары-приёмника + GenOp источника
+  // (регистр у DIV_rr, #imm у DIV_ir); формы строит раскрытие DIVMOD.
+  case PDP11::DIV_rr:
+  case PDP11::DIV_ir: {
     Register PairReg = MI->getOperand(0).getReg();
     const TargetRegisterInfo &TRI =
         *MI->getParent()->getParent()->getSubtarget().getRegisterInfo();
     assert(PairReg.isPhysical() &&
            TRI.getSubReg(PairReg.asMCReg(), PDP11::sub_hi) &&
-           "PDP11: MUL_PAIR — приёмник уже физическая пара");
+           "PDP11: MUL_PAIR/DIV — приёмник уже физическая пара");
     MachineOperand EvenMO = MachineOperand::CreateReg(
         TRI.getSubReg(PairReg.asMCReg(), PDP11::sub_hi), false);
-    AppendF3(EvenMO, /*SrcIsImm=*/MI->getOpcode() == PDP11::MUL_PAIR_ir,
+    AppendF3(EvenMO,
+             /*SrcIsImm=*/MIOpc == PDP11::MUL_PAIR_ir || MIOpc == PDP11::DIV_ir,
              MI->getOperand(MI->getNumExplicitOperands() - 1));
     return;
   }

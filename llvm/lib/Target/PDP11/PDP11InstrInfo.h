@@ -15,7 +15,9 @@
 // MOV_rsp («mov Rn,SP»); спилы в стек — MOV_mr/rm по X(SP) (E2.4). Пары
 // GR32Pair (E3.8) — copyPhysReg двумя MOV по словам (sub_hi, sub_lo), спилы
 // пар — псевдо SPILL_PAIR / RELOAD_PAIR (объект 4 байта), раскрываются
-// двумя MOV_mr/rm в expandPostRAPseudo.
+// двумя MOV_mr/rm в expandPostRAPseudo. Деление со знаком (E3.9) — псевдо
+// DIVMOD_rr/ir (результат — пара), раскрывается там же в «MOV делимое,Rodd;
+// SXT Reven; DIV src,Reven» (цепочка по флагу N).
 // Фикс дефекта E2.5: «сравнение + ветвь» — псевдо-терминаторы BRCC_*
 // (Cond = {Bcc, форма сравнения, операнды}); раскрытие перед эмитом —
 // expandCompareBranch (его вызывает PDP11ExpandBRCC).
@@ -61,7 +63,8 @@ public:
       MachineInstr::MIFlag Flags = MachineInstr::NoFlags) const override;
 
   /// Раскрытие псевдоинструкций после регаллокации (E3.8): SPILL_PAIR /
-  /// RELOAD_PAIR — два MOV_mr / MOV_rm по словам объекта пары. false —
+  /// RELOAD_PAIR — два MOV_mr / MOV_rm по словам объекта пары; (E3.9)
+  /// DIVMOD_rr/ir — «MOV делимое,Rodd; SXT Reven; DIV src,Reven». false —
   /// инструкция не такого вида (ничего не менялось).
   bool expandPostRAPseudo(MachineInstr &MI) const override;
 

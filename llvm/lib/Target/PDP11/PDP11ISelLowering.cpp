@@ -72,6 +72,22 @@
 // expandMUL, expandMULO) проверяют isOperationLegalOrCustom и открываются
 // лишь с Custom-действием, а тогда деление на константу пошло бы через mulh
 // и сдвиги-libcall'ы (пересмотр — E3.10, когда сдвиги станут командами).
+// Деление i16 со знаком (E3.9, §8.3): при +eis SDIV/SREM — Custom, узел
+// PDP11ISD::DIVREM (частное — sub_hi пары, остаток — sub_lo) → псевдо
+// DIVMOD_rr/ir («mov делимое,Rodd; sxt Reven; div src,Reven»); без +eis —
+// libcall'ы __divhi3/__modhi3. SDIVREM (DAGCombiner объединяет sdiv+srem с
+// общими операндами) при +eis — тот же узел, одна команда. Деление i16
+// «дешёвое» на любом CPU (isIntDivCheap): одна команда DIV или один libcall
+// вместо генерических сдвиговых / умножательных последовательностей —
+// DAGCombiner не строит их для sdiv/srem с константой (до E3.10 сдвиги —
+// libcall'ы: три вызова вместо одного), объединяет sdiv+srem с константным
+// делителем в SDIVREM и НЕ строит проверку делимости «(x % C) == 0» через
+// mul/rotr (та последовательность до E3.10 не выбирается вовсе — «Cannot
+// select: rotr», дефект generic-свёртки; после E3.10 дороже libcall'а/DIV).
+// udiv/urem — libcall при любом CPU (DIV знаковый); их свёртки
+// («urem x, 2^k → and», «(x u% 2^k) == 0») не зависят от флага. Свёртка
+// «x % -1» = 0, дававшаяся закрытым теперь генерическим путём, возвращена
+// целевым DAGCombine (PerformDAGCombine, SREM).
 //
 //===----------------------------------------------------------------------===//
 
@@ -124,6 +140,14 @@ using namespace llvm;
            ? " требует команду MUL (+mul: -mcpu=vm1g или -mattr=+eis)"
            : " будет реализован на этапе E3.14 (цепочки переноса)") +
       "; см. PDP11-STATE.md §4");
+}
+
+// Субтаргет вне конструктора (E3.9): hasEIS() нужен в LowerDIVREM; субтаргет
+// один на TM (владелец lowering).
+static bool hasEIS(const SelectionDAG &DAG) {
+  return static_cast<const PDP11Subtarget &>(
+             DAG.getMachineFunction().getSubtarget())
+      .hasEIS();
 }
 
 // Сравнение i32/i64 как ЗНАЧЕНИЕ реализовано (E3.5: lowerWideSetcc /
@@ -265,9 +289,12 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
   //     строит узел PDP11ISD::MUL → формы MUL_rr/MUL_ir (E3.7, §8.3; MUL при
   //     +mul есть и без EIS — К1801ВМ1Г); без +mul — LibCall: генерик сам
   //     строит вызов __mulhi3;
-  //   * div/rem i16 — LibCall: генерик сам строит вызовы (__divhi3,
-  //     __modhi3, __udivhi3, __umodhi3). Команды, которые их заменят:
-  //     SDIV/SREM при +eis — E3.9;
+  //   * sdiv/srem i16 — при +eis (субтаргет известен в конструкторе — одна
+  //     субтаргет на TM) команда DIV: действие Custom, LowerDIVREM строит
+  //     узел PDP11ISD::DIVREM → псевдо DIVMOD_rr/ir (E3.9, §8.3); без +eis
+  //     — LibCall; udiv/urem i16 — LibCall при любом CPU (DIV знаковый,
+  //     §8.3): генерик сам строит вызовы (__divhi3, __modhi3, __udivhi3,
+  //     __umodhi3);
   //   * mul/div/rem i32/i64 — без изменений: тип Expand, генерик сам
   //     строит вызовы (__mulsi3, __divdi3…), когда имена описаны (expandMUL
   //     не строит «школьное» умножение из MUL i16: для этого нужны легальные
@@ -276,8 +303,8 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
   //     до легализации (PerformDAGCombine, E3.8: одна MUL вместо __mulsi3).
   setOperationAction(ISD::MUL,  MVT::i16,
                      STI.hasMUL() ? Custom : LibCall);
-  setOperationAction(ISD::SDIV, MVT::i16, LibCall);
-  setOperationAction(ISD::SREM, MVT::i16, LibCall);
+  setOperationAction(ISD::SDIV, MVT::i16, STI.hasEIS() ? Custom : LibCall);
+  setOperationAction(ISD::SREM, MVT::i16, STI.hasEIS() ? Custom : LibCall);
   setOperationAction(ISD::UDIV, MVT::i16, LibCall);
   setOperationAction(ISD::UREM, MVT::i16, LibCall);
   // Полное произведение i16 (E3.8) — ЦЕЛЕВОЙ узел MUL_LOHI, а ISD-узлы
@@ -292,6 +319,9 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
                      MVT::i16, Expand);
   if (STI.hasMUL())
     setTargetDAGCombine({ISD::MUL, ISD::SMULO, ISD::UMULO});
+  // «x % -1» = 0 — целевой DAGCombine (E3.9: генерический путь «x % C → x −
+  // (x/C)·C», дававший эту свёртку, закрыт флагом isIntDivCheap ниже).
+  setTargetDAGCombine({ISD::SREM});
   // Сдвиги: у скалярных SHL/SRA/SRL нет generic-libcall'а (действие
   // LibCall оставляет узел нелегальным, Expand — assert), поэтому Custom →
   // makeLibCall: i16 — __ashlhi3…; i32/i64 (ReplaceNodeResults) — один
@@ -313,9 +343,11 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
       {ISD::CTPOP, ISD::CTLZ, ISD::CTLZ_ZERO_POISON, ISD::CTTZ,
        ISD::CTTZ_ZERO_POISON},
       {MVT::i32, MVT::i64}, Custom);
-  // sdivrem/udivrem i16 — Custom → sdiv + srem (два вызова; один DIV при
-  // +eis — E3.9): с умолчанием Legal DAGCombiner объединяет sdiv+srem в
-  // узел, который нечем раскрыть.
+  // sdivrem/udivrem i16 — Custom (с умолчанием Legal DAGCombiner объединяет
+  // sdiv+srem с общим РЕГИСТРОВЫМ делителем в узел, который нечем раскрыть):
+  // при +eis sdivrem — узел DIVREM, одна команда DIV (E3.9); иначе
+  // (udivrem всегда; sdivrem без +eis) — sdiv + srem / udiv + urem (два
+  // вызова), LowerDIVREM.
   setOperationAction({ISD::SDIVREM, ISD::UDIVREM}, MVT::i16, Custom);
   // Умножение с переполнением (llvm.{s,u}mul.with.overflow): generic для
   // i16 без MUL раскладывает по нелегальным i8-половинам, для i32/i64 —
@@ -1025,6 +1057,17 @@ SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
            "PDP11: Custom-действие MUL — только i16");
     return DAG.getNode(PDP11ISD::MUL, SDLoc(Op), Op.getValueType(),
                        Op.getOperand(0), Op.getOperand(1));
+  case ISD::SDIV:
+  case ISD::SREM:
+    // i16 при +eis (Custom-действие — только тогда узел сюда попадает):
+    // целевой узел PDP11ISD::DIVREM (E3.9, §8.3), значение 0 — частное,
+    // 1 — остаток; второе значение мертво. Генерические свёртки DAGCombiner
+    // (x/1, x/x; x/−1 → 0−x; x/MIN → select; известные неотрицательные
+    // операнды → udiv) происходят ДО действия; деление на константу — в т.ч.
+    // степень двойки — остаётся делением (isIntDivCheap ниже).
+    assert(Op.getValueType() == MVT::i16 &&
+           "PDP11: Custom-действие SDIV/SREM — только i16");
+    return LowerDIVREM(Op, DAG).getValue(Op.getOpcode() == ISD::SREM);
   case ISD::SDIVREM:
   case ISD::UDIVREM:
     if (Op.getOperand(0).getValueType() == MVT::i16)
@@ -1723,6 +1766,17 @@ SDValue PDP11TargetLowering::PerformDAGCombine(SDNode *N,
   switch (N->getOpcode()) {
   case ISD::MUL:
     return combineWideMul(N, DAG);
+  case ISD::SREM:
+    // «x % -1» = 0 (E3.9): генерический путь «x % C → x − (x/C)·C», дававший
+    // эту свёртку, закрыт флагом isIntDivCheap (иначе — вызов __modhi3 или
+    // команда DIV); «x % 1» = 0 генерик сворачивает и сам.
+    if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(1)))
+      if (C->isAllOnes())
+        return DAG.getConstant(0, SDLoc(N), N->getValueType(0));
+    // Именно return, а не break: после switch идёт хвост SMULO/UMULO
+    // (E3.8) — «break» отдал бы ему узел SREM (репетиция E3.9: деления
+    // стали умножениями).
+    return SDValue();
   case ISD::SMULO:
   case ISD::UMULO:
     break;
@@ -2596,12 +2650,30 @@ SDValue PDP11TargetLowering::LowerShiftLibCall(SDValue Op,
       .first;
 }
 
-// sdivrem/udivrem i16 — узел с двумя результатами (DAGCombiner объединяет
-// sdiv и srem с общими операндами): MERGE_VALUES(sdiv, srem), каждый
-// легализуется действием LibCall. Один DIV при +eis — E3.9.
+// Деление i16 (E3.1; E3.9 — команда при +eis). Сюда приходят:
+//   * sdivrem/udivrem i16 (Custom при любом CPU): DAGCombiner объединяет
+//     sdiv и srem с общими операндами в ОДИН узел;
+//   * одиночные sdiv/srem i16 при +eis (LowerOperation).
+// Знаковое деление при +eis — целевой узел PDP11ISD::DIVREM (§8.3): значение
+// 0 — частное (sub_hi пары GR32Pair, чётный регистр), значение 1 — остаток
+// (sub_lo, R+1); селектор строит псевдо DIVMOD_rr/ir (одна команда; у
+// одиночного узла второе значение мертво — два одинаковых псевдо сливаются
+// CSE машинных узлов, поэтому «x/c + x%c» — тоже одна команда и на -O0).
+// Иначе (udivrem всегда: DIV знаковый; sdivrem без +eis) — MERGE_VALUES(sdiv,
+// srem), каждый легализуется действием LibCall (два вызова).
 SDValue
 PDP11TargetLowering::LowerDIVREM(SDValue Op, SelectionDAG &DAG) const {
-  bool IsSigned = Op.getOpcode() == ISD::SDIVREM;
+  const unsigned Opc = Op.getOpcode();
+  const bool IsSigned = Opc == ISD::SDIVREM || Opc == ISD::SDIV ||
+                        Opc == ISD::SREM;
+  const bool IsSingle = Opc == ISD::SDIV || Opc == ISD::SREM;
+  if (IsSigned && hasEIS(DAG))
+    return DAG.getNode(PDP11ISD::DIVREM, SDLoc(Op),
+                       DAG.getVTList(MVT::i16, MVT::i16), Op.getOperand(0),
+                       Op.getOperand(1));
+  // Одиночные sdiv/srem имеют Custom-действие только при +eis (конструктор)
+  // — сюда они без +eis не попадают.
+  assert(!IsSingle && "PDP11: одиночные sdiv/srem i16 — Custom только при +eis");
   SDValue Ops[2] = {Op.getOperand(0), Op.getOperand(1)};
   SDValue Div = DAG.getNode(IsSigned ? ISD::SDIV : ISD::UDIV, SDLoc(Op),
                             MVT::i16, Ops);
@@ -2609,6 +2681,34 @@ PDP11TargetLowering::LowerDIVREM(SDValue Op, SelectionDAG &DAG) const {
                             MVT::i16, Ops);
   SDLoc dl(Op);
   return DAG.getMergeValues({Div, Rem}, dl);
+}
+
+// Деление i16 «дешёвое» (E3.9, §8.3) — на любом CPU: одна команда DIV при
+// +eis, иначе один libcall __divhi3/__modhi3. Флаг читает только
+// DAGCombiner (и TTI-хук preferToKeepConstantsAttached для InstCombine):
+// (1) «x / 2^k», «x % 2^k» НЕ заменяются сдвигами (BuildSDIVPow2 /
+//     BuildSREMPow2 базового класса возвращают сам узел) — до E3.10 сдвиги
+//     libcall'ами, и генерик строил три вызова вместо одного;
+// (2) sdiv+srem объединяются в SDIVREM и при КОНСТАНТНОМ делителе;
+// (3) «x % C → x − (x/C)·C» не строится;
+// (4) проверка делимости «(x % C) == 0» НЕ строится через mul/rotr
+//     (TargetLowering::SimplifySetCC): на этой цели та последовательность до
+//     E3.10 вообще не выбирается — «Cannot select: i16 = rotr» при C, не
+//     равном степени двойки (дефект generic-свёртки, найден на E3.9:
+//     «n % 10 == 0» падало на всех уровнях и обоих CPU), а после E3.10 она
+//     дороже одного libcall'а / DIV.
+// Деления i32/i64 с константой — как было (их деления — libcall'ы по
+// Expand-типу); меняется только проверка делимости «(x % C) == 0» — через
+// тип результата setcc (i1): один вызов остатка вместо 5-6.
+// Кандидат E3.10+/E4: «(x % 2^k) == 0» → BIT (сейчас — libcall/DIV).
+bool PDP11TargetLowering::isIntDivCheap(EVT VT, AttributeList Attr) const {
+  // i1 — тип результата setcc: так SimplifySetCC спрашивает о свёртке
+  // «(x % C) == 0» для ОПЕРАНДА ЛЮБОЙ ширины. Для i32/i64 та свёртка
+  // работала (ротация раскрывается по словам), но стоила 5-6 libcall'ов;
+  // с флагом — один __modsi3/__moddi3 и сравнение. Для i16 она не
+  // работала вовсе (см. выше). Деление i32/i64 с константой (DAGCombiner
+  // visitSDIVLike) флаг НЕ трогает: там он спрашивается с типом операнда.
+  return VT == MVT::i16 || VT == MVT::i1;
 }
 
 // Подсчёт битов i16: имён для 16-битного типа нет, аргумент libcall'а —

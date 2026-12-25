@@ -20,37 +20,43 @@
 > names `PDP11-STATE.md` or the target `README.md` as the file to update, the
 > `-EN` file is meant.
 >
-> Checkpoint updated: **2026-12-25 -- E3.8 DONE: THE REGISTER PAIRS
-> GR32Pair: THE INFRASTRUCTURE + THE FULL PRODUCT OF i16 (target code
-> only: 9 files by e38-apply.py +567/-56 and the MIR-pinned Bcc_cg
-> opcodes of five OLD tests renumbered +2 by the second driver
-> e38-renum.py, 109 pins -- the two new spill/reload pseudos sort in
-> the opcode enum BEFORE every non-pseudo, so every non-pseudo opcode
-> shifted; the plan's F25 "the Bcc codes are unchanged" was wrong, the
-> control lit caught it; with +mul/+eis `mul i32/i64` of two 16-bit
-> operands (sext/anyext/zext from <= i16, sextload/zextload/anyext
-> load, a constant) -> the node PDP11ISD::MUL_LOHI (two i16 results
-> lo/hi) -> MUL_PAIR_rr/ir (GR32Pair tied; the pair is built by the
-> C++ selector as MACHINE nodes: REG_SEQUENCE + EXTRACT_SUBREG, the VT
-> i16) -> «mul src,Reven»: the even register the high word, R+1 the
-> low one; the high half signed and corrected-unsigned, the whole
-> i32/i64 product (the i64 upper words = the SIGN EXTENSION of hi --
-> a real codegen bug found by the simulator in the rehearsal, fixed
-> before the tree was touched), llvm.{s,u}mul.with.overflow.i16 (the
-> flag a setcc; without +mul an honest fatal with the NEW message,
-> unsupported.ll updated; i32/i64 mulo -> E3.14); the pairs'
-> infrastructure: copyPhysReg by words, ONE spill/reload pseudo per
-> access (SPILL_PAIR/RELOAD_PAIR -> expandPostRAPseudo); NO
-> legalization-action changes -- a TARGET DAGCombine (ISD::MUL/SMULO/
-> UMULO at hasMUL) is the only way to the instruction: Custom for the
-> ISD mulh nodes would have opened their generic creators (the mulh
-> division chains with shift libcalls, the schoolbook mul i32/i64) --
-> a regression; a small gain beyond the sketch: `trunc ((long)a *
-> (long)b)` is one MUL (was a __mulsi3 call: DAGCombiner hides the
-> sexts in any_extend). The code and the tests are in the working
-> tree, awaiting the user's commit "PDP11 E3.8" (the base is
-> 354110a69028 "PDP11 E3.7").
-> Done before: E3.7 COMMITTED 354110a69028 ("PDP11 E3.7", 2026-12-24;
+> Checkpoint updated: **2026-12-25 -- E3.9 DONE: THE DIVISION i16:
+> DIV AND SDIVREM AT +eis (target code only: 10 files by e39-apply.py
+> +409/-38 and the MIR-pinned Bcc_cg opcodes of SEVEN old tests
+> renumbered +2 by the second driver e39-renum.py, 113 pins -- the two
+> new pseudos DIVMOD_ir/DIVMOD_rr sort in the opcode enum BEFORE every
+> non-pseudo; sdiv/srem i16 with +eis -> the node PDP11ISD::DIVREM ->
+> the pseudo DIVMOD_rr/ir -> «mov dividend,Rodd; sxt Reven; div
+> src,Reven» AFTER regalloc (the quotient in the EVEN register, the
+> remainder in the odd one; DIVMOD_rr carries an early clobber -- the
+> RA could put the DIVISOR into the def pair and the expansion's first
+> MOV destroyed it: a real codegen bug of the rehearsal, found by the
+> simulator); udiv/urem i16 -- always libcalls (DIV is signed). THE
+> LEVER (a deviation from the sketch's letter, the decision P1):
+> isIntDivCheap(i16, i1) on EVERY CPU -- with it DAGCombiner keeps the
+> division a division: at +eis everything signed is the DIV incl. «x /
+> 2^k» and both halves with a constant divisor (one DIV); on the
+> default CPU one libcall per operation instead of the 2-7-libcall
+> mul/shift chains; the PRE-EXISTING E3.8 crash on «(x % C) == 0»
+> («Cannot select: i16 = rotr», both CPUs, ALL levels) is GONE (the
+> fold is closed for every width), and the lost generic «x % -1 = 0»
+> is returned by a TARGET DAGCombine (SREM; its case MUST end with
+> `return SDValue();` -- «break;» falls into the SMULO/UMULO tail and
+> had turned every remainder into a multiplication in the rehearsal);
+> udiv/urem and the i32/i64 divisions are untouched. Tests:
+> div-eis.ll (33 functions, 24 RUN lines), udiv.ll (12 functions, 21
+> RUN lines) -- TWO, not three: llvm.sdivrem is NOT an IR intrinsic
+> (the class of lesson 204). Found on the way (all pre-existing, with
+> evidence on the control build): the VLA + call-frames MISCOMPILE at
+> -O1+ (the owner: the proposed E3.9b, sec. 4.5), the rotations i16
+> crash (E3.10), and the KNOWN upstream candidate No. 7 (sec. 3.18)
+> re-surfaced through the first draft of div-eis.ll (loads from
+> globals with an explicit align 1) -- the loads now carry the natural
+> alignment, as `byte-ops.ll` avoids the shape. The code and the tests
+> are in the working tree, awaiting the user's commit "PDP11 E3.9"
+> (the base is 0323c0d10f9f "PDP11 E3.8").
+> Done before: E3.8 COMMITTED 0323c0d10f9f ("PDP11 E3.8", 2026-12-25;
+> results -- sec. 3.20), E3.7 COMMITTED 354110a69028 ("PDP11 E3.7", 2026-12-24;
 > results -- sec. 3.19), E3.6 COMMITTED 48fa4cf5fed0 ("PDP11 E3.6", 2026-12-23;
 > results -- sec. 3.18), E3.5 COMMITTED 7978390b8b70 ("PDP11 E3.5", 2026-12-22;
 > results -- sec. 3.17), E3.4 COMMITTED 48d3b309756b ("PDP11 E3.4", 2026-12-22;
@@ -62,7 +68,9 @@
 > 0fb9d1062821 (multiword ADD/SUB i32/i64: ADD/ADC and SUB/SBC chains),
 > E3.2 -- a32153213dd8, E3.1 -- 47bbdb45fbf2, STAGE E2 -- 88a2c92d6110, the
 > English working documents -- 04572b6c8ae2; the next step -- only on the
-> user's explicit instruction (the plan: E3.9, the division i16).**
+> user's explicit instruction (the plan: E3.9b, the VLA and the call
+> frames -- the owner of the miscompile found by the E3.9 simulator;
+> then E3.10, the shifts and the rotations).**
 >
 > State: closed are E0 (architecture registration), E1 (MC layer) and E2
 > (minimal CodeGen: i16, calls, frame, load/store, branching -- both llc
@@ -90,9 +98,14 @@
 > product of two 16-bit operands and
 > llvm.{s,u}mul.with.overflow.i16; the pairs: allocation, copies,
 > one-pseudo spills/reloads; without the feature an honest fatal with
-> the new message; mul i32/i64 of WIDER operands stay libcalls).
-> CodeGen/PDP11 -- 42 tests, 457 RUN lines;
-> regression over the 9 standard paths -- 1155 tests, 0 failures; the
+> the new message; mul i32/i64 of WIDER operands stay libcalls);
+> E3.9 -- the signed division i16: with +eis «mov a,Rodd; sxt Reven;
+> div src,Reven» (the quotient in the even register, the remainder
+> in the odd one; the pseudo expanded after regalloc, early clobber);
+> udiv/urem -- always libcalls; the lever isIntDivCheap(i16, i1) +
+> the target SREM combine.
+> CodeGen/PDP11 -- 44 tests, 502 RUN lines;
+> regression over the 9 standard paths -- 1157 tests, 0 failures; the
 > extended run -- 5652, 0 failures. What has been built and how it is
 > arranged -- sec. 3 (E3.1 -- sec. 3.8, E3.2 -- sec. 3.9, E3.3 -- sec. 3.10,
 > the E2.5 fix -- sec. 3.11, the fix of defect (a) -- sec. 3.12, the fix of
@@ -105,7 +118,7 @@
 > 81-90 -- E3.1, 91-99 -- E3.2, 100-110 -- E3.3, 111-120 -- the E2.5 fix,
 > 121-128 -- the fix of defect (a), 129-138 -- the fix of defect (b), 139-141
 > -- the preparation and the fix of defect (c), 142-150 -- E3.4, 151-159 -- E3.5,
-> 160-176 -- E3.6, 177-194 -- E3.7, 195-214 -- E3.8);
+> 160-176 -- E3.6, 177-194 -- E3.7, 195-214 -- E3.8, 215-228 -- E3.9);
 > environment and scripts --
 > sec. 1 and sec. 6 (the control build was rebuilt on R: after the F:
 > crash, and repaired on 2026-12-23 after the TEMP cleanup of Windows). The
@@ -210,8 +223,8 @@ after the F: crash)
   FileCheck/not/split-file/count, llvm-{readobj,readelf,objdump,nm,size,objcopy,
   strip,ar,dwarfdump,symbolizer}, obj2yaml/yaml2obj
 
-**Mandatory regression for every step -- 9 standard paths** (at E3.8:
-1155 tests = 1099 PASS + 55 Unsupported + 1 XFAIL (E3.8 adds two CodeGen
+**Mandatory regression for every step -- 9 standard paths** (at E3.9:
+1157 tests = 1101 PASS + 55 Unsupported + 1 XFAIL (E3.9 adds two CodeGen
 FILES +47 RUN lines -- 410 -> 457 RUN lines of CodeGen/PDP11; MC/PDP11
 and MC/Disassembler unchanged); at E3.7:
 1153 tests = 1097 PASS + 55 Unsupported + 1 XFAIL (E3.7 adds three
@@ -234,20 +247,20 @@ fix: 1142 = 1086 + 55 + 1; at E3.3 it was 1141 =
 way; Unsupported/XFAIL
 are target-independent, the pre-existing ones;
 the list of Unsupported by name is in the log with `--show-unsupported`, the
-baseline is `R:\etc\temp\opencode\e38.log` (the previous one -- `e37.log`;
+baseline is `R:\etc\temp\opencode\e39.log` (the previous one -- `e38.log`;
 name comparison --
 `e33-regcmp.ps1 -Base <baseline> -Now <log>` -- its "unsupported names"
 line works, its "pass lines" part is a no-op that ends with a harmless
 `Compare-Object` error on the empty lists; the built-in name comparison in
 `e32-reg9.ps1` does not work either -- it prints base=0/now=0, use only its
-summary; THE NAMES of the PASSING tests -- since E3.8:
-`powershell -File R:\etc\temp\opencode\e38\e38-regv.ps1 -Tag <t> -Base
+summary; THE NAMES of the PASSING tests -- since E3.9:
+`powershell -File R:\etc\temp\opencode\e39\e39-regv.ps1 -Tag <t> -Base
 <the -v base log of the previous step>` (a second run of the 9 paths with
-lit -v; the -sv logs carry no per-test lines -- lesson 191; the E3.8 base
-is `R:\etc\temp\opencode\e38v-base.log`, 1097 names): PASS names 1097 ->
-1099, differences = exactly the two new tests, "REGV: OK");
+lit -v; the -sv logs carry no per-test lines -- lesson 191; the E3.9 base
+is `R:\etc\temp\opencode\e39v-base.log`, 1099 names): PASS names 1099 ->
+1101, differences = exactly the two new tests, "REGV: OK");
 the extended run -- `fixa-ext.ps1 -Tag <t>` (the paths:
-`e31-ext-paths.txt`; at E3.8: 5652 = 5634 + 3 + 15, UNCHANGED);
+`e31-ext-paths.txt`; at E3.9: 5652 = 5634 + 3 + 15, UNCHANGED);
 the 9-path run itself -- `powershell -File R:\etc\temp\opencode\e32-reg9.ps1 -Tag
 <log name> -Base <baseline>`):
 ```powershell
@@ -2255,6 +2268,150 @@ opcodes +2); the code is in the tree, awaiting the user's commit
   `e38-ext.log` and `e38v.log` (the PASS names) = the regression
   baselines; the tools -- sec. 6, the `e38-*` block.
 
+### 3.21 Results of E3.9 -- the division i16: DIV and SDIVREM at +eis
+(what has been built)
+
+Done 2026-12-25 (the preparation record
+`R:\etc\temp\opencode\e39\e39-plan.md`, the operational one
+`e39-progress.md`; THE SOURCE OF TRUTH of the edits: the driver
+`e39-apply.py` + the spec modules `e39-x-*.py` (10 target files,
++409/-38; the eleventh file is `libcalls.ll` -- HEADER COMMENTS only)
+and the SECOND driver `e39-renum.py` (seven old tests, the MIR-pinned
+Bcc_cg opcodes +2, 113 pins); the code is in the tree, awaiting the
+user's commit "PDP11 E3.9").
+
+- **The actions and the node.** SDIV/SREM i16 -> STI.hasEIS() ?
+  Custom : LibCall; SDIVREM/UDIVREM i16 stay Custom (E3.1).
+  LowerDIVREM (the signed cases): with +eis -> the node
+  `PDP11ISD::DIVREM` (two i16 results: value 0 = the quotient ->
+  sub_hi, the EVEN register; value 1 = the remainder -> sub_lo, R+1);
+  SDIVREM without +eis -> MERGE_VALUES(sdiv, srem) = two libcalls, as
+  before; UDIVREM always (DIV is signed). LowerOperation: the new
+  cases ISD::SDIV / ISD::SREM -> LowerDIVREM(Op).getValue(0|1).
+  INT16_MIN / -1 and a zero divisor are UB in LLVM (V=1 on the
+  hardware): no handling; the simulator models V honestly and its
+  generators never produce them (the types "16nz"/"8nz"/"8snz").
+- **The lever (P1, a deviation from the sketch's letter).**
+  `isIntDivCheap(VT)` = VT == i16 || VT == i1 on EVERY CPU (the i1 is
+  MANDATORY: SimplifySetCC passes the SETCC RESULT type, and with it
+  the fold «(x % C) == 0» is closed for every operand width). Effects:
+  at +eis EVERY signed division/remainder is the DIV (DAGCombiner
+  keeps «x / 2^k» a division instead of building the shift chain
+  before legalization; both halves with a constant divisor are one
+  DIV); on the default CPU ONE libcall per operation instead of the
+  2-7-libcall chains (a change of the E3.8 default-CPU code -- the
+  point of "otherwise a libcall", no old test divides by a constant);
+  the PRE-EXISTING E3.8 crash on «(x % C) == 0» («Cannot select: i16
+  = rotr», both CPUs, ALL levels -- prepareSREMEqFold builds a rotate
+  before ops legalization and ROTL/ROTR i16 have no lowering) is GONE,
+  and the i32/i64 «(x % C) == 0» chains lost 7/7/10 libcalls. The
+  price: the generic folds «x % -1 = 0» and «x % C -> x - (x/C)*C»
+  are closed -- the first is returned by the TARGET DAGCombine
+  (`setTargetDAGCombine({ISD::SREM})`; the case MUST end with
+  `return SDValue();` -- a `break;` falls into the SMULO/UMULO tail of
+  PerformDAGCombine and had turned every remainder into a
+  multiplication in the rehearsal: 152 failed runs, three old tests
+  changed -- caught by the whole-suite rehearsal on a COPY);
+  udiv/urem and the i32/i64 divisions are untouched.
+- **The selection and the expansion.** `selectDivRem`: the machine
+  pseudo DIVMOD_rr / DIVMOD_ir (the immediate = the i16 APInt; the
+  dividend may stay a Constant -- the selection loop materializes
+  it), the pair built as MACHINE nodes (REG_SEQUENCE; EXTRACT_SUBREG
+  of sub_hi/sub_lo only for the used words; the value type MVT::i16
+  -- the ILP scheduler, the E3.8 canon), no pattern. DIVMOD_rr
+  carries `Constraints = "@earlyclobber $dst"` -- a REAL codegen bug
+  of the first rehearsal, found by the simulator: without it the RA
+  may allocate the DIVISOR into the def pair, and the expansion's
+  first instruction (the MOV into the odd lane) destroys it (div_bz:
+  the pair R0:R1, the divisor in R1; the hazard scanner got the rule
+  "the register divisor must not lie in the pair"). The expansion is
+  in expandPostRAPseudo -- AFTER RA, not the sketch's FinalizeISel
+  custom inserter: only there is the chain «MOV -> SXT by the flag N»
+  unbreakable (no RA spills/copies can get between them):
+  «mov dividend,Rodd» -> «sxt Reven» (Uses = [PSW]) -> «div
+  divisor,Reven» / «div #imm,Reven» (the real forms DIV_rr/DIV_ir;
+  the tied use of DIV is a PLAIN explicit operand -- RegState::
+  Implicit would move it behind $psw and break MCInstLower's operand
+  numbering). Sizes: DIVMOD_rr/ir 6/8, DIV_rr/ir 2/4, SXT_r 2. The
+  canonical DIV/SXT got their CodeGenToMC rows (PDP11MCRel); the
+  simulator models SXT by N and DIV per the SIMH J11/11-70 semantics
+  (V only for a zero divisor, -2^31/-1 and a 16-bit-overflowing
+  quotient -- no conservative high-word check: «mov; sxt; div» is
+  valid for every divisor but 0 and INT16_MIN/-1).
+- **The pre-existing defects found (all with evidence on the control
+  build; none is E3.9's doing).** (a) the VLA + call frames
+  MISCOMPILE at -O1+ (found by the simulator: div_vla, a = 0x7c6b, b
+  = 0x8000 -> got 0, want 31851): libcalls for PURE nodes chain from
+  the ENTRY node; with a dynamic alloca the scheduler may set up the
+  call frame BEFORE the SP update and put the CALL after it -- the
+  callee reads its stack arguments from the VLA (the evidence:
+  e39-probe-vla.ll; -O0 SourceOrder is right; the OWNER: the proposed
+  E3.9b, sec. 4.5 -- the user's decision P2); (b) the rotations i16
+  crash («Cannot select: i16 = rotl»; llvm.fshl.i16 and the idiom
+  «or (shl x,1), (lshr x,15)»; the owner E3.10); (c) the known
+  upstream candidate No. 7 (the alignment-refinement CSE assert,
+  sec. 3.18) re-surfaced through the first draft of div-eis.ll (the
+  loads from globals carried an explicit align 1) -- the loads now
+  carry the natural alignment, as `byte-ops.ll` avoids the shape;
+  the trigger needs no division at all (one load + ret).
+- **The tests.** Two NEW files: `div-eis.ll` (33 functions, 24 RUN
+  lines: both pipelines x -O0/-O2 with -verify-machineinstrs, the
+  double syntax check, MIR after ISel in both pipelines -- the
+  pseudo prints «early-clobber %N:gr32pair», OBJ bytes + the
+  relocation names, the diff-based equivalence -mcpu=vm1g == the
+  default CPU (vm1g has no DIV), the DEF/NOW NOT-only prefixes) and
+  `udiv.ll` (12 functions, 21 RUN lines: the same template + the
+  equivalence +eis == the default CPU). The two independent result
+  moves after the DIV (divrem_rr / divrem_c3 / div_fp, both halves
+  live) are pinned ORDER-AGNOSTICALLY (CHECK-DAG: the user's Debug
+  and the control builds order them differently at -O0, the class of
+  the E3.7 D-9 / E3.8 R2 scheduler remedies; -O2 is byte-identical);
+  the OBJ chunk of divrem_rr stops at the DIV. NO sdivrem.ll:
+  llvm.sdivrem is NOT an IR intrinsic (the class of lesson 204) --
+  «both halves in one function» is the divrem_rr function + the MIR
+  block; two identical machine pseudos are CSE'd by the DAG even at
+  -O0. `libcalls.ll` got the header comments only. The opcode enum:
+  the two new pseudos sort before every non-pseudo (DIVMOD_ir = 332,
+  DIVMOD_rr = 333) -> the MIR-pinned Bcc_cg opcodes of SEVEN old
+  tests renumbered +2 (113 pins: i32.ll 39, i64.ll 60, mul-eis.ll 1,
+  mul-overflow.ll 3, mul-pair.ll 1, select-call.ll 7,
+  sink-select-crash.ll 2).
+- **Verification.** The control build: 47 steps, 0 warnings. The
+  matrices (158 probes x {O0,O2} x {leg,npm}): 632 runs, 56 failed on
+  the default CPU / 16 at +eis -- exactly the rehearsal's (the 40
+  honest mul-overflow fatals + the 8 known generic smul-fix crashes +
+  the 8 rotations; the 12 «(x % C) == 0» crash runs of BEFORE are
+  GONE); every unchanged probe byte-identical (576/576, 616/616); the
+  old tests IDENTICAL against the preserved E3.8 tools (123 variants,
+  117 identical, 6 both-fail; e39\ctl38\bin -- lesson 226); -O1/-O3:
+  660 runs, 24 failed (the 6 known probes), 159 round-trips (0 bad),
+  hazards 0. lit: CodeGen/PDP11 44/44 (502 RUN lines), MC/PDP11
+  30/30, MC/Disassembler/PDP11 4/4; the 9 paths 1157 = 1101 PASS + 55
+  Unsupported + 1 XFAIL, the PASS names 1099 -> 1101 (exactly
+  div-eis.ll, udiv.ll); the extended run 5652 = 5634 + 3 + 15
+  unchanged; the asm of every old test byte-identical per function
+  (144 variants); the sweep 234 runs / 78 round-trips, 0 failures;
+  the hazard scan 234/0 (the scanner got the two division rules:
+  the chain mov->sxt->div adjacent, one pair; the register divisor
+  outside the pair). The negative control of the deliberate lines:
+  25 cases, ALL OK (the files restored byte-identically). The
+  simulator (e39-sim.py): 532 056 executed cases (193 504 x 2 +
+  72 524 x 2, +eis and the default CPU alike), 0 mismatches. The
+  user's Debug build: 40 steps, 0 warnings; the direct compiles of
+  the two files x {O0,O2} x both pipelines x both CPUs with the
+  verifier: 16/16 green (with the first draft's align-1 loads
+  div-eis.ll -O2 had hit the upstream candidate No. 7 -- the fix is
+  the natural alignment, the generated code is UNCHANGED);
+  PHASE2 of the stand: 160 variants = 40 non-split-file tests x 4, both refuse 8
+  (musttail x4 + mul-overflow x4), 152 compared = 144 byte-identical
+  (136 old + the 8 new variants of div-eis.ll/udiv.ll) + 8 known
+  diffs..
+- The outputs `R:\etc\temp\opencode\e27-replay-e39\` = the asm
+  baseline for the next step; `e39.log`, `e39-ext.log` and
+  `e39v.log` (the PASS names) = the regression baselines; the tools
+  -- sec. 6, the `e39-*` block.
+
+
 ---
 
 ## 4. E3 STAGE PLAN - types i1/i8/i32/i64, shifts, multiplication/division, multiword comparisons
@@ -2946,6 +3103,18 @@ sec. 1.4 item 6): SMUL_LOHI/MULHS/MULHU i16.
 **Follow-up work:** sdiv/srem i16 with +eis -> `MOV a,Rodd; SXT Even; DIV
 b,Even` (the quotient is in the even register, the remainder in the odd one,
 spec sec. 8.3); otherwise, and udiv/urem -- a libcall.
+
+**STATUS (2026-12-25): DONE -- sec. 3.21.** The deviations from this
+letter: (1) the lever is `isIntDivCheap(i16, i1)` on EVERY CPU, not
+the hooks BuildSDIVPow2/BuildSREMPow2 gated at +eis (the decision P1,
+variant T: the default CPU keeps ONE libcall per operation, the
+«(x % C) == 0» crash is gone on all CPUs; at +eis the same DIV in both
+variants); (2) TWO tests, not three: llvm.sdivrem is NOT an IR
+intrinsic -- the sketch's sdivrem.ll is impossible as written, the
+"one DIV for both halves" intent is covered by divrem_rr + the MIR
+block; (3) the custom inserter of the sketch runs AFTER regalloc
+(expandPostRAPseudo), not in FinalizeISel: only there is the MOV ->
+SXT chain unbreakable.
 - `SDIV/SREM/SDIVREM i16`: HasEIS ? Custom : LibCall (UDIV/UREM -- always
   LibCall: DIV is signed). LowerXDivRem -> the node `PDP11ISD::DIVREM` -> the
   pseudo `DIVMOD` (outs GR32Pair:$dst: sub_hi = the quotient, sub_lo = the
@@ -3194,6 +3363,9 @@ types") does not depend on it.
 | a frame > 64K | an honest fatal (a hardware limit) | -- | sec. 7.3 |
 | **From E3.8 (sec. 3.20):** the sign of the low word of a signed overflow («SRA lo,15») and the i32 result of the high half (pair_hi_wide) are `__ashrhi3` calls (as in the generic expandMULO); the Custom actions of the ISD mulh nodes + the mulh division chains (revisit the DAGCombine decision D1 when shifts are instructions); the memory form of MUL_PAIR; the flag effects of MUL (getFlagEffects) | the target DAGCombine of E3.8 + libcalls | E3.10 (the first two), E4 (the forms) | sec. 8.3, sec. 3.20 |
 | **The pre-existing generic crashes (found at E3.7/E3.8; both CPUs, before = after):** `llvm.smul.fix.i16` -> "Do not know how to expand this operator's operand!"; `llvm.smul.fix.i32` with scale != 0 -> the assert "TableId should be non-zero" (LegalizeTypes.h:161); no owner line in `unsupported.ll` yet | fatal / assert | E3.14 | sec. 3.19, sec. 3.20 |
+| **From E3.9 (sec. 3.21), the candidates:** the known-non-negative sdiv -> a `__udivhi3` libcall even at +eis (div_pos; a target DAGCombine for UDIV/UREM/UDIVREM with SignBitIsZero operands -> DIVREM); «(x % 2^k) == 0» -> BIT instead of the division (a target DAGCombine for SETCC); the self-move «mov R1,R1» when the dividend is already in the odd lane (an E4 peephole); the memory form of DIV; the flag effects of DIV (getFlagEffects) | the lever isIntDivCheap + the libcalls | E4 (candidates) | sec. 3.21 |
+| **THE VLA + CALL FRAMES MISCOMPILE (found by the E3.9 simulator, PRE-EXISTING at -O1+):** with a dynamic alloca the call frame may be set up before the SP update -- the callee reads its stack arguments from the VLA (libcalls for pure nodes chain from the ENTRY node; the scheduler has no physical-register dependence between the frame and the SP update); -O0 is right; the evidence: `e39\e39-probe-vla.ll` (vla_call..vla_call4) | a MISCOMPILE at -O1+ (any 2-argument libcall after a VLA included) | **E3.9b (the proposed small step right after E3.9 -- the user's decision P2):** a test vla-call.ll + the simulator + one of the three fix directions (the outgoing arguments as PUSHES glued to the CALL / a target SDag-level dependence of every CALL on the last SP update / a saved SP restored around the frames) | sec. 3.21 |
+| **The rotations i16 crash (found at E3.9, pre-existing):** `llvm.fshl.i16` and the idiom «or (shl x,1), (lshr x,15)» -> «Cannot select: i16 = rotl», both CPUs, all levels | crash | E3.10 (its first item) | sec. 3.21 |
 
 ### 4.6 History of the E1 and E2 plans (closed; details -- PDP11.md sec. 20 and git)
 
@@ -3581,6 +3753,48 @@ into account in sec. 3.7 and sec. 5):
       row) + `e38-mkreg.py` (the derivation of the regression tools
       from the E3.7 ones, re-runnable and deterministic); the logs
       `e38-regall.log`, `e38-user-replay.log`, `e38-sim-*.log`.
+    - E3.9 (2026-12-25; the directory `R:\etc\temp\opencode\e39\`):
+      `e39-plan.md` (the preparation record: the facts F1-F18, the
+      decision points P1-P7, the design D1-D10, the recipe V0-V10 --
+      read FIRST; its AMENDMENTS A1-A7 = the late corrections of the
+      preparation + the one deviation of the implementation session)
+      and `e39-progress.md` (the operational record); `e39-apply.py`
+      + the spec modules `e39-x-{regtd,itd,eistd,td,lowerh,lower,
+      isel,instr,mc,libcalls}.py` -- THE SOURCE OF TRUTH of the 10
+      file edits (+409/-38; --variant T|S, the anchors write nothing
+      without --go) + THE SECOND DRIVER `e39-renum.py` (seven old
+      tests, the Bcc_cg pins +2, 113 pins) + `e39-sync.py [--go]` (18
+      files; it never writes the two new tests) + the diffs
+      `e39-apply-tree.diff` / `e39-renum-tree.diff`;
+      `e39\ctl38\bin\` -- THE PRESERVED E3.8 TOOLS (llc,
+      llvm-mc, llvm-objdump): the --old side of `e39-oldcmp.py`
+      after the control build has been rebuilt (lesson 226);
+      `e39-mkpriv.py` (+ `--variant`): the private rehearsal build
+      (24 TUs, 0 warnings); `e39-probe1.ll` (158 probes, generated by
+      `e39-mkprobe.py`) + `e39-probe-vla.ll` (the VLA miscompile
+      evidence) + `e39-rcmatrix.py` / `e39-defaultcmp.py` /
+      `e39-changed.py` / `e39-oldcmp.py` / `e39-o13.py` /
+      `e39-asmshow.py`; the BEFORE/AFTER asm dirs `e39-asm-before-*`
+      / `e39-asm-T-*` and the expectation lists
+      `e39-changed-T-*.txt` (NOTE: the two rehearsal captures are
+      TRUNCATED by one line -- the PowerShell `>` of that session; the
+      missing line is the expected «only after: ... d_rembrc
+      d_remeqc ureqc»); the drafts `e39-{div-eis,udiv}.ll` (the
+      loads from globals carry the NATURAL alignment -- the upstream
+      candidate No. 7 is avoided, sec. 3.18) + `e39-mktests.py` ->
+      `e39-gen.py` -> `e39-decorate.py` + `e39-stage\` +
+      `e39-stagecmp.py` (2/2 byte-identical; div-eis.ll 58546 bytes,
+      OBJ=15 -- the relaxed-order lines, see the header comment of the
+      file) + `e39-litfail.py --tree` (25 cases) + `e39-sim.py` (the DIV /
+      SXT model; run SEQUENTIALLY) + `e39-sweep.py` +
+      `e39-runall.py` (the rehearsal lit: every RUN line of every
+      test on a COPY, MIR lines included) + `rehearsal\` (the
+      renumbered copy); `e39-regall.ps1` (V5a-g; its log
+      e39-regall.log) + `e39-regv.ps1` (the PASS names; the base
+      `e39v-base.log` = the E3.8 names) + `e39-asmcmp.py` (144/144)
+      + `e39-fixacheck.cmd` / `e39-fixacheck-renum.cmd` +
+      `e39-eolcheck.py` + `e39-backup.ps1` + `e39-append-row.py` (the
+      PDP11.md sec. 20 row; the row text -- `e39-pdp11md-row.txt`).
 - **Verification of the user's build** (Debug + assertions, clang64, shared
   libraries): `llc -version` -> pdp11; replay of the RUN lines with its
   binaries by the stand above; byte-for-byte agreement with the control
@@ -3603,7 +3817,13 @@ into account in sec. 3.7 and sec. 5):
   (RUN lines -- 457/457, 42 tests; the build: 33 steps, 0 warnings,
   0 errors; "both refuse" 8: musttail x4 -- the known -- and
   mul-overflow x4 -- the new honest default-CPU fatal, the file is
-  +eis-only): the
+  +eis-only), at E3.9 -- 144 of 152 (RUN lines -- 502/502, 44 tests;
+  the build: 40 steps, 0 warnings, 0 errors; "both refuse" 8, the
+  same files): the
+  differences are the known eight (call.ll -O2 farloop x2, the
+  E3.7 mul loops x4, the mul-pair store order x2) -- the
+  new division functions are byte-identical in both builds.
+
   differences are the call.ll -O2 farloop (2; a chain of independent
   "add" -- the same set of lines), since E3.7 the same scheduler
   class in the `__mulhi3` loops of mul-eis/mul-noeis (4; two

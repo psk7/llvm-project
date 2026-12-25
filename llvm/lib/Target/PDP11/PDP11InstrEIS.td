@@ -38,9 +38,11 @@ def MUL : F3<0b0111000, (outs), (ins PDP11RegOp:$opnd_reg, PDP11OpDst:$opnd),
              "mul $opnd, $opnd_reg", FEISF>, PDP11MCRel<"MUL", 1>;
 
 // DIV 071RSS: (R,R+1) / src; частное -> R, остаток -> R+1 (§1.4 п.7).
+// Каноническая строка отношения CodeGenToMC — для CodeGen-форм DIV_rr/DIV_ir
+// (E3.9: раскрытие псевдо DIVMOD, PDP11InstrInfo::expandPostRAPseudo).
 let Predicates = [HasEIS], Defs = [PSW] in
 def DIV : F3<0b0111001, (outs), (ins PDP11RegOp:$opnd_reg, PDP11OpDst:$opnd),
-             "div $opnd, $opnd_reg", FEISF>;
+             "div $opnd, $opnd_reg", FEISF>, PDP11MCRel<"DIV", 1>;
 
 // ASH 072RSS: арифметический сдвиг R на ±(младшие 6 бит src) (§1.4 п.5).
 let Predicates = [HasEIS], Defs = [PSW] in

@@ -114,8 +114,11 @@ def ASLB : F2<0b1000110011, (outs), (ins PDP11OpDst:$dst), "aslb $dst">;
 def SWAB : F2<0b0000000011, (outs), (ins PDP11OpDst:$dst), "swab $dst">,
           PDP11MCRel<"SWAB", 1>;
 
-// SXT 0067DD: расширяет знак N в слово (N=1 -> -1, иначе 0).
-def SXT  : F2<0b0000110111, (outs), (ins PDP11OpDst:$dst), "sxt $dst">;
+// SXT 0067DD: расширяет знак N в слово (N=1 -> -1, иначе 0). N и C не
+// меняет, Z ставит по результату, V очищает. Каноническая строка отношения
+// CodeGenToMC — для CodeGen-формы SXT_r (E3.9: старшее слово делимого DIV).
+def SXT  : F2<0b0000110111, (outs), (ins PDP11OpDst:$dst), "sxt $dst">,
+          PDP11MCRel<"SXT", 1>;
 
 // JMP 0001DD: безусловный переход; флагов не ставит. Каноническая
 // строка отношения CodeGenToMC для JMP_cg (E2.5, BranchRelaxation).
