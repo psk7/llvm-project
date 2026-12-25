@@ -32,6 +32,7 @@
 
 #include "PDP11.h"
 #include "MCTargetDesc/PDP11BaseInfo.h"
+#include "PDP11MachineFunctionInfo.h"
 #include "PDP11SelectionDAGInfo.h"
 #include "PDP11TargetMachine.h"
 #include "llvm/ADT/STLExtras.h"
@@ -120,6 +121,11 @@ public:
   // (обработка исключений вне объёма; см. определение).
   bool runOnMachineFunction(MachineFunction &MF) override;
 
+  // (E3.9b) Стереть порядок «обращение к SP ↔ libcall» блока — в начале
+  // выбора каждого блока (до построения DAG следующего): узлы предыдущего
+  // блока умирают вместе с его SelectionDAG (см. PDP11MachineFunctionInfo).
+  void PreprocessISelDAG() override;
+
 private:
   bool MatchAddress(SDValue N, PDP11ISelAddressMode &AM);
   bool MatchWrapper(SDValue N, PDP11ISelAddressMode &AM);
@@ -193,6 +199,10 @@ bool PDP11DAGToDAGISel::runOnMachineFunction(MachineFunction &MF) {
                        "вне объёма (PDP11.md §14.2); см. PDP11-STATE.md §4");
 
   return SelectionDAGISel::runOnMachineFunction(MF);
+}
+
+void PDP11DAGToDAGISel::PreprocessISelDAG() {
+  MF->getInfo<PDP11MachineFunctionInfo>()->resetSPChain();
 }
 
 /// MatchWrapper — свернуть PDP11ISD::Wrapper (GlobalAddress /

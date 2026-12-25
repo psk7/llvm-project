@@ -43,7 +43,9 @@ one-pseudo spills) and E3.9 (the division i16 signed: with +eis
 «mov a,Rodd; sxt Reven; div src,Reven» -- the quotient in the even
 register, the remainder in the odd one; udiv/urem -- always
 libcalls; the lever isIntDivCheap(i16, i1) + the target SREM
-combine) are done, the
+combine), E3.9b (the fix of the VLA + call frames miscompile: a libcall
+of a pure node and every SP access of the body are chain-ordered at the
+SDAG level) are done, the
 critical defect E2.5 (a phi copy between the compare and the conditional
 branch), the defect of the `ADDframe` pattern (the address of a frame
 slot with an offset as a value -- it crashed at every opt level), the
@@ -134,7 +136,7 @@ MC layer: the complete instruction set of the 11/40 base + EIS/FIS/K1801VM1
 -- a hand-written assembler with octal lexing and local labels `n$`,
 assembler output, disassembler, ELF objects with `R_PDP11_*` relocations.
 
-The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (44 tests, the
+The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (45 tests, the
 MachineVerifier in every RUN); the regression over the adjacent sets
 (`MC/PDP11`, `MC/Disassembler/PDP11`, tools, MC X86/MSP430) is green.
 
@@ -323,6 +325,28 @@ of every test is byte-identical. The tests: the target's
   (the owner: the proposed E3.9b), the rotations i16 crash (E3.10),
   and the known upstream candidate No. 7 re-surfaced through the
   draft (avoided: the natural alignment on loads from globals).
+- E3.9b (2026-12-25) -- the fix of the VLA + call frames miscompile
+  (found by the E3.9 simulator; pre-existing since E2.6, -O1+ in both
+  pipelines): a libcall of a pure node is chained from the ENTRY node,
+  the SP accesses of the body (a dynamic alloca, llvm.stacksave/
+  stackrestore) hang on the IR chain, and the SD schedulers ignore the
+  physical-register dependencies -- the SP write (or the copy of SP for
+  stacksave) landed inside a call frame. The fix (target code only: 4
+  files +354/-3): every SP access of a block and every pure-node libcall
+  of the block get a chain dependence -- of the two lowerings the one
+  done second (SelectionDAG::Legalize visits the nodes in the reverse
+  order of creation) is chained after the first, in the direction
+  consistent with the data; the MIR level needs nothing. Tests: the new
+  `vla-call.ll` (10 functions, 14 RUN lines), `select-call.ll` (sel_vla
+  at -O0: the stacksave copy after the size libcall's frame); the new
+  criterion of every step -- the call-sequence scan over every positive
+  test x {default, +eis} x -O0/-O1/-O2 x both pipelines (0; the E3.9
+  tools: 12 and 4); the regression 1158 = 1102 + 55 + 1 (the PASS names
+  1101 -> 1102), the extended run 5652 unchanged; 244 528 executed
+  cases, 0 mismatches (the control and the user's Debug builds x {the
+  default CPU, +eis}); with the E3.9 tools 7131 mismatches of 31132 at
+  -O2. The design took three attempts (two left the DAG cyclic or
+  unordered -- lessons 229-232).
 
 Details and decisions -- `PDP11.md` sec. 20.
 

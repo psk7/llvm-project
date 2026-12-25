@@ -495,6 +495,24 @@ SDValue PDP11TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
     break;
   }
 
+  // (E3.9b) Libcall ЧИСТОГО узла (sdiv/srem/mul/сдвиги…; CB == 0, цепочка —
+  // входной узел: TargetLowering::makeLibCall «By default, the input chain
+  // to this libcall is the entry node of the function») не упорядочен
+  // относительно обращений к SP в теле функции — динамической alloca,
+  // llvm.stacksave/stackrestore. Планировщик SDAG не учитывает зависимости
+  // по физическим регистрам и вносил «SP −= size» (или чтение SP для
+  // llvm.stacksave) ВНУТРЬ кадра вызова — между ADJCALLSTACKDOWN и CALL:
+  // вызываемый читал стековый аргумент из VLA, а в цикле со
+  // stacksave/stackrestore стек «утекал» по слову за итерацию (-O1+;
+  // найдено симулятором E3.9). Такой вызов прицепляется после обращений к
+  // SP (chainLibCallAfterSP — там же объяснение отсутствия циклов). Обычный
+  // вызов IR приходит со своей цепочкой (порядок IR) — его не трогаем. На
+  // MIR-уровне ничего не нужно: ADJCALLSTACKDOWN/UP и MOV_rsp объявлены с
+  // R6, и планировщики сохраняют порядок обращений к SP относительно скобок.
+  const bool IsPureLibCall = !CLI.CB;
+  if (IsPureLibCall && Chain.getNode() == DAG.getEntryNode().getNode())
+    Chain = chainLibCallAfterSP(DAG, CLI, Chain);
+
   MachineFunction &MF = DAG.getMachineFunction();
 
   // Анализ аргументов: локации по CC_PDP11 (R0 + стек, 2/2).
@@ -650,6 +668,11 @@ SDValue PDP11TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   // аргумент 0 — «popped by callee»).
   Chain = DAG.getCALLSEQ_END(Chain, NumBytes, 0, InGlue, dl);
   InGlue = Chain.getValue(1);
+  // (E3.9b) конец последовательности — для снижаемых позже обращений к SP.
+  if (IsPureLibCall)
+    DAG.getMachineFunction()
+        .getInfo<PDP11MachineFunctionInfo>()
+        ->addLibcallEnd(Chain.getNode());
 
   // Handle result values, copying them out of physregs into vregs that we
   // return.
@@ -999,6 +1022,21 @@ SDValue PDP11TargetLowering::LowerBlockAddress(SDValue Op,
 // кастомизировать» → генерик (канон MSP430).
 SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
                                             SelectionDAG &DAG) const {
+  // (E3.9b) Узел, для которого прямо здесь может строиться libcall: так
+  // chainLibCallAfterSP узнаёт его точно (общему коду узел неизвестен —
+  // там поиск по порядку IR). Предыдущее значение возвращается при выходе.
+  struct LibcallNodeScope {
+    PDP11MachineFunctionInfo *FI;
+    SDNode *Prev;
+    LibcallNodeScope(PDP11MachineFunctionInfo *F, SDNode *N)
+        : FI(F), Prev(F->getLibcallNode()) {
+      FI->setLibcallNode(N);
+    }
+    ~LibcallNodeScope() { FI->setLibcallNode(Prev); }
+  };
+  LibcallNodeScope Scope(
+      DAG.getMachineFunction().getInfo<PDP11MachineFunctionInfo>(),
+      Op.getNode());
   switch (Op.getOpcode()) {
   default:
     return SDValue();
@@ -1864,13 +1902,18 @@ SDValue PDP11TargetLowering::LowerRETURNADDR(SDValue Op,
 SDValue PDP11TargetLowering::LowerSTACKSAVE(SDValue Op,
                                             SelectionDAG &DAG) const {
   EVT PtrVT = getPointerTy(DAG.getDataLayout());
-  return DAG.getCopyFromReg(Op.getOperand(0), SDLoc(Op), PDP11::R6, PtrVT);
+  SDValue Chain = chainAfterLibCalls(DAG, Op.getNode(), Op.getOperand(0));
+  SDValue SP = DAG.getCopyFromReg(Chain, SDLoc(Op), PDP11::R6, PtrVT);
+  rememberSPAccess(DAG, SP.getValue(1), SP.getNode());
+  return SP;
 }
 
 SDValue PDP11TargetLowering::LowerSTACKRESTORE(SDValue Op,
                                                SelectionDAG &DAG) const {
-  return DAG.getCopyToReg(Op.getOperand(0), SDLoc(Op), PDP11::R6,
-                          Op.getOperand(1));
+  SDValue Chain = chainAfterLibCalls(DAG, Op.getNode(), Op.getOperand(0));
+  Chain = DAG.getCopyToReg(Chain, SDLoc(Op), PDP11::R6, Op.getOperand(1));
+  rememberSPAccess(DAG, Chain, nullptr, Chain.getNode());
+  return Chain;
 }
 
 // Динамическая alloca (VLA, §7.3): «SP -= size», выравнивание до слова.
@@ -1905,14 +1948,244 @@ SDValue PDP11TargetLowering::LowerDYNAMIC_STACKALLOC(SDValue Op,
                        DAG.getSignedConstant(-2, dl, PtrVT));
   }
 
+  // (E3.9b) читает SP — после libcall'ов чистых узлов, не зависящих от неё.
+  Chain = chainAfterLibCalls(DAG, Op.getNode(), Chain);
   SDValue SP = DAG.getCopyFromReg(Chain, dl, PDP11::R6, PtrVT);
   Chain = SP.getValue(1);
 
   SDValue NewSP = DAG.getNode(ISD::SUB, dl, PtrVT, SP, Size);
 
   Chain = DAG.getCopyToReg(Chain, dl, PDP11::R6, NewSP);
+  rememberSPAccess(DAG, Chain, SP.getNode(), Chain.getNode());
   SDValue Ops[2] = {NewSP, Chain};
   return DAG.getMergeValues(Ops, dl);
+}
+
+//===----------------------------------------------------------------------===//
+// (E3.9b) Порядок «обращение к SP ↔ libcall чистого узла» — фикс
+// мискомпиляции «VLA + кадры вызовов» (-O1+, найдена симулятором E3.9).
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+// Узел, которому ещё нужна легализация операции (действие не Legal); таким
+// является и заменяемый узел, пока для него строится libcall.
+bool needsOpLegalization(const TargetLowering &TLI, const SDNode *U) {
+  if (U->getOpcode() >= ISD::BUILTIN_OP_END || !U->getNumValues() ||
+      !U->getValueType(0).isSimple())
+    return false;
+  return TLI.getOperationAction(U->getOpcode(), U->getValueType(0)) !=
+         TargetLowering::Legal;
+}
+
+// Обращение к SP тела функции — ещё не сниженный IR-узел.
+bool isSPAccessNode(const SDNode *N) {
+  return N->getOpcode() == ISD::DYNAMIC_STACKALLOC ||
+         N->getOpcode() == ISD::STACKSAVE ||
+         N->getOpcode() == ISD::STACKRESTORE;
+}
+
+unsigned chainResNo(const SDNode *N) {
+  unsigned R = N->getNumValues();
+  assert(R && N->getValueType(R - 1) == MVT::Other &&
+         "PDP11: ожидается узел с цепочкой");
+  return R - 1;
+}
+
+// Имя libcall'а целевой библиотеки для «чистого» целочисленного узла i16,
+// который общий код раскрывает сам (действие LibCall: SDIV/SREM/UDIV/UREM/
+// MUL/SHL/SRA/SRL); для прочих узлов — пусто (имя не сверяется). Нужно,
+// чтобы не путать sdiv и srem одного узла sdivrem (порядок IR у них общий).
+StringRef libcallNameOf(const TargetLowering &TLI, const SDNode *U) {
+  EVT VT = U->getValueType(0);
+  if (VT != MVT::i16)
+    return StringRef();
+  RTLIB::Libcall LC;
+  switch (U->getOpcode()) {
+  default:
+    return StringRef();
+  case ISD::SDIV:
+    LC = RTLIB::getSDIV(VT);
+    break;
+  case ISD::SREM:
+    LC = RTLIB::getSREM(VT);
+    break;
+  case ISD::UDIV:
+    LC = RTLIB::getUDIV(VT);
+    break;
+  case ISD::UREM:
+    LC = RTLIB::getUREM(VT);
+    break;
+  case ISD::MUL:
+    LC = RTLIB::MUL_I16;
+    break;
+  case ISD::SHL:
+    LC = RTLIB::getSHL(VT);
+    break;
+  case ISD::SRA:
+    LC = RTLIB::getSRA(VT);
+    break;
+  case ISD::SRL:
+    LC = RTLIB::getSRL(VT);
+    break;
+  }
+  return TLI.getLibcallImplName(TLI.getLibcallImpl(LC));
+}
+
+// Зависит ли узел (через операнды — значения и цепочки) от одного из
+// сниженных обращений к SP: тогда он уже стоит после более позднего (по IR)
+// обращения, и более раннее нельзя ставить после него.
+bool dependsOnSPCopies(const SDNode *N, ArrayRef<SDNode *> SPCopies) {
+  SmallPtrSet<const SDNode *, 8> Copies(SPCopies.begin(), SPCopies.end());
+  SmallPtrSet<const SDNode *, 32> Visited;
+  SmallVector<const SDNode *, 16> Worklist;
+  Worklist.push_back(N);
+  while (!Worklist.empty()) {
+    const SDNode *U = Worklist.pop_back_val();
+    if (Copies.contains(U))
+      return true;
+    if (!Visited.insert(U).second)
+      continue;
+    for (const SDValue &Op : U->op_values())
+      Worklist.push_back(Op.getNode());
+  }
+  return false;
+}
+
+} // end anonymous namespace
+
+void PDP11TargetLowering::rememberSPAccess(SelectionDAG &DAG,
+                                           SDValue Chain, SDNode *CopyA,
+                                           SDNode *CopyB) const {
+  assert(Chain.getNode() && Chain.getValueType() == MVT::Other &&
+         "PDP11: ожидается цепочка после обращения к SP");
+  assert((CopyA || CopyB) && "PDP11: ожидается узел обращения к SP");
+  DAG.getMachineFunction()
+      .getInfo<PDP11MachineFunctionInfo>()
+      ->addSPAccess(Chain, CopyA, CopyB);
+}
+
+// Обращение к SP снижается. Легализатор (SelectionDAG::Legalize) обходит
+// узлы в обратном порядке создания, по одному узлу, поэтому все libcall'ы
+// чистых узлов, построенные к этому моменту, созданы РАНЬШЕ обращения и не
+// кормят его (иначе были бы его операндами) — обращение можно поставить
+// после них, кроме:
+//   * зависящих от самого узла (аргумент — указатель VLA либо значение,
+//     загруженное после него): они и так после обращения (данные), явная
+//     цепочка дала бы цикл;
+//   * уже стоящих после сниженного обращения к SP: все они созданы ПОЗЖЕ
+//     этого (снижены раньше), а IR-цепочка ставит их после него — иначе
+//     кольцо «раннее обращение → libcall → позднее обращение → …».
+SDValue PDP11TargetLowering::chainAfterLibCalls(SelectionDAG &DAG,
+                                                SDNode *SPNode,
+                                                SDValue Chain) const {
+  PDP11MachineFunctionInfo *FI =
+      DAG.getMachineFunction().getInfo<PDP11MachineFunctionInfo>();
+  SmallVector<SDValue, 4> Follow;
+  for (SDNode *End : FI->libcallEnds())
+    if (!End->hasPredecessor(SPNode) &&
+        !dependsOnSPCopies(End, FI->spCopies()))
+      Follow.push_back(SDValue(End, 0));
+  if (Follow.empty())
+    return Chain;
+  Follow.push_back(Chain);
+  return DAG.getTokenFactor(SDLoc(SPNode), Follow);
+}
+
+// Узел с libcall'ом снижается — libcall становится после обращений к SP:
+//   (a) сниженных (созданы позже заменяемого узла — снижены раньше него;
+//       в SPChains они лежат от поздних к ранним по IR). Якорь — самое
+//       позднее по IR из тех, что стоят в IR раньше самого раннего (по IR)
+//       обращения, кормящегося от заменяемого узла (размер alloca — сам
+//       этот libcall: запись SP и так после вызова — данные, а явная
+//       цепочка дала бы цикл); более ранние по IR обращения лежат в
+//       IR-цепочке до якоря. Кормящихся нет — якорь самое позднее из всех;
+//   (b) ещё не сниженных, от которых заменяемый узел зависит (аргумент —
+//       указатель VLA либо значение, загруженное после него): для них
+//       цепочка — их собственный результат-цепочка, который при снижении
+//       заменится на цепочку записи/чтения SP.
+// Циклы невозможны: в (a) у libcall'а нет пользователей результата в
+// замыкании кормящегося обращения (проверено), а якорь в IR-цепочке раньше
+// него; в (b) зависимость уже есть.
+SDValue PDP11TargetLowering::chainLibCallAfterSP(
+    SelectionDAG &DAG, const TargetLowering::CallLoweringInfo &CLI,
+    SDValue Chain) const {
+  MachineFunction &MF = DAG.getMachineFunction();
+  PDP11MachineFunctionInfo *FI = MF.getInfo<PDP11MachineFunctionInfo>();
+  SDLoc dl = CLI.DL;
+  StringRef CalleeName;
+  if (auto *ES = dyn_cast<ExternalSymbolSDNode>(CLI.Callee))
+    CalleeName = ES->getSymbol();
+  SmallVector<SDValue, 4> Order;
+  ArrayRef<SDValue> Lowered = FI->spChains();
+  if (!Lowered.empty()) {
+    unsigned FeedAt = Lowered.size();
+    for (unsigned k = Lowered.size(); k-- > 0;)
+      if (spAccessDependsOnLibCall(DAG, Lowered[k].getNode(),
+                                   FI->getLibcallNode(), CalleeName, dl)) {
+        FeedAt = k;
+        break;
+      }
+    if (FeedAt + 1 < Lowered.size())
+      Order.push_back(Lowered[FeedAt + 1]);
+    else if (FeedAt == Lowered.size())
+      Order.push_back(Lowered[0]);
+  }
+  // Динамическая alloca функции отмечена рамкой ещё при построении DAG
+  // (SelectionDAGBuilder); без неё обходить операнды нечего.
+  if (MF.getFrameInfo().hasVarSizedObjects()) {
+    SmallPtrSet<SDNode *, 32> Visited;
+    SmallVector<SDNode *, 16> Worklist;
+    for (const SDValue &Arg : CLI.OutVals)
+      Worklist.push_back(Arg.getNode());
+    while (!Worklist.empty()) {
+      SDNode *U = Worklist.pop_back_val();
+      if (!Visited.insert(U).second)
+        continue;
+      if (isSPAccessNode(U)) {
+        Order.push_back(SDValue(U, chainResNo(U)));
+        continue;
+      }
+      for (const SDValue &Op : U->op_values())
+        Worklist.push_back(Op.getNode());
+    }
+  }
+  if (Order.empty())
+    return Chain;
+  Order.push_back(Chain);
+  return DAG.getTokenFactor(dl, Order);
+}
+
+// Зависит ли снижение обращения к SP (узел W — запись/чтение SP) от
+// заменяемого узла: его результата (размер alloca) либо пользователя
+// результата в своей цепочке (тогда libcall после W несовместим с IR).
+// N известен (LowerOperation цели) — точная проверка; иначе (общий код
+// строит libcall сам) узел ищется в замыкании W по порядку IR его SDLoc
+// среди узлов, ждущих легализации, и по имени libcall'а.
+bool PDP11TargetLowering::spAccessDependsOnLibCall(
+    SelectionDAG &DAG, SDNode *W, SDNode *N, StringRef CalleeName,
+    const SDLoc &dl) const {
+  if (N)
+    return W->hasPredecessor(N);
+  unsigned Order = dl.getIROrder();
+  if (!Order)
+    return true;
+  SmallPtrSet<SDNode *, 32> Visited;
+  SmallVector<SDNode *, 16> Worklist;
+  Worklist.push_back(W);
+  while (!Worklist.empty()) {
+    SDNode *U = Worklist.pop_back_val();
+    if (!Visited.insert(U).second)
+      continue;
+    if (U->getIROrder() == Order && needsOpLegalization(*this, U)) {
+      StringRef Name = libcallNameOf(*this, U);
+      if (Name.empty() || Name == CalleeName)
+        return true;
+    }
+    for (const SDValue &Op : U->op_values())
+      Worklist.push_back(Op.getNode());
+  }
+  return false;
 }
 
 //===----------------------------------------------------------------------===//

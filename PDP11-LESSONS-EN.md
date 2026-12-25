@@ -1879,3 +1879,99 @@
      150's rule (compile every new test with the user's Debug llc + the
      verifier BEFORE the stand) is what catches this class; the control
      build alone cannot see it.
+229. **SelectionDAG::Legalize() visits ALL nodes in the REVERSE order of
+     their creation (users before operands), ONE node per LegalizeOp
+     call, without recursing into the operands** (LegalizeDAG.cpp:
+     `SelectionDAG::Legalize`). The model of the first E3.9b design --
+     "the chain tree is legalized first, in chain order" -- was wrong.
+     For a Custom node LowerOperation runs BEFORE the operands of its
+     result are legalized: the SP write of a dynamic alloca is already
+     built when the libcall feeding its size is created. Any ordering
+     between the lowerings of two nodes must be derived from THIS
+     traversal: a node is lowered before everything created earlier.
+230. **Libcalls of pure nodes are chained from the ENTRY node
+     (TargetLowering::makeLibCall; LegalizeDAG's ExpandLibCall says so
+     in a comment), and the SD schedulers IGNORE physical-register
+     dependencies (ScheduleDAGSDNodes.cpp: `if (Cost >= 0 &&
+     !StressSched) PhysReg = MCRegister();`)**: two parallel chains may
+     interleave at ISel (-O1+ ILP; the -O0 source order happens to be
+     right). At the MIR level nothing creates and nothing repairs it:
+     the brackets (ADJCALLSTACKDOWN/UP: Uses/Defs of SP) and MOV_rsp
+     give RAW/WAR/WAW edges on SP, so the machine schedulers PRESERVE
+     the input order of the SP accesses w.r.t. the brackets -- a
+     correct ISel order is enough, a wrong one is final. Hence the MSP430
+     canon (no dynamic allocas) and X86 (a zero-size CALLSEQ wrapper
+     around the alloca; no stack arguments of libcalls on x86-64) never
+     saw the class; on PDP11 every 2-argument libcall has one.
+231. **A cycle in the SelectionDAG is reported by llc as «Overran sorted
+     position» + «Detected cycle in SelectionDAG» (an abort, in every
+     build)**: the first E3.9b design (the libcall chained after the
+     last lowered SP access) made one for «the size of the alloca is
+     itself a libcall». An edge "L after X" needs an EXACT «does X
+     depend on L's node» test: the node is known inside the target's
+     LowerOperation (a scope storing it in MachineFunctionInfo); for the
+     libcalls the generic code builds (the LibCall action: SDIV/SREM/MUL
+     i16) it is identified in the closure of X by the IR order of the
+     SDLoc plus the libcall name (the sdiv and the srem of one sdivrem
+     share the IR order). The X86 wrapper is NOT a guarantee: its nodes
+     are separate SUnits on a chain that stays parallel.
+232. **The working ordering rule (E3.9b): of the two lowerings -- an SP
+     access of the body and a libcall of a pure node -- the one done
+     SECOND is chained after the first, in the direction consistent
+     with the data.** Two traps: (a) the «mirror» (an SP access after
+     the already built libcalls) must skip the libcalls that already
+     stand after a LATER SP access (all of them are IR-later; the IR
+     chain would close «early SP -> libcall -> late SP -> early SP");
+     (b) «after the last lowered SP access» is not enough: the last
+     lowered is the IR-EARLIEST one; the anchor is the IR-LATEST
+     lowered SP access that precedes (in IR) the earliest SP access FED
+     by the node. Probes with one shape per case (e39b\probe5.ll, 24
+     functions) + the scanner are what prove the rule, not the reasoning.
+233. **A post-ISel MIR fixup cannot be complete**: the shape «alloca a;
+     alloca b; q = (ptrtoint b) / x» needs the call frame after BOTH SP
+     writes, but the frame's argument store needs b's pointer computed
+     after the write of a -- nothing local in MIR repairs it; the order
+     belongs to the DAG.
+234. **A zero-size VLA (an alloca with the count 0) gets the address
+     SP = the BOTTOM WORD OF THE FRAME: a store into it is UB in the IR
+     itself.** The first draft of vla-call.ll stored one word into a
+     VLA of a possibly zero size (the simulator's type «n» includes
+     0): 293 «mismatches» on the FIXED tools, all with n = 0 (a spilled
+     word overwritten; «pc outside the function»). A test with stores
+     into a VLA keeps its size nonzero («n | 1», a product of odd
+     numbers); and the FIRST mismatch's arguments are to be looked at
+     before blaming codegen.
+235. **`git checkout -- <file>` makes the working copy CRLF
+     (core.autocrlf=true)**: the E3.9b patcher, re-run from a "clean"
+     base, saw CRLF in the files that are LF in the working tree
+     (PDP11ISelLowering.cpp alone is CRLF there). Restore the EOL style
+     first (e39b-eolfix.py: LF for the three, CRLF for the one);
+     `git diff --quiet` = 0 is the truth about the content, `git status`
+     may keep a phantom « M» (the stat cache) afterwards. Lesson 193's
+     .obj deletion is still due after a header change.
+236. **FileCheck: a pattern WITHOUT `{{ }}` and `[[ ]]` is a FIXED
+     string** -- «mov R5, -(SP)» and «mov #1, @R1» check the
+     parentheses and the immediate literally; with a capture the rest
+     is regex-escaped (a litfail case that breaks the immediate proves
+     it). The MIR blocks of the tests start at the FIRST INSTRUCTION
+     (no «bb.N», no «liveins», no -EMPTY lines -- the canon of
+     frame-value.ll); a capture is written once (`[[V0:%0]]`) and used
+     as `[[V0]]`.
+237. **The %t files of one run must not serve the next one -- in BOTH
+     places**: (a) a litfail case (the «listing line» case: a broken
+     `%t.dis` name) stayed green because the previous case's diff had
+     left its own `%t.dis` in the work dir (e39b-litfail.py:
+     clean_tmp()); (b) lit itself does NOT clean its
+     `Output\<test>.tmp*` between runs -- in the tree mode the same
+     case stayed green on the stale `.dis` of the last successful lit
+     run (e39b-litfail.py: clean_lit_tmp() before every lit run). A
+     negative control that can pass on a leftover file is no control.
+238. **The regression of a fix can change an OLD test legitimately:
+     read old vs new before touching its CHECK lines.** select-call.ll
+     sel_vla (a VLA + llvm.stacksave): at -O0 the copy of SP for
+     stacksave moved after the frame of the size libcall (the saved
+     value is the same; -O2 byte-identical); the CHECK lines were
+     updated and the updated test was proved red on the E3.9 tools.
+     The asm comparison of the whole suite against the previous replay
+     (e39-asmcmp.py --old <dir>) names every such function -- run it
+     BEFORE lit, it is the cheapest old-vs-new audit of a fix.

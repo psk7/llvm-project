@@ -354,6 +354,12 @@ define i16 @sel_after(i16 %a, i16 %b) nounwind {
 ; "sub/add #amt, SP". The diamond lies inside the call sequence: SP is lowered before the
 ; compare and raised after the call, on both paths of the diamond; the frame is accessed
 ; through FP (R5), so the SP adjustment does not touch the spill slots.
+; Since E3.9b (the fix of the VLA + call frames miscompile: every SP access of
+; the body is chain-ordered against the libcalls of the block) the copy of SP
+; for llvm.stacksave is taken AFTER the frame of the size libcall (__ashlhi3);
+; before the fix it came first. The saved value is the same (the frame is
+; balanced) -- only the order of four instructions at -O0 changed; at -O2 the
+; code is byte-identical.
 define i16 @sel_vla(i16 %a, i16 %b, i16 %n, ptr %p, ptr %q, ptr %r) nounwind {
 ; CHECK-LABEL: sel_vla:
 ; CHECK:       ; %bb.0:
@@ -372,14 +378,14 @@ define i16 @sel_vla(i16 %a, i16 %b, i16 %n, ptr %p, ptr %q, ptr %r) nounwind {
 ; CHECK-NEXT:    mov R0, -24(R5) ; 2-byte Folded Spill
 ; CHECK-NEXT:    mov 4(R5), R1
 ; CHECK-NEXT:    mov R1, -22(R5) ; 2-byte Folded Spill
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov R1, -26(R5) ; 2-byte Folded Spill
 ; CHECK-NEXT:    tst -(SP)
 ; CHECK-NEXT:    mov SP, R1
 ; CHECK-NEXT:    mov #1, @R1
 ; CHECK-NEXT:    jsr PC, __ashlhi3
 ; CHECK-NEXT:    tst (SP)+
 ; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov SP, R0
+; CHECK-NEXT:    mov R0, -26(R5) ; 2-byte Folded Spill
 ; CHECK-NEXT:    mov SP, R0
 ; CHECK-NEXT:    sub R1, R0
 ; CHECK-NEXT:    mov -24(R5), R1 ; 2-byte Folded Reload

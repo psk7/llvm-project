@@ -189,6 +189,29 @@ public:
   SDValue LowerSTACKRESTORE(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerDYNAMIC_STACKALLOC(SDValue Op, SelectionDAG &DAG) const;
 
+  /// (E3.9b) Порядок «обращение к SP ↔ libcall чистого узла» (фикс
+  /// мискомпиляции «VLA + кадры вызовов», -O1+): то из двух снижений,
+  /// которое легализатор выполняет вторым, прицепляется после первого в
+  /// согласованном с данными направлении (см. определения в .cpp):
+  ///   * rememberSPAccess — запомнить снижение обращения к SP (динамическая
+  ///     alloca, llvm.stacksave/stackrestore);
+  ///   * chainAfterLibCalls — цепочка обращения к SP: после уже построенных
+  ///     libcall'ов блока, не зависящих от него и не стоящих уже после
+  ///     более позднего (по IR) обращения к SP;
+  ///   * chainLibCallAfterSP — цепочка libcall'а чистого узла: после
+  ///     сниженных и ещё не сниженных обращений к SP блока;
+  ///   * spAccessDependsOnLibCall — зависит ли снижение обращения к SP от
+  ///     заменяемого узла (тогда цепочку тянуть нельзя — цикл).
+  void rememberSPAccess(SelectionDAG &DAG, SDValue Chain, SDNode *CopyA,
+                        SDNode *CopyB = nullptr) const;
+  SDValue chainAfterLibCalls(SelectionDAG &DAG, SDNode *SPNode,
+                             SDValue Chain) const;
+  SDValue chainLibCallAfterSP(SelectionDAG &DAG,
+                              const TargetLowering::CallLoweringInfo &CLI,
+                              SDValue Chain) const;
+  bool spAccessDependsOnLibCall(SelectionDAG &DAG, SDNode *W, SDNode *N,
+                                StringRef CalleeName, const SDLoc &dl) const;
+
   /// Libcall'ы для операций без инструкций (E3.1, §11).
   ///   * LowerShiftLibCall — SHL/SRA/SRL i16: один вызов __ashlhi3/
   ///     __ashrhi3/__lshrhi3 (для i32/i64 тот же вызов строится в
