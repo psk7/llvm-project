@@ -71,18 +71,18 @@
 ; ADJCALLSTACKDOWN.
 ; MIR-NOT:   call-frame-size
 ; MIR-LABEL: name: sel_arg
-; MIR:       BRCC_rr 383, %0, %1, %bb.3, implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 385, %0, %1, %bb.3, implicit-def $psw, implicit $psw
 ; MIR:       %2:gr16alloc = PHI %0, %bb.3, %1, %bb.1
 ; MIR-NEXT:  ADJCALLSTACKDOWN 8, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
 ; MIR-LABEL: name: sel_two
 ; MIR:       %4:gr16alloc = PHI %0, %bb.3, %1, %bb.1
-; MIR-NEXT:  BRCC_rr 383, %2, %3, %bb.6, implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_rr 385, %2, %3, %bb.6, implicit-def $psw, implicit $psw
 ; MIR:       %5:gr16alloc = PHI %2, %bb.6, %3, %bb.4
 ; MIR-NEXT:  ADJCALLSTACKDOWN 10, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
 ; MIR-LABEL: name: sel_after
 ; MIR:       ADJCALLSTACKUP 8, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
 ; MIR-NEXT:  %4:gr16alloc = COPY $r0
-; MIR-NEXT:  BRCC_rr 383, %4, %1, %bb.3, implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_rr 385, %4, %1, %bb.3, implicit-def $psw, implicit $psw
 ; MIR-NOT:   call-frame-size
 ; MIR-LABEL: name: sel_vla
 ; MIR:       %14:gr16alloc = PHI %11, %bb.3, %12, %bb.1
@@ -96,7 +96,7 @@
 ; (Outside {{ }} FileCheck matches the text literally -- the parentheses are not a regex.)
 ; MIROPT-LABEL: name: sel_arg
 ; MIROPT:       ADJCALLSTACKDOWN 8, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIROPT:       BRCC_rr 383, %0, %2, %bb.3, implicit-def $psw, implicit $psw
+; MIROPT:       BRCC_rr 385, %0, %2, %bb.3, implicit-def $psw, implicit $psw
 ; MIROPT:       bb.1 (%ir-block.0, call-frame-size 8):
 ; MIROPT-NEXT:   successors: %bb.2(0x80000000)
 ; MIROPT:       bb.2 (%ir-block.0, call-frame-size 8):
@@ -110,7 +110,7 @@
 ; MIROPT:       bb.2 (%ir-block.0):
 ; MIROPT:         %3:gr16alloc = PHI %2, %bb.3, %1, %bb.1
 ; MIROPT-NEXT:    ADJCALLSTACKDOWN 10, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIROPT:       BRCC_rr 383, %0, %5, %bb.6, implicit-def $psw, implicit $psw
+; MIROPT:       BRCC_rr 385, %0, %5, %bb.6, implicit-def $psw, implicit $psw
 ; MIROPT:       bb.4 (%ir-block.0, call-frame-size 10):
 ; MIROPT:       bb.5 (%ir-block.0, call-frame-size 10):
 ; MIROPT:         %6:gr16alloc = PHI %0, %bb.6, %5, %bb.4
@@ -122,11 +122,11 @@
 ; MIROPT-LABEL: name: sel_after
 ; MIROPT:       ADJCALLSTACKUP 8, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
 ; MIROPT-NEXT:  %3:gr16alloc = COPY $r0
-; MIROPT:       BRCC_rr 383, %3, %4, %bb.3, implicit-def $psw, implicit $psw
+; MIROPT:       BRCC_rr 385, %3, %4, %bb.3, implicit-def $psw, implicit $psw
 ; MIROPT-NOT:   call-frame-size
 ; MIROPT-LABEL: name: sel_vla
 ; MIROPT:       ADJCALLSTACKDOWN 8, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIROPT:       BRCC_rr 383, %0, killed %14, %bb.3, implicit-def $psw, implicit $psw
+; MIROPT:       BRCC_rr 385, %0, killed %14, %bb.3, implicit-def $psw, implicit $psw
 ; MIROPT:       bb.1 (%ir-block.0, call-frame-size 8):
 ; MIROPT:       bb.2 (%ir-block.0, call-frame-size 8):
 ; MIROPT:         %15:gr16alloc = PHI %8, %bb.3, %10, %bb.1

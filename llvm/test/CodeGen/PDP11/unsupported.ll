@@ -15,8 +15,9 @@
 ;
 ; Исполняемый перечень для следующих этапов — реализуя пункт, этап убирает
 ; его строку отсюда и добавляет позитивный тест:
-;   * E3 — типы i1/i8/i32/i64 (ТЗ §2): llvm.{s,u}mul.with.overflow — полное
-;     произведение и цепочки переноса (E3.8, E3.14);
+;   * E3 — типы i1/i8/i32/i64 (ТЗ §2): llvm.{s,u}mul.with.overflow i32/i64 —
+;     цепочки переноса (E3.14); i16 при +mul сделано на E3.8 (mul-pair.ll),
+;     без +mul — честный отказ (smulo.ll ниже: нет команды MUL);
 ;     llvm.{s,u}add/sub.with.overflow i32/i64 — значение компилируется
 ;     (E3.3), бит переполнения как ЗНАЧЕНИЕ — сделано на E3.5 (i32.ll
 ;     cmp_val_uaddov, i64.ll cmp64_val_ssubov); ветвление по fcmp и по биту
@@ -41,8 +42,8 @@
 ; JT: LLVM ERROR: Cannot select: {{t[0-9]+: ch = br_jt}}
 ; BRIND: LLVM ERROR: Cannot select: {{t[0-9]+: ch = brind}}
 ; ATOMIC: LLVM ERROR: Cannot select: {{t[0-9]+: .*(AtomicLoad|AtomicStore)}}
-; SMULO: LLVM ERROR: PDP11: llvm.smul.with.overflow.i16 {{.*}}E3.8/E3.14
-; UMULO32: LLVM ERROR: PDP11: llvm.umul.with.overflow.i32 {{.*}}E3.8/E3.14
+; SMULO: LLVM ERROR: PDP11: llvm.smul.with.overflow.i16 {{.*\+mul: -mcpu=vm1g}}
+; UMULO32: LLVM ERROR: PDP11: llvm.umul.with.overflow.i32 {{.*}}E3.14
 ; ASMREG: could not allocate output register for constraint 'r'
 
 ;--- jumptable.ll

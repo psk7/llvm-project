@@ -1212,19 +1212,19 @@ t1:
 ;   «cmp w3; bgt f | cmp w3; blt t | cmp w2; bhi f | cmp w2; bcs t |
 ;    cmp w1; bhi f | cmp w1; bcs t | cmp w0; bcs t | → f».
 ; MIR-LABEL: name: cmp64_br_slt
-; MIR:       BRCC_rr 363, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 383, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 385, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 367, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 359, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 367, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 359, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 359, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  BR_cg [[F]]
 ; MIR-NOT:   BRCCW
 ; EXP-LABEL: name: cmp64_br_slt
@@ -2725,19 +2725,19 @@ t:
 ;   «tst w3; blt f | tst w3; bgt t | cmp #1,w2; bhi f | cmp #1,w2; bcs t |
 ;    tst w1; bcs f | tst w1; bhi t | cmp #1,w0; bhi f | → t».
 ; MIR-LABEL: name: cmp64_br_imm_sgt
-; MIR:       BRCC_r 383, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_r 385, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_r 363, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_r 365, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_ir 365, 1, [[W2:%[0-9]+]], [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 367, 1, [[W2:%[0-9]+]], [[F]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_ir 357, 1, [[W2]], [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 359, 1, [[W2]], [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_r 357, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_r 359, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_r 365, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_r 367, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_ir 365, 1, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 367, 1, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  BR_cg [[T]]
 ; MIR-NOT:   BRCCW
 ; EXP-LABEL: name: cmp64_br_imm_sgt
@@ -2865,19 +2865,19 @@ f:
 ;   «tst w3; bhi f | tst w3; bcs t | … (то же для w2, w1) … |
 ;    cmp #-1,w0; bcs f | → t».
 ; MIR-LABEL: name: cmp64_br_imm_ule
-; MIR:       BRCC_r 365, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_r 367, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_r 357, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_r 359, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_r 365, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_r 367, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_r 357, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_r 359, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_r 365, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_r 367, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_r 357, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_r 359, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_ir 357, -1, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 359, -1, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  BR_cg [[T]]
 ; MIR-NOT:   BRCCW
 ; EXP-LABEL: name: cmp64_br_imm_ule
@@ -3001,13 +3001,13 @@ f:
 
 ; −1 = {−1, −1, −1, −1}: все слова — «cmp #-1», по «bne f» на слово.
 ; MIR-LABEL: name: cmp64_br_imm_eq
-; MIR:       BRCC_ir 387, -1, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 389, -1, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_ir 387, -1, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 389, -1, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_ir 387, -1, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 389, -1, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_ir 387, -1, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 389, -1, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
 ; MIR-NOT:   BRCCW
 ; EXP-LABEL: name: cmp64_br_imm_eq
@@ -3106,7 +3106,7 @@ f:
 ; «slt x, 0» → «le x, −1», инверсия → «gt x, −1»: «cmp #-1, w3; blt» (флаги
 ; «−1 − w3»: blt ⇔ w3 > −1 ⇔ w3 ≥ 0), без цепочки — младшие слова не читаются.
 ; MIR-LABEL: name: cmp64_br_vs0_slt
-; MIR:       BRCC_ir 383, -1,
+; MIR:       BRCC_ir 385, -1,
 ; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
 ; MIR-NOT:   BRCC
 ; EXP-LABEL: name: cmp64_br_vs0_slt
@@ -3161,7 +3161,7 @@ f:
 ; MIR:       %{{[0-9]+}}:gr16alloc = BIS_rr
 ; MIR:       %{{[0-9]+}}:gr16alloc = BIS_rr
 ; MIR:       [[V:%[0-9]+]]:gr16alloc = BIS_rr
-; MIR-NEXT:  BRCC_r 359, killed [[V]], %bb.{{[0-9]+}}, implicit-def dead $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 361, killed [[V]], %bb.{{[0-9]+}}, implicit-def dead $psw, implicit $psw
 ; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
 ; MIR-NOT:   BRCC_rr
 ; EXP-LABEL: name: cmp64_br_vs0_ne
@@ -3234,19 +3234,19 @@ f:
 ; (10, 5-й), (10, 7-й), (20, o). Копии PHIElim — перед сравнениями.
 ; MIR-LABEL: name: cmp64_br_phi
 ; MIR:       [[V:%[0-9]+]]:gr16alloc = MOV_ir 10,
-; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 359, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[O:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 367, %{{[0-9]+}}, %{{[0-9]+}}, [[O:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 359, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[O]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 367, %{{[0-9]+}}, %{{[0-9]+}}, [[O]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 359, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[O]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 367, %{{[0-9]+}}, %{{[0-9]+}}, [[O]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 359, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  BR_cg [[O]]
 ; MIR:       %{{[0-9]+}}:gr16alloc = PHI [[V]], %bb.3, %{{[0-9]+}}, [[O]], [[V]], %bb.5, [[V]], %bb.7, [[V]], %bb.9
 ; MIR-NEXT:  $r0 = COPY
@@ -3426,13 +3426,13 @@ t:
 ; «истина» с вызовом — блоки цепочки получают размер кадра вызова
 ; (setCallFrameSize), вызов — вне цепочки, после «bne e» на каждое слово.
 ; MIR-LABEL: name: br64
-; MIR:       BRCC_rr 387, %{{[0-9]+}}, %{{[0-9]+}}, [[E:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 389, %{{[0-9]+}}, %{{[0-9]+}}, [[E:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 387, %{{[0-9]+}}, %{{[0-9]+}}, [[E]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 389, %{{[0-9]+}}, %{{[0-9]+}}, [[E]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 387, %{{[0-9]+}}, %{{[0-9]+}}, [[E]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 389, %{{[0-9]+}}, %{{[0-9]+}}, [[E]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 387, %{{[0-9]+}}, %{{[0-9]+}}, [[E]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 389, %{{[0-9]+}}, %{{[0-9]+}}, [[E]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
 ; MIR-NOT:   BRCCW
 ; MIR:       CALL @side
@@ -3569,19 +3569,19 @@ declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
 ; cmp w0; bcs T | → F». В MIR сразу после ISel: 7 блоков по одному BRCC_rr
 ; (383, 363, 357, 365, 357, 365, 357) и PHI в merge; без SELCCW и SELECT_cg.
 ; MIR-LABEL: name: cmp64_val_z_slt
-; MIR:       BRCC_rr 383, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 385, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 363, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 359, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 367, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 359, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 367, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 359, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
 ; MIR:       [[DST:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], %{{[0-9]+}}, [[F]]
 ; MIR-NEXT:  $r0 = COPY [[DST]]
@@ -5419,19 +5419,19 @@ define i64 @cmp64_val_z64_slt(i64 %a, i64 %b) nounwind {
 ; sext → i64: ОДНА цепочка и четыре PHI (форма M4: по слову на результат).
 ; MIR-LABEL: name: cmp64_val_s64_slt
 ; MIR-DAG:   [[NEG:%[0-9]+]]:gr16alloc = MOV_ir -1
-; MIR:       BRCC_rr 383, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 385, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 363, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 359, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 367, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 359, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 367, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 359, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
 ; MIR:       [[D0:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], %{{[0-9]+}}, [[F]]
 ; MIR-NEXT:  [[D1:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], %{{[0-9]+}}, [[F]]
@@ -6124,7 +6124,7 @@ define i16 @cmp64_val_imm_eq(i64 %a) nounwind {
 ; «slt 0»: знак живёт в старшем слове — свёртка до сравнения i16, обычный
 ; ромб select i16 (E2.5), без цепочки: «tst w3; blt T | → F» (как i32.ll).
 ; MIR-LABEL: name: cmp64_val_vs0_slt
-; MIR:       BRCC_r 383, killed %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_r 385, killed %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR:       BR_cg %bb.{{[0-9]+}}
 ; MIR-NOT:   SELCCW
 ; EXP-LABEL: name: cmp64_val_vs0_slt
@@ -6403,19 +6403,19 @@ define i16 @cmp64_val_sel16(i64 %a, i64 %b, i16 %x, i16 %y) nounwind {
 }
 
 ; MIR-LABEL: name: cmp64_val_sel64
-; MIR:       BRCC_rr 383, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 385, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 363, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 359, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 367, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 359, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 365, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 367, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 357, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 359, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
 ; MIR:       [[D0:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], %{{[0-9]+}}, [[F]]
 ; MIR-NEXT:  [[D1:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], %{{[0-9]+}}, [[F]]

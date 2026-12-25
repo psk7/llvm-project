@@ -27,6 +27,8 @@
 // i8, sign_extend_inreg i8; «neg (and x, 1)» для sign_extend_inreg i1).
 // E3.7 (умножение i16: узел MUL, формы MUL_rr/MUL_ir — «mul src,Rodd»;
 // приёмник — нечётный регистр, класс GR16Odd).
+// E3.8 (полное произведение i16: узел MUL_LOHI, формы MUL_PAIR_rr/
+// MUL_PAIR_ir — «mul src,Reven», результат — пара GR32Pair).
 // Фикс дефекта E2.5: «сравнение + ветвь» — ОДИН псевдо-терминатор
 // (BRCC_rr/BRCC_ir/BRCC_r/BRBIT_rr/BRBIT_ir) до последнего прохода перед
 // эмитом; операнды сравнения — в узлах BR_CC/SELECT_CC (узла CMP нет).
@@ -42,7 +44,8 @@
 // описаний (PDP11GenSDNodeInfo.inc, массив нулевого размера) MSVC не
 // компилирует; узлы объявлены: Wrapper (E2.1), RET_GLUE (E2.3),
 // BR_CC/SELECT_CC (E2.5), CALL (E2.6), ADD32/SUB32/ADD64/SUB64 (E3.3),
-// BR_CC_WIDE2/BR_CC_WIDE4 (E3.4), SELECT_CC_WIDE* (E3.5), MUL (E3.7).
+// BR_CC_WIDE2/BR_CC_WIDE4 (E3.4), SELECT_CC_WIDE* (E3.5), MUL (E3.7),
+// MUL_LOHI (E3.8).
 //
 //===----------------------------------------------------------------------===//
 
@@ -450,8 +453,9 @@ def BIC_ir : PDP11BinRmwImm<"BIC", andnot>, PDP11MCRel<"BIC">;
 // источник (любой режим адресации) и пишет результат в R. Регистр обязан
 // быть НЕЧЕТНЫМ: при нечётном R команда оставляет младшие 16 бит
 // произведения (§1.4 п.6), при чётном — 32-битное произведение в паре
-// (R:R+1; старшее слово в чётном регистре) — это E3.8; здесь класс
-// приёмника GR16Odd = {R1,R3,R5} (при кадре с FP регистр R5 зарезервирован
+// (R:R+1; старшее слово в чётном регистре) — формы MUL_PAIR ниже (E3.8);
+// здесь класс приёмника GR16Odd = {R1,R3,R5} (при кадре с FP регистр R5
+// зарезервирован
 // — остаются R1/R3; R1/R3 callee-saved для функций с результатом ≤ i16,
 // §7.2 — функция с умножением сохраняет и восстанавливает R1: цена ABI).
 // Доступна при +mul (в т.ч. отдельно от EIS — К1801ВМ1Г) и при +eis. Без
@@ -505,6 +509,88 @@ def MUL_ir : PDP11CG<(outs GR16Odd:$dst), (ins GR16Alloc:$src1, i16imm:$src2),
   let Defs = [PSW];
   let Constraints = "$src1 = $dst";
 }
+
+//===----------------------------------------------------------------------===//
+// Полное произведение i16 (E3.8, §8.3): «mul src,Reven» — пара регистров
+//===----------------------------------------------------------------------===//
+//
+// При ЧЁТНОМ регистре-приёмнике R команда MUL оставляет 32-битное
+// произведение СО ЗНАКОМ в паре (R:R+1): старшее слово — в чётном регистре
+// R (sub_hi пары GR32Pair), младшее — в нечётном R+1 (sub_lo) (§1.4 п.6,
+// §1.1). Множимое читается из того же чётного регистра R; содержимое R+1
+// командой не читается.
+//
+// Форма: MUL_PAIR_rr / MUL_PAIR_ir — результат и первый источник — ПАРЫ
+// (GR32Pair), связанные двухадресно (Constraints = "$src1 = $dst"): множимое
+// обязано лежать в чётном регистре приёмника. Синтаксиса связки «$src1 =
+// $dst.sub_hi» в TableGen нет (имена с точкой — только под-операнды), поэтому
+// связываются целые пары: входную пару строит селектор (PDP11ISelDAGToDAG::
+// selectMulLoHi) как REG_SEQUENCE(undef:sub_lo, множимое:sub_hi) — младшее
+// слово входа не читается. Двухадресный проход вставляет «dst = COPY src1»
+// (копия пары — copyPhysReg, два MOV), на -O1+ её убирает коалесцер; слова
+// результата читают EXTRACT_SUBREG sub_lo / sub_hi (тот же селектор).
+//
+// Формы:  MUL_PAIR_rr — «mul Rsrc,Reven» (регистр-источник, 2 байта);
+//         MUL_PAIR_ir — «mul #imm,Reven» (непосредственный источник, 4 байта).
+// Некоммутативна: у источников разные классы (пара / слово), поменять их
+// местами двухадресный проход не сможет. Паттерна нет — выбирает C++.
+// Флаги: Defs = [PSW] (N/Z по младшему слову результата; CodeGen их не
+// читает — потребитель всегда ставит их сам). Доступна при +mul и +eis —
+// узел PDP11ISD::MUL_LOHI строится только тогда (PDP11ISelLowering.cpp).
+//
+// Узел PDP11ISD::MUL_LOHI — два результата i16 (младшее и старшее слово
+// произведения СО ЗНАКОМ); строит его ТОЛЬКО целевой DAGCombine при +mul
+// (PerformDAGCombine, E3.8): «mul (sext i16 a), (sext i16 b)» i32/i64 —
+// одна MUL вместо вызова __mulsi3 (§8.3; zext/zext — старшее слово с
+// поправками), и llvm.{s,u}mul.with.overflow.i16. ISD-узлы
+// MULHS/MULHU/*MUL_LOHI i16 остаются Expand: их создатели (BuildSDIV/
+// expandMUL/expandMULO) проверяют isOperationLegalOrCustom и открываются
+// только с Custom-действием — а тогда деление на константу пошло бы через
+// mulh + сдвиги-libcall'ы, а mul i32/i64 — «школьным» разложением.
+// Пересмотр — E3.10 (сдвиги станут командами).
+def SDT_PDP11MulLoHi : SDTypeProfile<2, 2, [SDTCisSameAs<0, 1>,
+                                             SDTCisSameAs<1, 2>]>;
+def PDP11mullhi : SDNode<"PDP11ISD::MUL_LOHI", SDT_PDP11MulLoHi>;
+
+def MUL_PAIR_rr : PDP11CG<(outs GR32Pair:$dst),
+                          (ins GR32Pair:$src1, GR16Alloc:$src2),
+                          "#MUL_PAIR_rr",
+                          []>,
+                 PDP11MCRel<"MUL"> {
+  let Defs = [PSW];
+  let Constraints = "$src1 = $dst";
+}
+def MUL_PAIR_ir : PDP11CG<(outs GR32Pair:$dst),
+                          (ins GR32Pair:$src1, i16imm:$src2),
+                          "#MUL_PAIR_ir",
+                          []>,
+                 PDP11MCRel<"MUL"> {
+  let Defs = [PSW];
+  let Constraints = "$src1 = $dst";
+}
+
+// Спилы и восстановления пар (E3.8): ОДНА псевдоинструкция на обращение к
+// объекту 4 байта — так требует регаллокатор (InlineSpiller включает в
+// интервалы живости ровно одну вставленную инструкцию; канон RISCV — псевдо
+// PseudoRV32ZdinxSD для спила GPRPair). Раскрываются двумя MOV_mr / MOV_rm
+// (слова объекта: sub_lo в начале, sub_hi в слове +2) в
+// PDP11InstrInfo::expandPostRAPseudo — после регаллокации и PEI (база
+// FrameIndex в cgmem уже раскрыта eliminateFrameIndex). Строят их
+// storeRegToStackSlot / loadRegFromStackSlot; паттернов нет. isPseudo —
+// проход ExpandPostRAPseudos спрашивает цель только о псевдоинструкциях.
+def SPILL_PAIR : PDP11CG<(outs), (ins cgmem:$dst, GR32Pair:$src),
+                         "#SPILL_PAIR",
+                         []> {
+  let isPseudo = 1;
+  let mayStore = 1;
+}
+def RELOAD_PAIR : PDP11CG<(outs GR32Pair:$dst), (ins cgmem:$src),
+                          "#RELOAD_PAIR",
+                          []> {
+  let isPseudo = 1;
+  let mayLoad = 1;
+}
+
 
 //===----------------------------------------------------------------------===//
 // Логика i16 (E3.2, §9): and / xor / not / bswap

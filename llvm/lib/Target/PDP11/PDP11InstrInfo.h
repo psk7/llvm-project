@@ -12,7 +12,10 @@
 // формы, включая CALL и SP-формы кадра), анализ/вставка/удаление ветвей
 // (BR_cg/Bcc_cg + канонические), интерфейс BranchRelaxation (E2.5).
 // copyPhysReg — через MOV_rr (E2.3; источник может быть SP — E2.6) и
-// MOV_rsp («mov Rn,SP»); спилы в стек — MOV_mr/rm по X(SP) (E2.4).
+// MOV_rsp («mov Rn,SP»); спилы в стек — MOV_mr/rm по X(SP) (E2.4). Пары
+// GR32Pair (E3.8) — copyPhysReg двумя MOV по словам (sub_hi, sub_lo), спилы
+// пар — псевдо SPILL_PAIR / RELOAD_PAIR (объект 4 байта), раскрываются
+// двумя MOV_mr/rm в expandPostRAPseudo.
 // Фикс дефекта E2.5: «сравнение + ветвь» — псевдо-терминаторы BRCC_*
 // (Cond = {Bcc, форма сравнения, операнды}); раскрытие перед эмитом —
 // expandCompareBranch (его вызывает PDP11ExpandBRCC).
@@ -56,6 +59,11 @@ public:
       int FrameIdx, const TargetRegisterClass *RC, Register VReg,
       unsigned SubReg = 0,
       MachineInstr::MIFlag Flags = MachineInstr::NoFlags) const override;
+
+  /// Раскрытие псевдоинструкций после регаллокации (E3.8): SPILL_PAIR /
+  /// RELOAD_PAIR — два MOV_mr / MOV_rm по словам объекта пары. false —
+  /// инструкция не такого вида (ничего не менялось).
+  bool expandPostRAPseudo(MachineInstr &MI) const override;
 
   /// §6.2: 2 + 2×(число «общих операндов» с доп. словом).
   unsigned getInstSizeInBytes(const MachineInstr &MI) const override;

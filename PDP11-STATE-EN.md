@@ -20,22 +20,38 @@
 > names `PDP11-STATE.md` or the target `README.md` as the file to update, the
 > `-EN` file is meant.
 >
-> Checkpoint updated: **2026-12-24 -- E3.7 DONE: THE MULTIPLICATION i16:
-> MUL INTO AN ODD REGISTER (target code only, 10 files; `mul i16` with
-> +mul/+eis -> «MUL src,Rodd» -- the low 16 bits of the product, the
-> node PDP11ISD::MUL + the forms MUL_rr/MUL_ir (GR16Odd out, GR16Alloc
-> sources, tied, isCommutable); without the feature the libcall
-> __mulhi3 as before; `x * 2^k` stays a shift libcall until E3.10, mul
-> i32/i64 stay libcalls, sec. 3.19; TOGETHER WITH the MC-layer fix of
-> the E1 EIS textual order: MACRO-11 «mul src,R» (binutils REG_OP_REV)
-> + the bare-register check for the EIS four and for jsr/xor, the
-> MCInst layout unchanged; AND the subtarget correction T9: the
-> TargetLowering is now created AFTER the feature parsing (a
-> unique_ptr, the Mips canon) -- before it hasMUL() in its constructor
-> was always false and the MUL would never have been selected). The
-> code and the tests are in the working tree, awaiting the user's
-> commit "PDP11 E3.7" (the base is 48fa4cf5fed0 "PDP11 E3.6").
-> Done before: E3.6 COMMITTED 48fa4cf5fed0 ("PDP11 E3.6", 2026-12-23;
+> Checkpoint updated: **2026-12-25 -- E3.8 DONE: THE REGISTER PAIRS
+> GR32Pair: THE INFRASTRUCTURE + THE FULL PRODUCT OF i16 (target code
+> only: 9 files by e38-apply.py +567/-56 and the MIR-pinned Bcc_cg
+> opcodes of five OLD tests renumbered +2 by the second driver
+> e38-renum.py, 109 pins -- the two new spill/reload pseudos sort in
+> the opcode enum BEFORE every non-pseudo, so every non-pseudo opcode
+> shifted; the plan's F25 "the Bcc codes are unchanged" was wrong, the
+> control lit caught it; with +mul/+eis `mul i32/i64` of two 16-bit
+> operands (sext/anyext/zext from <= i16, sextload/zextload/anyext
+> load, a constant) -> the node PDP11ISD::MUL_LOHI (two i16 results
+> lo/hi) -> MUL_PAIR_rr/ir (GR32Pair tied; the pair is built by the
+> C++ selector as MACHINE nodes: REG_SEQUENCE + EXTRACT_SUBREG, the VT
+> i16) -> «mul src,Reven»: the even register the high word, R+1 the
+> low one; the high half signed and corrected-unsigned, the whole
+> i32/i64 product (the i64 upper words = the SIGN EXTENSION of hi --
+> a real codegen bug found by the simulator in the rehearsal, fixed
+> before the tree was touched), llvm.{s,u}mul.with.overflow.i16 (the
+> flag a setcc; without +mul an honest fatal with the NEW message,
+> unsupported.ll updated; i32/i64 mulo -> E3.14); the pairs'
+> infrastructure: copyPhysReg by words, ONE spill/reload pseudo per
+> access (SPILL_PAIR/RELOAD_PAIR -> expandPostRAPseudo); NO
+> legalization-action changes -- a TARGET DAGCombine (ISD::MUL/SMULO/
+> UMULO at hasMUL) is the only way to the instruction: Custom for the
+> ISD mulh nodes would have opened their generic creators (the mulh
+> division chains with shift libcalls, the schoolbook mul i32/i64) --
+> a regression; a small gain beyond the sketch: `trunc ((long)a *
+> (long)b)` is one MUL (was a __mulsi3 call: DAGCombiner hides the
+> sexts in any_extend). The code and the tests are in the working
+> tree, awaiting the user's commit "PDP11 E3.8" (the base is
+> 354110a69028 "PDP11 E3.7").
+> Done before: E3.7 COMMITTED 354110a69028 ("PDP11 E3.7", 2026-12-24;
+> results -- sec. 3.19), E3.6 COMMITTED 48fa4cf5fed0 ("PDP11 E3.6", 2026-12-23;
 > results -- sec. 3.18), E3.5 COMMITTED 7978390b8b70 ("PDP11 E3.5", 2026-12-22;
 > results -- sec. 3.17), E3.4 COMMITTED 48d3b309756b ("PDP11 E3.4", 2026-12-22;
 > results -- sec. 3.16), the fix of defect (c) COMMITTED 06b5bde4ca40
@@ -46,7 +62,7 @@
 > 0fb9d1062821 (multiword ADD/SUB i32/i64: ADD/ADC and SUB/SBC chains),
 > E3.2 -- a32153213dd8, E3.1 -- 47bbdb45fbf2, STAGE E2 -- 88a2c92d6110, the
 > English working documents -- 04572b6c8ae2; the next step -- only on the
-> user's explicit instruction (the plan: E3.7, the multiplication i16).**
+> user's explicit instruction (the plan: E3.9, the division i16).**
 >
 > State: closed are E0 (architecture registration), E1 (MC layer) and E2
 > (minimal CodeGen: i16, calls, frame, load/store, branching -- both llc
@@ -68,21 +84,28 @@
 > E3.7 -- the multiplication i16 (with +mul/+eis: MUL into an odd
 > register, the divisibility folds of DAGCombiner included; without the
 > feature the libcall __mulhi3; the EIS textual order of the assembler
-> is MACRO-11 «mul src,R» with the bare-register check).
-> CodeGen/PDP11 -- 40 tests, 410 RUN lines;
-> regression over the 9 standard paths -- 1153 tests, 0 failures; the
+> is MACRO-11 «mul src,R» with the bare-register check);
+> E3.8 -- the register pairs GR32Pair + the full product of i16 (with
+> +mul/+eis: «mul src,Reven» -- the high half, the whole i32/i64
+> product of two 16-bit operands and
+> llvm.{s,u}mul.with.overflow.i16; the pairs: allocation, copies,
+> one-pseudo spills/reloads; without the feature an honest fatal with
+> the new message; mul i32/i64 of WIDER operands stay libcalls).
+> CodeGen/PDP11 -- 42 tests, 457 RUN lines;
+> regression over the 9 standard paths -- 1155 tests, 0 failures; the
 > extended run -- 5652, 0 failures. What has been built and how it is
 > arranged -- sec. 3 (E3.1 -- sec. 3.8, E3.2 -- sec. 3.9, E3.3 -- sec. 3.10,
 > the E2.5 fix -- sec. 3.11, the fix of defect (a) -- sec. 3.12, the fix of
 > defect (b) -- sec. 3.13, the fix of defect (c) -- sec. 3.15, E3.4 -- sec.
-> 3.16, E3.5 -- sec. 3.17, E3.6 -- sec. 3.18, E3.7 -- sec. 3.19);
+> 3.16, E3.5 -- sec. 3.17, E3.6 -- sec. 3.18, E3.7 -- sec. 3.19, E3.8 -- sec.
+> 3.20);
 > the E3 plan with steps and pitfalls -- sec. 4 (status and deviations -- at
 > the beginning of the corresponding step); API lessons -- since 2026-12-23
 > in the SEPARATE file `PDP11-LESSONS-EN.md` (the former sec. 5; items
 > 81-90 -- E3.1, 91-99 -- E3.2, 100-110 -- E3.3, 111-120 -- the E2.5 fix,
 > 121-128 -- the fix of defect (a), 129-138 -- the fix of defect (b), 139-141
 > -- the preparation and the fix of defect (c), 142-150 -- E3.4, 151-159 -- E3.5,
-> 160-176 -- E3.6, 177-194 -- E3.7);
+> 160-176 -- E3.6, 177-194 -- E3.7, 195-214 -- E3.8);
 > environment and scripts --
 > sec. 1 and sec. 6 (the control build was rebuilt on R: after the F:
 > crash, and repaired on 2026-12-23 after the TEMP cleanup of Windows). The
@@ -187,7 +210,10 @@ after the F: crash)
   FileCheck/not/split-file/count, llvm-{readobj,readelf,objdump,nm,size,objcopy,
   strip,ar,dwarfdump,symbolizer}, obj2yaml/yaml2obj
 
-**Mandatory regression for every step -- 9 standard paths** (at E3.7:
+**Mandatory regression for every step -- 9 standard paths** (at E3.8:
+1155 tests = 1099 PASS + 55 Unsupported + 1 XFAIL (E3.8 adds two CodeGen
+FILES +47 RUN lines -- 410 -> 457 RUN lines of CodeGen/PDP11; MC/PDP11
+and MC/Disassembler unchanged); at E3.7:
 1153 tests = 1097 PASS + 55 Unsupported + 1 XFAIL (E3.7 adds three
 CodeGen FILES +54 RUN lines and one MC file -- 356 -> 410 RUN lines of
 CodeGen/PDP11, MC/PDP11 29 -> 30); at E3.6: 1149
@@ -208,19 +234,21 @@ fix: 1142 = 1086 + 55 + 1; at E3.3 it was 1141 =
 way; Unsupported/XFAIL
 are target-independent, the pre-existing ones;
 the list of Unsupported by name is in the log with `--show-unsupported`, the
-baseline is `R:\etc\temp\opencode\e37.log` (the previous one -- `e36.log`;
+baseline is `R:\etc\temp\opencode\e38.log` (the previous one -- `e37.log`;
 name comparison --
 `e33-regcmp.ps1 -Base <baseline> -Now <log>` -- its "unsupported names"
 line works, its "pass lines" part is a no-op that ends with a harmless
 `Compare-Object` error on the empty lists; the built-in name comparison in
 `e32-reg9.ps1` does not work either -- it prints base=0/now=0, use only its
-summary; THE NAMES of the PASSING tests -- since E3.7:
-`powershell -File R:\etc\temp\opencode\e37\e37-regv.ps1 -Tag <t> -Base
+summary; THE NAMES of the PASSING tests -- since E3.8:
+`powershell -File R:\etc\temp\opencode\e38\e38-regv.ps1 -Tag <t> -Base
 <the -v base log of the previous step>` (a second run of the 9 paths with
-lit -v; the -sv logs carry no per-test lines -- lesson 191; the E3.7 base
-is `R:\etc\temp\opencode\e37v-base.log`, 1093 names): PASS names 1093 ->
-1097, differences = exactly the four new tests, "REGV: OK");
-run -- `powershell -File R:\etc\temp\opencode\e32-reg9.ps1 -Tag
+lit -v; the -sv logs carry no per-test lines -- lesson 191; the E3.8 base
+is `R:\etc\temp\opencode\e38v-base.log`, 1097 names): PASS names 1097 ->
+1099, differences = exactly the two new tests, "REGV: OK");
+the extended run -- `fixa-ext.ps1 -Tag <t>` (the paths:
+`e31-ext-paths.txt`; at E3.8: 5652 = 5634 + 3 + 15, UNCHANGED);
+the 9-path run itself -- `powershell -File R:\etc\temp\opencode\e32-reg9.ps1 -Tag
 <log name> -Base <baseline>`):
 ```powershell
 $t = "D:\dev\llvm\llvm-aipdp-11\llvm\test"
@@ -2111,6 +2139,122 @@ Done 2026-12-24 (the preparation record
   `e37-ext.log` and `e37v.log` (the PASS names) = the regression
   baselines; the tools -- sec. 6, the `e37-*` block.
 
+### 3.20 Results of E3.8 -- the register pairs GR32Pair: the
+infrastructure + the full product of i16 (what has been built)
+
+Done 2026-12-25 (the preparation record
+`R:\etc\temp\opencode\e38\e38-plan.md`, the operational one
+`e38-progress.md`; THE SOURCE OF TRUTH of the edits: the driver
+`e38-apply.py` + the spec modules `e38-x-*.py` (9 files, +567/-56) and
+the SECOND driver `e38-renum.py` (five old tests, the MIR-pinned Bcc
+opcodes +2); the code is in the tree, awaiting the user's commit
+"PDP11 E3.8").
+
+- **The way to the instruction (D1, the sketch's Custom actions
+  rejected).** NO legalization-action changes: MULHS/MULHU/
+  SMUL_LOHI/UMUL_LOHI i16 stay Expand -- their generic creators are
+  gated by isOperationLegalOrCustom, and Custom would open them ALL
+  (BuildSDIV/BuildUDIV: the division by a constant as mulh + shift
+  chains with libcalls; expandMUL: the schoolbook mul i32/i64) -- a
+  regression against E3.7. The full product is reached by a TARGET
+  DAGCombine only: `setTargetDAGCombine({ISD::MUL, ISD::SMULO,
+  ISD::UMULO})` when hasMUL(); `PerformDAGCombine` (it runs BEFORE
+  legalization): `mul i32/i64` of two 16-bit operands (SIGN_EXTEND /
+  ANY_EXTEND / ZERO_EXTEND from <= i16, sextload/zextload/anyext-load,
+  a constant) -> the node `PDP11ISD::MUL_LOHI` (two i16 results lo/hi,
+  the SIGNED product) packed into BUILD_PAIRs; both unsigned ->
+  `correctUnsignedHigh` (hi_u = hi_s + (a<0 ? b : 0) + (b<0 ? a : 0);
+  an operand with bit 15 known zero needs no correction); an i64
+  result: the upper words are the SIGN EXTENSION of hi (SRA hi,15) or
+  zeros -- a real codegen bug of the first rehearsal (the simulator:
+  4 * 32767 gave the words 0x0001, 0x0001), fixed before the tree was
+  touched; SMULO/UMULO i16 -> the node + setcc (signed: hi != SRA
+  lo,15 -- a `__ashrhi3` call until E3.10, as in the generic
+  expandMULO; unsigned: the corrected hi != 0); the flag unused ->
+  the plain mul i16 of E3.7; anything else -> SDValue() (the generic
+  libcall, as on E3.7); i32/i64 mulo -> the honest fatal (E3.14). A
+  small gain beyond the sketch: `trunc ((long)a * (long)b)` is one MUL
+  (was a `__mulsi3` call; DAGCombiner hides the sexts in any_extend).
+- **The selection (C++, the ARM/RISCV canon).** A node with an
+  illegal type cannot exist before selection (LegalizeOp asserts), so
+  the pair is built in `PDP11DAGToDAGISel::selectMulLoHi` as MACHINE
+  nodes: REG_SEQUENCE (operand 0 = the register-class index
+  GR32PairRegClassID; the unread lane an IMPLICIT_DEF -- ISD::UNDEF is
+  never selected), the multiplicand in the EVEN register (sub_hi),
+  MUL_PAIR_rr / MUL_PAIR_ir (tied "$src1 = $dst", NOT commutable, no
+  pattern), the used result words as EXTRACT_SUBREG machine nodes;
+  the value type of the pair nodes = MVT::i16 (the ILP scheduler reads
+  the VT of every used def; i32 would crash it, MVT::Untyped too).
+- **The infrastructure (PDP11InstrInfo).** copyPhysReg of a pair =
+  two MOV_rr by words; a spill/reload = ONE pseudo per access
+  (SPILL_PAIR/RELOAD_PAIR -- the allocator counts instructions), both
+  expanded in expandPostRAPseudo into two MOV_mr/MOV_rm (the MMO
+  split into two 2-byte ones; the target erases the pseudo; a
+  physical register operand never carries a subregister index);
+  loadRegFromStackSlot with a SubReg reads one word at the subreg
+  offset; mixed combos = honest fatals. getInstSizeInBytes 2/4;
+  MCInstLower: the canonical MUL with the EVEN register of the pair.
+- **The honest diagnostic.** llvm.{s,u}mul.with.overflow.i16 without
+  +mul -> the new message naming the missing instruction
+  («требует команду MUL (+mul: -mcpu=vm1g или -mattr=+eis)»); i32/i64
+  -> «будет реализован на этапе E3.14 (цепочки переноса)»
+  (unsupported.ll updated).
+- **The tests.** Two NEW files (not a section of mul-eis.ll, so that
+  its deliberate lines stay): `mul-pair.ll` (26 functions, 26 RUN
+  lines; DEF = NOT-only on the default CPU, NOW = NOT-only, MIR after
+  ISel in both pipelines, OBJ bytes, the diff-based equivalence
+  +mul/vm1g/new-PM == +eis) and `mul-overflow.ll` (8 functions, 21
+  RUN lines; no DEF lines -- without +mul every function is an honest
+  fatal, unsupported.ll owns that case; the file joined the
+  diagnostic -Skip lists of the shared sweep/hazard tools for the
+  same reason). The negative control of the deliberate lines: 17
+  broken-line cases, all fail by their own directive
+  (e38-litfail.py --tree). THE MIR-PINNED Bcc OPCODES of five OLD
+  tests renumbered +2 by e38-renum.py (i32.ll 39, i64.ll 60,
+  mul-eis.ll 1, select-call.ll 7, sink-select-crash.ll 2): the two
+  new pseudos sort in the opcode enum BEFORE every non-pseudo
+  instruction (CodeGenTarget.cpp: isPseudo first, then by name), so
+  EVERY non-pseudo opcode shifts +2 (Bcc_cg 354..397 -> 356..399;
+  the E3.7 experience did NOT generalize -- its shift was purely
+  alphabetical and below the Bcc region). The rehearsal's blind spot:
+  e38-oldcmp.py skips the -stop-after RUN lines; the control lit
+  (V4) was the first to see it -- 5 old tests failed on their MIR
+  lines, 109 pins renumbered, lit 42/42 again.
+- **The verification.** The control build = the private rehearsal
+  build everywhere (the two tests regenerated in the tree
+  byte-identically, 2/2; the probe asm 224/224 under +eis, 184/184 by
+  default -- the default CPU is byte-identical to E3.7; 28 probes
+  change, 18 must-not-change shapes do not, 10 shapes that were an
+  honest fatal now compile; -O1/-O3: 236 runs, 8 failed = the 2
+  generic crashes, 57/57 round-trips, 0 hazards). lit: CodeGen/PDP11
+  42/42 (457 RUN lines), MC/PDP11 30/30, MC/Disassembler/PDP11 4/4.
+  The regression: the 9 paths 1155 = 1099 PASS + 55 Unsupported + 1
+  XFAIL (the PASS names 1097 -> 1099, exactly the two new tests); the
+  extended run 5652 unchanged; every old test byte-identical in
+  every variant of its own RUN lines (113 variants incl. +eis/vm1g;
+  the MIR lines are verified by lit itself); the sweep 222 runs / 74
+  round-trips; the hazard scan 222/0. The executable check
+  (e38-sim.py on the control build): 206 098 cases (157 630 + 48 468)
+  at -O0 AND at -O2, 0 mismatches. The user's Debug build: 33 steps,
+  0 warnings; PHASE1 457/457; PHASE2 144 variants compared (the
+  split-file tests aside), both refuse 8 (musttail x4 -- the known;
+  mul-overflow x4 -- the new honest default-CPU fatal), 136
+  byte-identical + 8 diffs: the 6 known (call.ll -O2 farloop x2, the
+  E3.7 mul loops x4) + mul-pair x2 -- the DEFAULT-CPU -O2 store order
+  around the __mulsi3 call (the scheduler class again; the region is
+  NOT pinned by the tests, PHASE1 passes; the simulator on the Debug
+  build's OWN objects: 157 630 cases, 0 mismatches, with +eis and on
+  the default CPU alike).
+- **Found on the way (not E3.8's):** the SECOND pre-existing generic
+  crash: `llvm.smul.fix.i32(a, b, scale != 0)` asserts in the type
+  legalizer ("TableId should be non-zero", LegalizeTypes.h:161; both
+  CPUs, BEFORE = AFTER) -- an E3.14 candidate, no owner in
+  unsupported.ll yet.
+- The outputs `R:\etc\temp\opencode\e27-replay-e38\` = the asm
+  baseline for the next step (E3.9); `R:\etc\temp\opencode\e38.log`,
+  `e38-ext.log` and `e38v.log` (the PASS names) = the regression
+  baselines; the tools -- sec. 6, the `e38-*` block.
+
 ---
 
 ## 4. E3 STAGE PLAN - types i1/i8/i32/i64, shifts, multiplication/division, multiword comparisons
@@ -2186,7 +2330,9 @@ Done 2026-12-24 (the preparation record
   sec. 3.7 item 5); a test with register pressure at -O0 and -O2 for each
   chain.
 - **Pairs and odd registers:** i16 MUL -> GR16Odd; the full product, DIV,
-  ASHC -> GR32Pair (the even one is the high word).
+  ASHC -> GR32Pair (the even one is the high word). E3.8: the full
+  product and the pairs' infrastructure are DONE (sec. 3.20); DIV
+  (E3.9) and ASHC (E3.12) reuse the pairs.
 - **SOB loops:** only BACKWARD (0..63 words); the counter is a GR16Alloc vreg,
   a PHI in the loop body; a libcall instead of a loop -- only by the rules of
   the spec sec. 8.1 (minsize, `-pdp11-shift-loops=false`).
@@ -2754,6 +2900,25 @@ bits), otherwise the libcall `__mulhi3` (spec sec. 8.3).
   cpu-flags.ll is to be extended.
 
 #### E3.8 - Register pairs GR32Pair: infrastructure + the full product [L]
+> **STATUS (2026-12-25): DONE, NOT COMMITTED (awaiting the user's commit
+> "PDP11 E3.8"; the results -- sec. 3.20).** The deviations from this
+> sketch: (1) the way to the instruction -- NOT Custom actions of
+> SMUL_LOHI/MULHS/MULHU (they stay Expand: their generic creators are
+> gated by isOperationLegalOrCustom and Custom would have opened the
+> mulh division chains and the schoolbook mul i32/i64) -- a TARGET
+> DAGCombine only (D1 of the preparation); (2) the sketch's tie
+> "$src1 = $dst.sub_hi" is not expressible: the pair tie is WHOLE
+> (the two-address pass), the multiplicand is put into the even
+> register by a REG_SEQUENCE machine node the selector builds;
+> (3) the tests are TWO NEW FILES (mul-pair.ll, mul-overflow.ll),
+> not a section of mul-eis.ll (so that its deliberate lines stay);
+> (4) llvm.{s,u}mul.with.overflow.i16 implemented together with the
+> i16 forms (the E3.1 status named E3.8 the owner); (5) the spill of
+> a pair = ONE pseudo per access (the allocator counts instructions),
+> expanded by expandPostRAPseudo; (6) the MIR-pinned Bcc_cg opcodes of
+> five old tests renumbered +2 (the new pseudos sort before every
+> non-pseudo opcode). Variant B (the fixed physical pair R0:R1) was
+> not needed.
 **Follow-up work:** the even+odd pairs (R0_R1, R2_R3, R4_R5 -- declared since
 E2.2, not used) become working: allocation, copies, spills; the first consumer
 is `MUL src,Reven` (a 32-bit product: R is the high word, R+1 the low one,
@@ -3027,6 +3192,8 @@ types") does not depend on it.
 | LLDB | -- | E8 | sec. 16 |
 | C++ exceptions (invoke/landingpad/resume) | OUTSIDE THE SPEC'S SCOPE (sec. 14.2) -- an honest fatal | -- (the customer's decision) | sec. 14.2 |
 | a frame > 64K | an honest fatal (a hardware limit) | -- | sec. 7.3 |
+| **From E3.8 (sec. 3.20):** the sign of the low word of a signed overflow («SRA lo,15») and the i32 result of the high half (pair_hi_wide) are `__ashrhi3` calls (as in the generic expandMULO); the Custom actions of the ISD mulh nodes + the mulh division chains (revisit the DAGCombine decision D1 when shifts are instructions); the memory form of MUL_PAIR; the flag effects of MUL (getFlagEffects) | the target DAGCombine of E3.8 + libcalls | E3.10 (the first two), E4 (the forms) | sec. 8.3, sec. 3.20 |
+| **The pre-existing generic crashes (found at E3.7/E3.8; both CPUs, before = after):** `llvm.smul.fix.i16` -> "Do not know how to expand this operator's operand!"; `llvm.smul.fix.i32` with scale != 0 -> the assert "TableId should be non-zero" (LegalizeTypes.h:161); no owner line in `unsupported.ll` yet | fatal / assert | E3.14 | sec. 3.19, sec. 3.20 |
 
 ### 4.6 History of the E1 and E2 plans (closed; details -- PDP11.md sec. 20 and git)
 
@@ -3376,6 +3543,44 @@ into account in sec. 3.7 and sec. 5):
      taken on the E3.6 code) + `e37-asmcmp.py` + `e37-fixacheck.cmd` +
      `e37-backup.ps1` + `e37-append-row.py` (the PDP11.md sec. 20 row);
      the logs `e37-regall.log`, `e37-user-replay.log`, `e37-sim-*.log`.
+    - E3.8 (2026-12-24/25; the directory `R:\etc\temp\opencode\e38\`):
+      `e38-plan.md` (the preparation record: the facts F1-F26, the
+      design D1-D8, the recipe V0-V10, the decision points P1-P7;
+      read FIRST) and `e38-progress.md` (the operational record of
+      BOTH sessions; where the two differ, the progress wins);
+      `e38-apply.py` + the spec modules
+      `e38-x-{regtd,td,lowerh,lower,isel,instr,mc,unsup}.py` -- THE
+      SOURCE OF TRUTH of the 9 file edits (+567/-56; the anchor check
+      writes nothing without --go) + THE SECOND DRIVER `e38-renum.py`
+      (the MIR-pinned Bcc_cg opcodes of five old tests, +2, one-pass
+      regex with per-file count anchors) + `e38-sync.py [--go]` (14
+      files: the tree = HEAD + both drivers; apply-head\ = the
+      recorded applied state) + the diffs `e38-apply.diff` /
+      `e38-renum-tree.diff`; `e38-mkpriv.py` + `priv\bin\` (the
+      private rehearsal build, 24 TUs, 0 warnings -- the whole step
+      rehearsed before the tree was touched); `e38-probe1.ll` (58
+      functions) + `e38-rcmatrix.py` + `e38-defaultcmp.py` +
+      `e38-changed.py` + `e38-oldcmp.py` (the asm identity of the
+      old tests in every variant of their own RUN lines; NOTE: it
+      SKIPS the -stop-after MIR lines -- the control lit is the only
+      complete check, lesson 214) + `e38-o13.py` (-O1/-O3); the
+      drafts `e38-{mul-pair,mul-overflow}.ll` + `e38-mktests.py` (the
+      generator chain e38-gen.py + e38-decorate.py; a regeneration
+      ALWAYS starts from the drafts) + `e38-stage\` +
+      `e38-stagecmp.py` (2/2 byte-identical) + `e38-litfail.py
+      --tree` (17 broken-line cases) + `e38-sweep.py`; `e38-sim.py`
+      (the executable check: the 32-bit MUL over a pair added to the
+      machine layer; 206 098 cases, 0 mismatches; run SEQUENTIALLY --
+      the shared temp objects; --ctl/--bin name the tools
+      explicitly); `e38-regall.ps1` (V5a-g; the sweep/hazard
+      expectations updated: mul-overflow.ll joined their diagnostic
+      skip lists -- the file is +eis-only) + `e38-regv.ps1` (the PASS
+      names; the base `e38v-base.log`, 1097 names) + `e38-asmcmp.py`
+      (140/140) + `e38-fixacheck.cmd` (the 14 edited files) +
+      `e38-backup.ps1` + `e38-append-row.py` (the PDP11.md sec. 20
+      row) + `e38-mkreg.py` (the derivation of the regression tools
+      from the E3.7 ones, re-runnable and deterministic); the logs
+      `e38-regall.log`, `e38-user-replay.log`, `e38-sim-*.log`.
 - **Verification of the user's build** (Debug + assertions, clang64, shared
   libraries): `llc -version` -> pdp11; replay of the RUN lines with its
   binaries by the stand above; byte-for-byte agreement with the control
@@ -3394,14 +3599,23 @@ into account in sec. 3.7 and sec. 5):
   errors), at E3.6 -- 122 of 124 (RUN lines -- 356/356, 37 tests; the
   build: 149 + 30 steps, 0 warnings, 0
   errors), at E3.7 -- 130 of 136 (RUN lines -- 410/410, 40 tests; the
-  build: 46 steps, 0 warnings, 0 errors): the
+  build: 46 steps, 0 warnings, 0 errors), at E3.8 -- 136 of 144
+  (RUN lines -- 457/457, 42 tests; the build: 33 steps, 0 warnings,
+  0 errors; "both refuse" 8: musttail x4 -- the known -- and
+  mul-overflow x4 -- the new honest default-CPU fatal, the file is
+  +eis-only): the
   differences are the call.ll -O2 farloop (2; a chain of independent
-  "add" -- the same set of lines) and, since E3.7, the same scheduler
+  "add" -- the same set of lines), since E3.7 the same scheduler
   class in the `__mulhi3` loops of mul-eis/mul-noeis (4; two
   independent setup loads + the store before the libcall, the opposite
-  order and register pair); the common scheduler gives a different
+  order and register pair), and since E3.8 the same class in the
+  default-CPU -O2 store order around the `__mulsi3` call of
+  mul-pair (2; the region is NOT pinned by the tests, PHASE1 passes;
+  the simulator on the Debug build's own objects: 157 630 cases,
+  0 mismatches, with +eis and on the default CPU alike); the common
+  scheduler gives a different
   order in Debug/clang64 and Release/MSVC; within each build it is
-  deterministic, and both orders are correct (E3.7: the simulator
+  deterministic, and both orders are correct (E3.7/E3.8: the simulator
   proves it on EACH build's own objects; the pinned lines of the tests
   tolerate both orders). An assert of the user's build
   fired for the first time at E3.6 (lesson 150 caught it before the stand):
@@ -3478,8 +3692,7 @@ into account in sec. 3.7 and sec. 5):
   separate file `PDP11-LESSONS-EN.md` (the former sec. 5 of this file) is
   the USER's work committed together with E3.6; the E3.6 lessons (items
   160-176) are APPENDED there, and this file only points to it.
-  **Uncommitted as of 2026-12-24 -- E3.7** (awaiting the user's commit
-  "PDP11 E3.7"; the base is 48fa4cf5fed0 "PDP11 E3.6"):
+  The commit "PDP11 E3.7" (354110a69028, 2026-12-24):
   `llvm/lib/Target/PDP11/{PDP11InstrEIS.td, PDP11InstrCodeGen.td,
   PDP11MCInstLower.cpp, PDP11InstrInfo.cpp, PDP11ISelLowering.cpp,
   PDP11ISelLowering.h, PDP11Subtarget.h, PDP11Subtarget.cpp,
@@ -3493,6 +3706,19 @@ into account in sec. 3.7 and sec. 5):
   `PDP11-STATE-EN.md`, `PDP11-LESSONS-EN.md` (items 177-194),
   `llvm/lib/Target/PDP11/README-EN.md`, `PDP11.md` (sec. 20). No common
   LLVM code is touched in E3.7.
+  **Uncommitted as of 2026-12-25 -- E3.8** (awaiting the user's commit
+  "PDP11 E3.8"; the base is 354110a69028 "PDP11 E3.7"):
+  `llvm/lib/Target/PDP11/{PDP11RegisterInfo.td, PDP11InstrCodeGen.td,
+  PDP11ISelLowering.h, PDP11ISelLowering.cpp, PDP11ISelDAGToDAG.cpp,
+  PDP11InstrInfo.cpp, PDP11InstrInfo.h, PDP11MCInstLower.cpp}`;
+  `llvm/test/CodeGen/PDP11/{unsupported.ll, i32.ll, i64.ll,
+  mul-eis.ll, select-call.ll, sink-select-crash.ll}` (the last five
+  are the MIR-pinned Bcc_cg opcodes renumbered +2 -- the new pair
+  spill/reload pseudos shift every non-pseudo opcode);
+  `llvm/test/CodeGen/PDP11/{mul-pair.ll, mul-overflow.ll}` (NEW);
+  `PDP11-STATE-EN.md`, `PDP11-LESSONS-EN.md` (items 195-214),
+  `llvm/lib/Target/PDP11/README-EN.md`, `PDP11.md` (sec. 20). No common
+  LLVM code is touched in E3.8.
 - **Common LLVM code touched in E2 and E3 (take it into account when
   updating the baseline, and as upstream candidates):**
   - `llvm/lib/CodeGen/UnreachableBlockElim.cpp` -- a fix of a common bug

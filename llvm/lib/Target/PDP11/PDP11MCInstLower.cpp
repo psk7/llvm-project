@@ -26,7 +26,10 @@
 //   * форма «регистр + общий операнд» (формат F3; E3.7): MUL_rr/MUL_ir →
 //     «mul <источник>,Rodd» — ведущий регистр (один MCOperand, биты 8-6)
 //     + GenOp источника (биты 5-0); общий хелпер AppendF3 (XOR_rr; далее
-//     DIV/ASH/ASHC — E3.9–E3.12).
+//     DIV/ASH/ASHC — E3.9–E3.12);
+//   * полное произведение (E3.8): MUL_PAIR_rr/MUL_PAIR_ir → «mul <источник>,
+//     Reven» — ведущий регистр ЧЁТНЫЙ регистр пары-приёмника (sub_hi пары
+//     GR32Pair), остальное — как у MUL_rr/MUL_ir.
 //
 // Символьный операнд #sym уходит НЕ-PCRel релокацией (канон E1: fixup
 // 16 бит на секцию) — см. журнал §20 о выборе режима 27 против 67.
@@ -38,7 +41,9 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/CodeGen/AsmPrinter.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
+#include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstr.h"
+#include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Mangler.h"
 #include "llvm/MC/MCAsmInfo.h"
@@ -438,6 +443,24 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
              /*SrcIsImm=*/MI->getOpcode() == PDP11::MUL_ir,
              MI->getOperand(MI->getNumExplicitOperands() - 1));
     return;
+  // Полное произведение (E3.8): «mul <источник>,Reven» — ведущий регистр
+  // ЧЁТНЫЙ регистр пары-приёмника (def-операнд 0 — пара GR32Pair; связанный
+  // с ним $src1 — та же пара, в MC не переносится), источник — ПОСЛЕДНИЙ
+  // операнд MI: регистр (MUL_PAIR_rr) или #imm (MUL_PAIR_ir).
+  case PDP11::MUL_PAIR_rr:
+  case PDP11::MUL_PAIR_ir: {
+    Register PairReg = MI->getOperand(0).getReg();
+    const TargetRegisterInfo &TRI =
+        *MI->getParent()->getParent()->getSubtarget().getRegisterInfo();
+    assert(PairReg.isPhysical() &&
+           TRI.getSubReg(PairReg.asMCReg(), PDP11::sub_hi) &&
+           "PDP11: MUL_PAIR — приёмник уже физическая пара");
+    MachineOperand EvenMO = MachineOperand::CreateReg(
+        TRI.getSubReg(PairReg.asMCReg(), PDP11::sub_hi), false);
+    AppendF3(EvenMO, /*SrcIsImm=*/MI->getOpcode() == PDP11::MUL_PAIR_ir,
+             MI->getOperand(MI->getNumExplicitOperands() - 1));
+    return;
+  }
   case PDP11::MOV_ir:
   case PDP11::ADD_ir:
   case PDP11::SUB_ir:

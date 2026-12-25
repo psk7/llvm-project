@@ -62,6 +62,16 @@
 // Умножение i16 (E3.7, §8.3): при +mul (в т.ч. +eis) действие Custom —
 // LowerOperation(MUL) строит узел PDP11ISD::MUL → формы MUL_rr/MUL_ir («mul
 // src,Rodd», приёмник — нечётный регистр); без +mul — libcall __mulhi3.
+// Полное произведение i16 (E3.8, §8.3): узел PDP11ISD::MUL_LOHI — два слова
+// произведения со знаком (формы MUL_PAIR_rr/ir — «mul src,Reven», результат —
+// пара GR32Pair). Строит его ТОЛЬКО целевой DAGCombine (PerformDAGCombine):
+// «mul (sext i16 a), (sext i16 b)» i32/i64 — одна MUL вместо вызова
+// __mulsi3 (zext/zext — старшее слово с поправками), и
+// llvm.{s,u}mul.with.overflow.i16. Действия легализации не меняются: ISD-узлы
+// MULHS/MULHU/*MUL_LOHI остаются Expand — их generic-создатели (BuildSDIV,
+// expandMUL, expandMULO) проверяют isOperationLegalOrCustom и открываются
+// лишь с Custom-действием, а тогда деление на константу пошло бы через mulh
+// и сдвиги-libcall'ы (пересмотр — E3.10, когда сдвиги станут командами).
 //
 //===----------------------------------------------------------------------===//
 
@@ -100,15 +110,20 @@ using namespace llvm;
 #define DEBUG_TYPE "pdp11-lower"
 
 // llvm.{s,u}mul.with.overflow: generic-раскладки для этой цели не работают
-// (для i16 они идут по i8-половинам — нелегальный тип; для i32/i64 — через
-// ADD/SETCC/UMULO-цепочки). Честный отказ с владельцем: полное произведение
-// i16 — E3.8, цепочки переноса и generic-сравнения — E3.14.
+// (для i16 без MUL они идут по i8-половинам — нелегальный тип; для i32/i64 —
+// через ADD/SETCC/UMULO-цепочки). Для i16 при +mul узел перехватывает
+// целевой DAGCombine ДО легализации (PerformDAGCombine, E3.8) — до действия
+// дело не доходит. Честный отказ с владельцем: i16 без +mul (нет полного
+// произведения — некому построить узел MUL_LOHI) и i32/i64 (цепочки переноса
+// и generic-сравнения — E3.14).
 [[noreturn]] static void reportFatalMulOverflow(bool IsSigned, EVT VT) {
   report_fatal_error(
       Twine("PDP11: llvm.") + (IsSigned ? "s" : "u") + "mul.with.overflow.i" +
       Twine(VT.getSizeInBits()) +
-      " будет реализован на этапах E3.8/E3.14 (полное произведение и "
-      "цепочки переноса); см. PDP11-STATE.md §4");
+      (VT == MVT::i16
+           ? " требует команду MUL (+mul: -mcpu=vm1g или -mattr=+eis)"
+           : " будет реализован на этапе E3.14 (цепочки переноса)") +
+      "; см. PDP11-STATE.md §4");
 }
 
 // Сравнение i32/i64 как ЗНАЧЕНИЕ реализовано (E3.5: lowerWideSetcc /
@@ -256,19 +271,27 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
   //   * mul/div/rem i32/i64 — без изменений: тип Expand, генерик сам
   //     строит вызовы (__mulsi3, __divdi3…), когда имена описаны (expandMUL
   //     не строит «школьное» умножение из MUL i16: для этого нужны легальные
-  //     или Custom MULHS/MULHU/SMUL_LOHI — ниже они Expand).
+  //     или Custom MULHS/MULHU/SMUL_LOHI — ниже они Expand); при +mul
+  //     «mul (sext i16 a), (sext i16 b)» перехватывает целевой DAGCombine
+  //     до легализации (PerformDAGCombine, E3.8: одна MUL вместо __mulsi3).
   setOperationAction(ISD::MUL,  MVT::i16,
                      STI.hasMUL() ? Custom : LibCall);
   setOperationAction(ISD::SDIV, MVT::i16, LibCall);
   setOperationAction(ISD::SREM, MVT::i16, LibCall);
   setOperationAction(ISD::UDIV, MVT::i16, LibCall);
   setOperationAction(ISD::UREM, MVT::i16, LibCall);
-  // Полное произведение i16 — Expand, а не Legal (умолчание): иначе
-  // generic-раскладка i32-MUL собирает mulhs-узлы вместо __mulsi3, и
-  // DAGCombiner строит mulh-цепочки для деления на константу (оба
-  // проверяют isOperationLegalOrCustom). Команды MUL парой — E3.8.
+  // Полное произведение i16 (E3.8) — ЦЕЛЕВОЙ узел MUL_LOHI, а ISD-узлы
+  // MULHS/MULHU/SMUL_LOHI/UMUL_LOHI остаются Expand (не Legal и не Custom):
+  // их создатели в generic-коде (BuildSDIV/BuildUDIV — mulh-цепочки деления
+  // на константу, expandMUL — «школьное» разложение mul i32/i64, expandMULO)
+  // проверяют isOperationLegalOrCustom, т.е. открываются ТОЛЬКО вместе с
+  // Custom-действием, — а пока сдвиги — libcall'ы (до E3.10), эти раскрытия
+  // дороже вызовов. Узел MUL_LOHI строит сам целевой DAGCombine
+  // (setTargetDAGCombine ниже; PerformDAGCombine).
   setOperationAction({ISD::MULHS, ISD::MULHU, ISD::SMUL_LOHI, ISD::UMUL_LOHI},
                      MVT::i16, Expand);
+  if (STI.hasMUL())
+    setTargetDAGCombine({ISD::MUL, ISD::SMULO, ISD::UMULO});
   // Сдвиги: у скалярных SHL/SRA/SRL нет generic-libcall'а (действие
   // LibCall оставляет узел нелегальным, Expand — assert), поэтому Custom →
   // makeLibCall: i16 — __ashlhi3…; i32/i64 (ReplaceNodeResults) — один
@@ -295,9 +318,11 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
   // узел, который нечем раскрыть.
   setOperationAction({ISD::SDIVREM, ISD::UDIVREM}, MVT::i16, Custom);
   // Умножение с переполнением (llvm.{s,u}mul.with.overflow): generic для
-  // i16 раскладывает по нелегальным i8-половинам, для i32/i64 — через
-  // ADD/SETCC/UMULO-цепочки; честная диагностика вместо этого (полное
-  // произведение — E3.8, generic-цепочки — E3.14).
+  // i16 без MUL раскладывает по нелегальным i8-половинам, для i32/i64 —
+  // через ADD/SETCC/UMULO-цепочки; честная диагностика вместо этого. Для
+  // i16 при +mul узел перехватывает целевой DAGCombine ДО легализации
+  // (PerformDAGCombine, E3.8) — до действия дело не доходит; generic-цепочки
+  // i32/i64 — E3.14.
   setOperationAction({ISD::UMULO, ISD::SMULO}, {MVT::i16, MVT::i32, MVT::i64},
                      Custom);
 
@@ -993,7 +1018,9 @@ SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
     // i16 при +mul (Custom-действие — только тогда узел сюда попадает):
     // целевой узел PDP11ISD::MUL → формы MUL_rr/MUL_ir («mul src,Rodd»,
     // E3.7, §8.3). Умножение i8 приходит как mul продвинутых слов: младший
-    // байт произведения верен при любых старших битах операндов.
+    // байт произведения верен при любых старших битах операндов. Полное
+    // произведение (i32/i64 из 16-битных операндов) перехватывает
+    // PerformDAGCombine до легализации (E3.8) — до действия не доходит.
     assert(Op.getValueType() == MVT::i16 &&
            "PDP11: Custom-действие MUL — только i16");
     return DAG.getNode(PDP11ISD::MUL, SDLoc(Op), Op.getValueType(),
@@ -1066,6 +1093,112 @@ static SDValue packWideWords(SelectionDAG &DAG, const SDLoc &dl, EVT VT,
   SDValue Hi = DAG.getNode(ISD::BUILD_PAIR, dl, MVT::i32, Res.getValue(2),
                            Res.getValue(3));
   return DAG.getNode(ISD::BUILD_PAIR, dl, VT, Lo, Hi);
+}
+
+// Полное произведение i16 (E3.8, §8.3): операнд «mul i32/i64» как слово i16.
+// Распознаётся до типовой легализации (PerformDAGCombine), по узлам:
+// SIGN_EXTEND/ZERO_EXTEND (для знакового — и ANY_EXTEND, см. ниже) из
+// значения не шире i16 (двойное расширение
+// DAGCombiner сворачивает в один узел), загрузка i32/i64 с расширением
+// (sextload/zextload i16 — так выглядит «sext (load i16)» после DAGCombine)
+// либо константа, укладывающаяся в 16 бит со знаком (Signed) или без знака.
+// Word — само слово i16: из расширения — его операнд (i8 достраивается до
+// i16 тем же расширением), из загрузки — trunc (DAGCombiner сворачивает его
+// обратно в узкую загрузку; на -O0 типовая легализация берёт младшее слово).
+// ANY_EXTEND из <= i16 (и anyext-загрузка) считается знаковым операндом:
+// DAGCombiner заменяет им sext, когда от произведения нужны только младшие
+// 16 бит («trunc (mul (sext a), (sext b))»); младшее слово MUL_LOHI тогда
+// точное (умножаются 16-битные регистры), старшее не используется.
+static bool getMulOperandWord(SDValue Op, bool Signed, const SDLoc &dl,
+                              SelectionDAG &DAG, SDValue &Word) {
+  const unsigned Ext = Signed ? ISD::SIGN_EXTEND : ISD::ZERO_EXTEND;
+  const bool IsExt =
+      Op.getOpcode() == Ext || (Signed && Op.getOpcode() == ISD::ANY_EXTEND);
+  if (IsExt && Op.getOperand(0).getValueType().bitsLE(MVT::i16)) {
+    Word = Op.getOperand(0);
+    if (Word.getValueType() != MVT::i16)
+      Word = DAG.getNode(Signed ? ISD::SIGN_EXTEND : ISD::ZERO_EXTEND, dl,
+                         MVT::i16, Word);
+    return true;
+  }
+  if (auto *LN = dyn_cast<LoadSDNode>(Op))
+    if (LN->getMemoryVT() == MVT::i16 &&
+        (LN->getExtensionType() ==
+             (Signed ? ISD::SEXTLOAD : ISD::ZEXTLOAD) ||
+         (Signed && LN->getExtensionType() == ISD::EXTLOAD))) {
+      Word = DAG.getNode(ISD::TRUNCATE, dl, MVT::i16, Op);
+      return true;
+    }
+  auto *C = dyn_cast<ConstantSDNode>(Op);
+  if (!C)
+    return false;
+  const APInt &V = C->getAPIntValue();
+  if (!(Signed ? V.isSignedIntN(16) : V.isIntN(16)))
+    return false;
+  Word = DAG.getConstant(V.trunc(16), dl, MVT::i16);
+  return true;
+}
+
+// Беззнаковое старшее слово из знакового: a_u·b_u = a_s·b_s + 2^16·(a<0 ? b :
+// 0) + 2^16·(b<0 ? a : 0) (mod 2^32) — старшие слова складываются по модулю
+// 2^16 (канон GCC umul<mode>3_highpart для процессоров только со знаковым
+// умножением). Неотрицательный операнд (бит 15 известен нулевым) поправки не
+// требует.
+static SDValue correctUnsignedHigh(SelectionDAG &DAG, const SDLoc &dl,
+                                   SDValue Hi, SDValue A, SDValue B) {
+  SDValue Zero = DAG.getConstant(0, dl, MVT::i16);
+  auto IsNeg = [&](SDValue X) {
+    return DAG.getSetCC(dl, MVT::i1, X, Zero, ISD::SETLT);
+  };
+  if (DAG.ComputeMaxSignificantBits(A) > 15)
+    Hi = DAG.getNode(ISD::ADD, dl, MVT::i16, Hi,
+                     DAG.getSelect(dl, MVT::i16, IsNeg(A), B, Zero));
+  if (DAG.ComputeMaxSignificantBits(B) > 15)
+    Hi = DAG.getNode(ISD::ADD, dl, MVT::i16, Hi,
+                     DAG.getSelect(dl, MVT::i16, IsNeg(B), A, Zero));
+  return Hi;
+}
+
+// «mul i32/i64» двух 16-битных операндов (E3.8): узел MUL_LOHI — одна
+// команда MUL вместо вызова __mulsi3/__muldi3. Результат — BUILD_PAIR из слов
+// (i64 — расширение знака 32-битного произведения: SRA hi,15 либо нули;
+// типовая легализация расщепит его на те же слова — packWideWords).
+// Беззнаковые операнды — то же со старшим словом после поправок. Пустое
+// значение — операнды не 16-битные (узел не трогается: libcall, как в
+// generic).
+static SDValue combineWideMul(SDNode *N, SelectionDAG &DAG) {
+  EVT VT = N->getValueType(0);
+  if (VT != MVT::i32 && VT != MVT::i64)
+    return SDValue();
+  SDLoc dl(N);
+  SDValue A, B, Mul, Hi;
+  bool Signed = true;
+  if (getMulOperandWord(N->getOperand(0), true, dl, DAG, A) &&
+      getMulOperandWord(N->getOperand(1), true, dl, DAG, B)) {
+    Mul = DAG.getNode(PDP11ISD::MUL_LOHI, dl,
+                      DAG.getVTList(MVT::i16, MVT::i16), A, B);
+    Hi = Mul.getValue(1);
+  } else if (getMulOperandWord(N->getOperand(0), false, dl, DAG, A) &&
+             getMulOperandWord(N->getOperand(1), false, dl, DAG, B)) {
+    Signed = false;
+    Mul = DAG.getNode(PDP11ISD::MUL_LOHI, dl,
+                      DAG.getVTList(MVT::i16, MVT::i16), A, B);
+    Hi = correctUnsignedHigh(DAG, dl, Mul.getValue(1), A, B);
+  }
+  if (!Mul)
+    return SDValue();
+  SDValue Pair = DAG.getNode(ISD::BUILD_PAIR, dl, MVT::i32, Mul.getValue(0),
+                             Hi);
+  if (VT == MVT::i32)
+    return Pair;
+  // i64: старшие слова — расширение знака 32-битного произведения: знак
+  // слова hi (SRA hi,15) для знаковых операндов, нули — для беззнаковых
+  // (копия слова hi ошибочна: 4 * 32767 = 0x0001FFFC даёт слова 0x0001).
+  SDValue Up = Signed ? DAG.getNode(ISD::SRA, dl, MVT::i16, Hi,
+                                    DAG.getShiftAmountConstant(15, MVT::i16, dl))
+                      : DAG.getConstant(0, dl, MVT::i16);
+  SDValue HiPair = DAG.getNode(ISD::BUILD_PAIR, dl, MVT::i32, Up, Up);
+  return DAG.getNode(ISD::BUILD_PAIR, dl, MVT::i64, Pair, HiPair);
 }
 
 // ADD/SUB i32/i64 (E3.3, §7.4): целевой узел ADD32/ADD64/SUB32/SUB64 —
@@ -1569,6 +1702,59 @@ void PDP11TargetLowering::ReplaceNodeResults(
   // Незарегистрированный Custom-узел с нелегальным результатом — не
   // маскировать (как и в базовом классе).
   llvm_unreachable("PDP11: Custom-легализация незарегистрированного узла");
+}
+
+//===----------------------------------------------------------------------===//
+// Целевой DAGCombine (E3.8): полное произведение i16
+//===----------------------------------------------------------------------===//
+
+// Вызывается лишь для узлов setTargetDAGCombine (конструктор включает их
+// только при +mul): MUL i32/i64 — «mul (sext i16 a), (sext i16 b)» → узел
+// MUL_LOHI (combineWideMul); llvm.{s,u}mul.with.overflow.i16 → тот же узел:
+// произведение — младшее слово, флаг переполнения — сравнение старшего слова
+// со знаком младшего (SRA lo,15 — как в generic expandMULO: сегодня libcall
+// __ashrhi3, с E3.10 — «TST; SXT») либо, для беззнакового, старшего слова с
+// поправками с нулём. Флаг не используется — произведение строит обычный
+// mul i16 (формы E3.7). Для i32/i64 узел с переполнением остаётся как есть —
+// честный отказ в LowerOperation (цепочки переноса — E3.14).
+SDValue PDP11TargetLowering::PerformDAGCombine(SDNode *N,
+                                               DAGCombinerInfo &DCI) const {
+  SelectionDAG &DAG = DCI.DAG;
+  switch (N->getOpcode()) {
+  case ISD::MUL:
+    return combineWideMul(N, DAG);
+  case ISD::SMULO:
+  case ISD::UMULO:
+    break;
+  default:
+    return SDValue();
+  }
+  EVT VT = N->getValueType(0);
+  if (VT != MVT::i16)
+    return SDValue();
+  SDLoc dl(N);
+  bool Signed = N->getOpcode() == ISD::SMULO;
+  SDValue A = N->getOperand(0);
+  SDValue B = N->getOperand(1);
+  if (!N->hasAnyUseOfValue(1)) {
+    // Флаг не используется: второе значение (мёртвое) — undef.
+    return DCI.CombineTo(N, DAG.getNode(ISD::MUL, dl, VT, A, B),
+                         DAG.getUNDEF(N->getValueType(1)));
+  }
+  SDValue Mul = DAG.getNode(PDP11ISD::MUL_LOHI, dl,
+                            DAG.getVTList(MVT::i16, MVT::i16), A, B);
+  SDValue Lo = Mul.getValue(0);
+  SDValue Hi = Mul.getValue(1);
+  SDValue Ref;
+  if (Signed) {
+    Ref = DAG.getNode(ISD::SRA, dl, VT, Lo,
+                      DAG.getShiftAmountConstant(15, VT, dl));
+  } else {
+    Hi = correctUnsignedHigh(DAG, dl, Hi, A, B);
+    Ref = DAG.getConstant(0, dl, VT);
+  }
+  SDValue Ov = DAG.getSetCC(dl, N->getValueType(1), Hi, Ref, ISD::SETNE);
+  return DCI.CombineTo(N, Lo, Ov);
 }
 
 //===----------------------------------------------------------------------===//

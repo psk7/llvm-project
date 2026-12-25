@@ -1648,3 +1648,125 @@
      set of lines, both correct -- the simulator on each build's own
      objects proves it; the relaxed lines get their own negative-control
      cases).
+195. **The Read tool is not byte-exact** (E3.8's preparation found it
+     twice more): it dropped a fragment of a long Cyrillic comment line and
+     showed wrapped ASCII lines with a DIFFERENT break point than the file
+     (the state doc's sec. 1 edit failed on that). Take every anchor with
+     python repr() (e38-dump.py <file> <lines>); the patcher prints the real
+     lines when an anchor fails.
+196. **A node with an illegal type cannot exist in the SelectionDAG before
+     selection**: LegalizeOp asserts legal value and operand types (in the
+     !NDEBUG build), so a Custom lowering cannot leave an i32 node. A
+     register pair is built in the DAG-to-DAG SELECTOR as machine nodes of
+     a LEGAL value type (the RISCV GPRPair canon): REG_SEQUENCE /
+     EXTRACT_SUBREG, the words read by subregister indices; the target node
+     itself carries two LEGAL i16 results (lo/hi).
+197. **The REG_SEQUENCE machine node: operand 0 is the DESTINATION REGISTER
+     CLASS INDEX constant** (InstrEmitter reads getConstantOperandVal(0)),
+     then the pairs value/subreg-index. An ISD::UNDEF operand of a
+     hand-built machine node is NEVER selected ("This target-independent
+     node should have been selected!") and breaks the scheduler's SUnit
+     maps: the unread lane is an IMPLICIT_DEF MACHINE node.
+198. **On a target without a scheduling model the ILP SDag scheduler runs at
+     -O1+ and reads the VALUE TYPE of every used def**
+     (getRepRegClassFor -> getRepRegClass): an illegal VT (i32 on this
+     target) dereferences a null class, MVT::Untyped (the AArch64 XSeqPair
+     canon) is null too. A LEGAL VT (i16 for the pair nodes) is a
+     scheduler-only annotation: the vreg class comes from the instruction
+     descriptor / the REG_SEQUENCE operand 0.
+199. **A value created by the selector as an ISD node is selected only if
+     the selection loop reaches it; an unused one is never selected.**
+     Create machine nodes, and only for the USED values (the result words
+     of the pair are EXTRACT_SUBREG machine nodes built for the used
+     results only).
+200. **A physical register operand never carries a subregister index**
+     (the MachineVerifier rejects it after RA); the register allocator
+     needs EXACTLY ONE instruction per spill/reload (the InlineSpiller
+     adds one instruction to its live intervals -- two MOVs straight from
+     storeRegToStackSlot corrupt the intervals at -O2: ONE pseudo per
+     access, the RISCV canon); ExpandPostRAPseudos asks ONLY about isPseudo
+     instructions, runs AFTER PEI (the FrameIndex is already eliminated)
+     and does NOT erase the expanded one -- the target erases it.
+201. **The ISD mulh nodes (MULHS/MULHU/SMUL_LOHI/UMUL_LOHI) are created by
+     generic code ONLY behind isOperationLegalOrCustom gates**
+     (BuildSDIV/BuildUDIV: the division by a constant as mulh + shift
+     chains; expandMUL: the schoolbook mul i32/i64; expandMULO). Custom
+     actions would open them ALL -- a REGRESSION while shifts are
+     libcalls; a TARGET DAGCombine intercepts the shapes before
+     legalization and gets the instruction without opening anything.
+202. **i64 of a 32-bit product: the upper words are the SIGN EXTENSION of
+     the product (SRA hi,15 / zeros), NOT a copy of the word hi.** The
+     simulator caught the bug in the rehearsal (4 * 32767 = 0x0001FFFC
+     gave the words 0x0001, 0x0001); the fix went into the spec before
+     the tree was touched, and every earlier result was re-run.
+203. **«trunc (mul (sext a), (sext b))»: DAGCombiner replaces the sexts by
+     any_extend when only the low bits are demanded** (SimplifyDemandedBits)
+     -- a target recognizer of the wide mul must accept ANY_EXTEND as the
+     signed word (the high word is dead), or the shape stays a __mulsi3
+     call. The same step: sext (load i16) folds into a sextload, mulhs
+     x,2^k into a shift.
+204. **llvm.mulhs/llvm.mulhu DO NOT EXIST as IR intrinsics** (no
+     int_mulhs in Intrinsics.td): a `declare i16 @llvm.mulhs.i16` is a
+     plain CALL of an external symbol. The IR entry points of the high
+     half are the shift of the product and llvm.{s,u}mul.with.overflow.
+205. **FileCheck: CHECK-COUNT-N is "at least N" and its matches are NOT
+     bounded by the function** (COUNT-4 passed over 3 muls of one function
+     plus the next one's) -- no COUNT prefix; a backslash OUTSIDE {{ }} is
+     not a regex escape («{{.*}}\+mul» never matched "--mul" -- put the
+     plus into the regex); a comment «; PREFIX: ...» IS a directive (a
+     decorator must reject a Cyrillic text after a prefix colon).
+206. **The simulator layers keep THEIR OWN default tool directory** (the
+     e37 layer defaults to the E3.7 private build): a run with the
+     WRONG llc "passes" with 0 mismatches on the libcall code. Name the
+     tools explicitly for the step (--ctl / --bin), and read the log's
+     compiled-function counts, not only the mismatch count.
+207. **LLVM 23 API: RegState is a scoped enum (MachineInstrBuilder::addReg
+     takes RegState::Define etc.)**; ReplaceUses is a member of
+     SelectionDAGISel (not of SelectionDAG); APInt has no truncOrSelf
+     (trunc); getConstant takes the APInt (a negative getSExtValue() in an
+     int64_t picks the `unsigned` overload and asserts); setMIFlag takes
+     the MIFlag enum (MachineInstr::setFlags copies the bits).
+208. **A simulator spec bug looks like a codegen bug**: s16() of the e36
+     base takes a RAW 16-bit word (s16(-300) is wrong), and the globals of
+     the step's tests must be set in the layer (@g = 7 here, 1234 at
+     E3.7). Check the reference before the code: both "mismatches" of the
+     first run were spec errors, the third was real.
+209. **The replay stand compiles every CodeGen test with the DEFAULT CPU
+     only**: the identity of the old tests under their own +eis/-mcpu RUN
+     lines needs a separate tool (e38-oldcmp.py) -- and THAT tool skips
+     the -stop-after (MIR) RUN lines: the FULL lit run is the only
+     complete check of a test suite (see item 214).
+210. **A derivation script (a tool derived from the previous step's one by
+     replacements) must be re-runnable and deterministic**: the re-run must
+     reproduce the tools byte-identically. A blind replacement can hit the
+     OLD anchor of the derivation itself; a removed line can leave the
+     next one dangling (both found by the re-run check of e38-mkreg.py).
+211. **The numbers of a plan are verified against the tools and the logs,
+     not from memory**: three stale numbers of the first draft (27 -> 28
+     changed probes, 228 -> 224 files, 5 -> 7 RUN lines) were caught by a
+     deliberate verification pass after the plan was written. The
+     implementation found two more (the sweep's "failures=0" and the
+     PHASE2 "both refuse 4" -- mul-overflow.ll is +eis-only).
+212. **A one-line change to a spec invalidates every earlier result:
+     re-run the whole chain** (the BEFORE and AFTER matrices, the tests,
+     litfail, the sweep, the simulator) -- the i64 sign-extension fix of
+     the rehearsal was followed by exactly that.
+213. **The opcode enum of LLVM 23 TableGen sorts ALL isPseudo instructions
+     BEFORE the non-pseudo ones** (CodeGenTarget.cpp: the sort key is the
+     tuple (!isPseudo, name)): ONE new pseudo shifts EVERY non-pseudo
+     opcode, while a new non-pseudo shifts only the names after it --
+     E3.7's MUL/MUL_ir/MUL_rr (454..456) did not touch the Bcc codes,
+     E3.8's two spill/reload pseudos moved them all +2 (354..397 ->
+     356..399). The Bcc_cg opcodes are pinned as NUMBERS in the MIR lines
+     of the old tests ($cc = the opcode from EmitCMP) -- renumber them
+     when instructions are added (e38-renum.py: one regex pass,
+     per-file count anchors); and verify a generated enum by DIFFING it,
+     never by pattern-matching the previous step's experience (the
+     plan's F25 "the Bcc codes are unchanged" was exactly that mistake).
+214. **A comparison tool must SAY what it skips**: e38-oldcmp.py skips the
+     -stop-after (MIR) RUN lines and the `not` lines, so the rehearsal's
+     claim "every old test is byte-identical in every variant of its own
+     RUN lines" was over-broad -- the +2 opcode shift of E3.8 reached the
+     control lit (V4) undetected by every specialized tool. The FULL lit
+     run is the only complete check of the suite; every "X verified by
+     tool Y" statement must name the tool's blind spots.

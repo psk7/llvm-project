@@ -49,11 +49,21 @@
 //     PDP11SystemLibrary в llvm/include/llvm/IR/RuntimeLibcalls.td):
 //     mul i16 — при +mul Custom: узел PDP11ISD::MUL → формы MUL_rr/
 //     MUL_ir («mul src,Rodd», E3.7), без +mul — LibCall; div/rem i16 —
-//     действие LibCall (генерик строит вызовы сам), i32/i64 mul/div/rem
+//     действие LibCall (генерик строит вызовы сам), i32/i64 div/rem
 //     — генерик по Expand-типу; сдвиги, sdivrem,
 //     подсчёт битов — Custom → makeLibCall; soft-float f32/f64 —
-//     генерик (SoftenFloat) без целевого кода; умножение с переполнением —
-//     честный отказ (E3.8/E3.14);
+//     генерик (SoftenFloat) без целевого кода; умножение с переполнением
+//     i32/i64 и i16 без +mul — честный отказ (E3.14);
+//   * полное произведение i16 (E3.8, §8.3): узел MUL_LOHI (слова произведения
+//     со знаком; формы MUL_PAIR_rr/ir — «mul src,Reven», пара GR32Pair);
+//     строит его только целевой DAGCombine при +mul (PerformDAGCombine):
+//     «mul (sext i16 a), (sext i16 b)» i32/i64 — одна MUL вместо __mulsi3
+//     (zext/zext — старшее слово с поправками), llvm.{s,u}mul.with.overflow
+//     i16 — произведение + флаг. Действия легализации не меняются: ISD-узлы
+//     MULHS/MULHU/*MUL_LOHI остаются Expand (их generic-создатели
+//     BuildSDIV/expandMUL/expandMULO проверяют isOperationLegalOrCustom, а с
+//     Custom-действием деление на константу шло бы через mulh и
+//     сдвиги-libcall'ы; пересмотр — E3.10);
 //   * логика i16 (E3.2, §9): and/xor/not/bswap селектируются паттернами
 //     (BIC_ir с инверсией маски, XOR_rr, COM_r, SWAB_r); двухинструкционные
 //     AND_rr («COM; BIC») и XOR_ir («MOV #imm; XOR») — псевдо с
@@ -104,6 +114,9 @@ public:
   ///     (BRCC_*/SELECT_cg_*);
   ///   * MUL i16 (E3.7): при +mul — целевой узел PDP11ISD::MUL → формы
   ///     MUL_rr/MUL_ir (приёмник — нечётный регистр GR16Odd);
+  ///   * UMULO/SMULO (E3.8): сюда попадают только i32/i64 и i16 без +mul —
+  ///     честный отказ (E3.14); i16 при +mul перехватывает PerformDAGCombine
+  ///     до легализации;
   ///   * BR_CC i32/i64 и BRCOND с i1-условием «setcc i32/i64» (E3.4):
   ///     lowerWideBrCC/lowerWideBrcond — перехват на типовой легализации,
   ///     до генерик-расщепления с его select_cc-деревьями: целевой узел
@@ -120,6 +133,13 @@ public:
   SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
   void ReplaceNodeResults(SDNode *N, SmallVectorImpl<SDValue> &Results,
                           SelectionDAG &DAG) const override;
+
+  /// Целевой DAGCombine (E3.8, §8.3), только при +mul: «mul i32/i64» двух
+  /// 16-битных операндов и llvm.{s,u}mul.with.overflow.i16 — узел MUL_LOHI
+  /// (слова произведения со знаком; у переполнения флаг — сравнение старшего
+  /// слова со знаком младшего / с нулём). Вызывается только для узлов из
+  /// setTargetDAGCombine (конструктор).
+  SDValue PerformDAGCombine(SDNode *N, DAGCombinerInfo &DCI) const override;
 
   SDValue LowerGlobalAddress(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerExternalSymbol(SDValue Op, SelectionDAG &DAG) const;

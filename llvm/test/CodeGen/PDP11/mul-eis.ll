@@ -1014,7 +1014,7 @@ define i16 @mul_brz(i16 %a, i16 %b) nounwind {
 ; MIR:       [[V0:%[0-9]+]]:gr16alloc = COPY $r0
 ; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
 ; MIR-NEXT:  [[V2:%[0-9]+]]:gr16odd = MUL_rr [[V0]], killed [[V1]], implicit-def dead $psw
-; MIR-NEXT:  BRCC_r 359, killed [[V2]], %bb.{{[0-9]+}}, implicit-def dead $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 361, killed [[V2]], %bb.{{[0-9]+}}, implicit-def dead $psw, implicit $psw
 ; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
 ; Ветвь по произведению — свой TST между MUL и ветвьью (первая
 ; строка тела не NEXT от метки: на -O0 между ними стоит «; %bb.0:»).

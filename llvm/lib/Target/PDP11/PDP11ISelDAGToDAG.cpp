@@ -17,6 +17,9 @@
 //   * регистр            → (R) при Disp==0 (режим 1), иначе X(R);
 //   * голая константа    → @#A (режим 3, §9.1).
 // Косвенность (SelectAddrDeferred, п.34 ТЗ) и автоинкремент (§10) — E4.
+// Полное произведение i16 (E3.8): узел MUL_LOHI выбирает C++
+// (selectMulLoHi): входная пара REG_SEQUENCE, форма MUL_PAIR_rr/ir, слова
+// результата — EXTRACT_SUBREG.
 //
 // Функции с EH-инструкциями (invoke/landingpad) получают честный отказ до
 // построения DAG (E2.7): обработка исключений вне объёма (PDP11.md §14.2),
@@ -127,6 +130,9 @@ private:
 
   /// FrameIndex as a value
   void selectFrameIndexValue(SDNode *N);
+
+  /// Полное произведение i16 (E3.8): узел MUL_LOHI → MUL_PAIR_rr/ir.
+  void selectMulLoHi(SDNode *N);
 
   /// ComplexPattern addr (§9.1): адрес → (mode, base, disp).
   bool SelectAddr(SDValue N, SDValue &Mode, SDValue &Base, SDValue &Disp);
@@ -368,6 +374,77 @@ void PDP11DAGToDAGISel::selectFrameIndexValue(SDNode *N) {
                                         Zero));
 }
 
+// Полное произведение i16 (E3.8, §8.3): узел MUL_LOHI → MUL_PAIR_rr (источник
+// — регистр) или MUL_PAIR_ir (источник — константа). Пара — цельная:
+//   * вход: REG_SEQUENCE(IMPLICIT_DEF:sub_lo, множимое:sub_hi) — множимое
+//     в чётном
+//     регистре, младшее слово пары командой не читается (undef);
+//   * двухадресность (Constraints «$src1 = $dst» в TD): копию «dst = COPY
+//     src1» вставит TwoAddressInstructionPass, уберёт коалесцер (-O1+);
+//   * слова результата: машинные узлы EXTRACT_SUBREG sub_lo / sub_hi — только
+//     для используемых значений (пока узел с типом i32 в DAG не выбран,
+//     пользовательские узлы-слова строятся сразу машинами).
+// Машинные узлы создаются здесь напрямую: узел с типом i32 в DAG до селекции
+// невозможен — операционная легализация требует легальных типов у всех
+// узлов (LegalizeDAG.cpp, «Unexpected illegal type!»), а i32 на цели
+// нелегален (§7.4); тип значения узлов пары — легальный i16 (см. ниже:
+// так требует ILP-планировщик SDAG).
+void PDP11DAGToDAGISel::selectMulLoHi(SDNode *N) {
+  SDLoc dl(N);
+  SDValue A = N->getOperand(0);
+  SDValue B = N->getOperand(1);
+  // Младшее слово входа не читается: IMPLICIT_DEF — МАШИННЫЙ узел (не
+  // ISD::UNDEF: узел-значение из пула селектор уже прошли и не выберет, а
+  // невыбранный ISD-узел в операндах машинного рвёт планировщик).
+  SDValue UndefLo(CurDAG->getMachineNode(TargetOpcode::IMPLICIT_DEF, dl,
+                                         MVT::i16),
+                  0);
+  // Операнды машинного узла REG_SEQUENCE (канон ARM createGPRPairNode, RISCV
+  // buildGPRPair): индекс регистрационного класса пары, затем пары
+  // «значение, индекс подрегистра».
+  SDValue PairOps[5] = {
+      CurDAG->getTargetConstant(PDP11::GR32PairRegClassID, dl, MVT::i32),
+      UndefLo,
+      CurDAG->getTargetConstant(PDP11::sub_lo, dl, MVT::i32), A,
+      CurDAG->getTargetConstant(PDP11::sub_hi, dl, MVT::i32)};
+  // Тип результата пары — ЛЕГАЛЬНЫЙ MVT::i16 (не i32 и не Untyped): на цели
+  // без модели планирования в -O1+ работает ILP-планировщик SDAG, и он
+  // читает по типу значения каждого используемого результата давление
+  // регистров — getRepRegClassFor(VT)->getID() (RegPressureDiff /
+  // scheduledNode): нелегальный тип и Untyped дают nullptr. Тип значения
+  // машинного узла нужен ТОЛЬКО планировщику: класс vreg берётся из
+  // дескриптора инструкции, а у REG_SEQUENCE — из операнда 0.
+  SDNode *PairInN = CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, dl,
+                                           MVT::i16, PairOps);
+  SDValue PairIn(PairInN, 0);
+  // Константа — форма с непосредственным источником («mul #imm,Reven»):
+  // та же APInt слова i16, что у imm:$src2 формы MUL_ir (E3.7) —
+  // InstrEmitter печатает её знаково-расширенной (как «mul #-71100»).
+  bool IsImm = isa<ConstantSDNode>(B);
+  if (IsImm)
+    B = CurDAG->getTargetConstant(cast<ConstantSDNode>(B)->getAPIntValue(), dl,
+                                  MVT::i16);
+  SDValue MulOps[2] = {PairIn, B};
+  SDNode *MulN = CurDAG->getMachineNode(
+      IsImm ? PDP11::MUL_PAIR_ir : PDP11::MUL_PAIR_rr, dl, MVT::i16, MulOps);
+  SDValue Pair(MulN, 0);
+  // Слова результата — машинные узлы EXTRACT_SUBREG, и только для
+  // используемых значений (неиспользуемый ISD-узел, созданный селектором,
+  // не выбирается; на -O1+ список SUnit строится по ВСЕМ узлам DAG — такой
+  // узел рвёт планировщик).
+  auto Extract = [&](unsigned SubIdx) {
+    SDValue OpsE[2] = {Pair, CurDAG->getTargetConstant(SubIdx, dl, MVT::i32)};
+    return SDValue(CurDAG->getMachineNode(TargetOpcode::EXTRACT_SUBREG, dl,
+                                          MVT::i16, OpsE),
+                   0);
+  };
+  if (N->hasAnyUseOfValue(0))
+    ReplaceUses(SDValue(N, 0), Extract(PDP11::sub_lo));
+  if (N->hasAnyUseOfValue(1))
+    ReplaceUses(SDValue(N, 1), Extract(PDP11::sub_hi));
+  CurDAG->RemoveDeadNode(N);
+}
+
 void PDP11DAGToDAGISel::Select(SDNode *N) {
   // Адресация собирается ComplexPattern'ом addr (SelectAddr выше);
   // индексные загрузки/автоинкремент (§10) — E4. Остальное — шаблоны
@@ -375,6 +452,11 @@ void PDP11DAGToDAGISel::Select(SDNode *N) {
   // SELECT_CC_WIDE* с паттернами; E3.4/E3.5).
   if (N->getOpcode() == ISD::FrameIndex) {
     selectFrameIndexValue(N);
+    return;
+  }
+  // Полное произведение i16 (E3.8): пара регистров — C++ (см. выше).
+  if (N->getOpcode() == PDP11ISD::MUL_LOHI) {
+    selectMulLoHi(N);
     return;
   }
   SelectCode(N);

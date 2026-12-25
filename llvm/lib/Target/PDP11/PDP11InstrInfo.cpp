@@ -16,8 +16,11 @@
 //   * copyPhysReg эмитит MOV_rr — CodeGen-форму (E2.3) с настоящим
 //     def-операндом (канонический MOV MachineVerifier не пропускает:
 //     «Explicit operand marked as def»);
-//   * спилы регаллокатора требуют MOV_mr/MOV_rm (E2.4) — до него
-//     честный отказ.
+//   * спилы регаллокатора требуют MOV_mr/MOV_rm (E2.4);
+//   * пары GR32Pair (E3.8: результат и множимое MUL_PAIR) — copyPhysReg двумя
+//     MOV по словам; спилы пар — по ОДНОЙ псевдоинструкции SPILL_PAIR /
+//     RELOAD_PAIR (объект 4 байта), раскрываются двумя MOV_mr / MOV_rm в
+//     expandPostRAPseudo; смешанные и прочие комбинации — честный отказ.
 //
 // Ветви (§12) анализируются по опкодам. РЕШЕНИЕ E2.3 (зафиксировано в
 // PDP11.md §20): машинные ветви — CodeGen-only опкоды (BR_cg/Bcc_cg с
@@ -111,7 +114,7 @@ void PDP11InstrInfo::copyPhysReg(MachineBasicBlock &MBB,
   if (DestReg == PDP11::R6) {
     if (!PDP11::GR16AllocRegClass.contains(SrcReg))
       report_fatal_error("PDP11: copyPhysReg в SP — только из GR16Alloc "
-                         "(GR32Pair — этап E3, §5.2)");
+                         "(пары GR32Pair в SP не копируются, §5.2)");
     BuildMI(MBB, MI, DL, get(PDP11::MOV_rsp))
         .addReg(SrcReg,
                 getKillRegState(KillSrc) | getRenamableRegState(RenamableSrc));
@@ -128,10 +131,33 @@ void PDP11InstrInfo::copyPhysReg(MachineBasicBlock &MBB,
     return;
   }
 
-  // Пары GR32Pair (MUL/DIV, E3) и смешанные пары — по появлении
-  // потребителей; честный отказ вместо молчаливой порчи.
-  report_fatal_error("PDP11: copyPhysReg — неподдерживаемая пара регистров "
-                     "(GR32Pair — этап E3, §5.2)");
+  // Пары GR32Pair (E3.8: результат MUL_PAIR; копия появляется из
+  // двухадресной связки «dst = COPY src1» и в PHI/спилах регаллокатора):
+  // два MOV по словам — старшее (sub_hi, чётный регистр) и младшее (sub_lo,
+  // нечётный). Различные пары (R0_R1, R2_R3, R4_R5) не имеют общих
+  // регистров, поэтому порядок слов не важен; тождественная копия пары
+  // в MIR не остаётся (её стирает VirtRegRewriter). Операнды здесь уже
+  // физические: индекс подрегистра несёт только виртуальный регистр
+  // (MachineVerifier: «Illegal subregister index for physical register»).
+  if (PDP11::GR32PairRegClass.contains(DestReg) &&
+      PDP11::GR32PairRegClass.contains(SrcReg)) {
+    assert(DestReg.isPhysical() && SrcReg.isPhysical() && DestReg != SrcReg &&
+           "PDP11: копия пары — только после регаллокации");
+    RegState Flags =
+        getKillRegState(KillSrc) | getRenamableRegState(RenamableSrc);
+    BuildMI(MBB, MI, DL, get(PDP11::MOV_rr),
+            RI.getSubReg(DestReg.asMCReg(), PDP11::sub_hi))
+        .addReg(RI.getSubReg(SrcReg.asMCReg(), PDP11::sub_hi), Flags);
+    BuildMI(MBB, MI, DL, get(PDP11::MOV_rr),
+            RI.getSubReg(DestReg.asMCReg(), PDP11::sub_lo))
+        .addReg(RI.getSubReg(SrcReg.asMCReg(), PDP11::sub_lo), Flags);
+    return;
+  }
+
+  // Смешанные комбинации (пара/слово, пара/SP) в MIR не возникают — честный
+  // отказ вместо молчаливой порчи.
+  report_fatal_error("PDP11: copyPhysReg — неподдерживаемая комбинация "
+                      "регистров (смешанная пара/слово, §5.2)");
 }
 
 void PDP11InstrInfo::storeRegToStackSlot(
@@ -146,11 +172,17 @@ void PDP11InstrInfo::storeRegToStackSlot(
   // Проверка — по КЛАССУ регистра: сюда регаллокатор передаёт виртуальный
   // регистр и его класс (физические не приходят: CSR — push-форма,
   // PDP11FrameLowering::spillCalleeSavedRegisters), а contains() понимает
-  // только физические регистры. Класс обязан быть GR16Alloc или его
-  // подклассом — операндный класс MOV_mr.
-  if (!PDP11::GR16AllocRegClass.hasSubClassEq(RC))
-    report_fatal_error("PDP11: storeRegToStackSlot — только GR16Alloc "
-                       "(спилы GR32Pair — этап E3, §5.2)");
+  // только физические регистры. Класс — GR16Alloc или его подкласс
+  // (операндный класс MOV_mr) либо пара GR32Pair (E3.8).
+  // Пара — ОДНА псевдоинструкция SPILL_PAIR (объект 4 байта; раскрывается
+  // двумя MOV_mr в expandPostRAPseudo): регаллокатор включает в интервалы
+  // живости ровно одну вставленную инструкцию (канон RISCV — псевдо
+  // PseudoRV32ZdinxSD для спила GPRPair).
+  const bool IsWord = PDP11::GR16AllocRegClass.hasSubClassEq(RC);
+  const bool IsPair = PDP11::GR32PairRegClass.hasSubClassEq(RC);
+  if (!IsWord && !IsPair)
+    report_fatal_error("PDP11: storeRegToStackSlot — только GR16Alloc и "
+                       "пары GR32Pair, §5.2");
 
   DebugLoc DL;
   if (MI != MBB.end())
@@ -163,7 +195,7 @@ void PDP11InstrInfo::storeRegToStackSlot(
       MachineMemOperand::MOStore, MFI.getObjectSize(FrameIndex),
       MFI.getObjectAlign(FrameIndex));
 
-  BuildMI(MBB, MI, DL, get(PDP11::MOV_mr))
+  BuildMI(MBB, MI, DL, get(IsPair ? PDP11::SPILL_PAIR : PDP11::MOV_mr))
       .addImm(PDP11::AM_IX) // режим 6: X(SP)
       .addFrameIndex(FrameIndex)
       .addImm(0)
@@ -176,14 +208,20 @@ void PDP11InstrInfo::loadRegFromStackSlot(
     MachineBasicBlock &MBB, MachineBasicBlock::iterator MI, Register DestReg,
     int FrameIdx, const TargetRegisterClass *RC, Register VReg, unsigned SubReg,
     MachineInstr::MIFlag Flags) const {
-  // См. storeRegToStackSlot: MOV_rm, X(SP) через FI-базу; проверка — по
-  // классу регистра (GR16Alloc или подкласс — операндный класс MOV_rm).
-  if (!PDP11::GR16AllocRegClass.hasSubClassEq(RC))
-    report_fatal_error("PDP11: loadRegFromStackSlot — только GR16Alloc "
-                       "(спилы GR32Pair — этап E3, §5.2)");
-  if (SubReg)
-    report_fatal_error("PDP11: loadRegFromStackSlot с SubReg — только "
-                       "целые регистры на этапе E2 (§5.2)");
+  // См. storeRegToStackSlot: MOV_rm, X(SP) через FI-базу; класс — GR16Alloc
+  // (или подкласс) либо пара GR32Pair (E3.8) — ОДНА псевдоинструкция
+  // RELOAD_PAIR (объект 4 байта; раскрывается двумя MOV_rm в
+  // expandPostRAPseudo). SubReg != 0: с классом слова регаллокатор читает
+  // подрегистр значения из соответствующей части слота (смещение слова —
+  // getSubRegIdxOffset); с классом пары — слово в DestReg:SubReg.
+  const bool IsWord = PDP11::GR16AllocRegClass.hasSubClassEq(RC);
+  const bool IsPair = PDP11::GR32PairRegClass.hasSubClassEq(RC);
+  if (!IsWord && !IsPair)
+    report_fatal_error("PDP11: loadRegFromStackSlot — только GR16Alloc и "
+                       "пары GR32Pair, §5.2");
+  if (SubReg && SubReg != PDP11::sub_lo && SubReg != PDP11::sub_hi)
+    report_fatal_error("PDP11: loadRegFromStackSlot с SubReg — только слова "
+                       "пары GR32Pair (E3.8, §5.2)");
 
   DebugLoc DL;
   if (MI != MBB.end())
@@ -191,17 +229,75 @@ void PDP11InstrInfo::loadRegFromStackSlot(
   MachineFunction &MF = *MBB.getParent();
   MachineFrameInfo &MFI = MF.getFrameInfo();
 
+  MachinePointerInfo PI = MachinePointerInfo::getFixedStack(MF, FrameIdx);
+  if (SubReg)
+    PI.Offset += RI.getSubRegIdxOffset(SubReg) / 8;
   MachineMemOperand *MMO = MF.getMachineMemOperand(
-      MachinePointerInfo::getFixedStack(MF, FrameIdx),
-      MachineMemOperand::MOLoad, MFI.getObjectSize(FrameIdx),
-      MFI.getObjectAlign(FrameIdx));
+      PI, MachineMemOperand::MOLoad,
+      SubReg ? 2U : MFI.getObjectSize(FrameIdx), MFI.getObjectAlign(FrameIdx));
 
-  BuildMI(MBB, MI, DL, get(PDP11::MOV_rm), DestReg)
-      .addImm(PDP11::AM_IX) // режим 6: X(SP)
+  MachineInstrBuilder MIB = BuildMI(MBB, MI, DL,
+                                    get(IsPair && !SubReg ? PDP11::RELOAD_PAIR
+                                                          : PDP11::MOV_rm));
+  if (SubReg)
+    MIB.addReg(DestReg, RegState::Define, SubReg);
+  else
+    MIB.addReg(DestReg, RegState::Define);
+  MIB.addImm(PDP11::AM_IX) // режим 6: X(SP)
       .addFrameIndex(FrameIdx)
       .addImm(0)
       .addMemOperand(MMO)
       .setMIFlag(Flags);
+}
+
+// Раскрытие псевдоинструкций спилов пар (E3.8) — после регаллокации, когда
+// пара уже физическая: два MOV_mr / MOV_rm по словам объекта 4 байта
+// (little-endian: младшее слово — sub_lo, нечётный регистр — в начале
+// объекта, старшее — sub_hi — в слове +2). Физический регистр-операнд не
+// несёт индекса подрегистра (MachineVerifier: «Illegal subregister index
+// for physical register») — берётся сам подрегистр. Адрес (mode, base, disp)
+// переносится как есть: проход ExpandPostRAPseudos идёт ПОСЛЕ PEI, база
+// FrameIndex уже раскрыта eliminateFrameIndex в физический регистр.
+bool PDP11InstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
+  const bool IsStore = MI.getOpcode() == PDP11::SPILL_PAIR;
+  if (!IsStore && MI.getOpcode() != PDP11::RELOAD_PAIR)
+    return false;
+  MachineBasicBlock &MBB = *MI.getParent();
+  MachineFunction &MF = *MBB.getParent();
+  const DebugLoc DL = MI.getDebugLoc();
+  const MachineMemOperand *MMO = *MI.memoperands_begin();
+  const MachineOperand &RegMO = MI.getOperand(IsStore ? 3 : 0);
+  const Register PairReg = RegMO.getReg();
+  assert(PairReg.isPhysical() && MMO->getSize() == 4 &&
+         "PDP11: спилы пар раскрываются после регаллокации");
+  const unsigned Addr = IsStore ? 0 : 1; // индекс тройки cgmem (mode, base, disp)
+  // Слова пары: (индекс подрегистра, смещение в объекте) — младшее, старшее.
+  const unsigned Words[2][2] = {{PDP11::sub_lo, 0}, {PDP11::sub_hi, 2}};
+  for (unsigned I = 0; I != 2; ++I) {
+    MachinePointerInfo PI = MMO->getPointerInfo();
+    PI.Offset += Words[I][1];
+    MachineMemOperand *WordMMO = MF.getMachineMemOperand(
+        PI, IsStore ? MachineMemOperand::MOStore : MachineMemOperand::MOLoad,
+        2, MMO->getAlign());
+    // Приёмник — первый операнд MOV_rm, источник — последний MOV_mr.
+    MachineInstrBuilder B =
+        IsStore ? BuildMI(MBB, MI, DL, get(PDP11::MOV_mr))
+                : BuildMI(MBB, MI, DL, get(PDP11::MOV_rm),
+                          RI.getSubReg(PairReg.asMCReg(), Words[I][0]));
+    B.add(MI.getOperand(Addr))
+        .add(MI.getOperand(Addr + 1))
+        .addImm(MI.getOperand(Addr + 2).getImm() + Words[I][1])
+        .addMemOperand(WordMMO);
+    B->setFlags(MI.getFlags()); // флаги кадра (FrameSetup/FrameDestroy)
+    if (IsStore)
+      B.addReg(RI.getSubReg(PairReg.asMCReg(), Words[I][0]),
+               getKillRegState(RegMO.isKill() && I == 1));
+  }
+  // Раскрытия вставлены перед псевдоинструкцией; её стирает сама цель
+  // (канон RISCV::expandPostRAPseudo: проход лишь пропускает инструкцию,
+  // для которой цель вернула true).
+  MI.eraseFromParent();
+  return true;
 }
 
 //===----------------------------------------------------------------------===//
@@ -349,6 +445,8 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   // MUL_rr — «mul Rsrc,Rodd» (E3.7): регистр-источник + приёмник-
   // регистр, без доп. слов.
   case PDP11::MUL_rr:
+  // MUL_PAIR_rr — «mul Rsrc,Reven» (E3.8): без доп. слов.
+  case PDP11::MUL_PAIR_rr:
   case PDP11::CMP_rr:
   case PDP11::BIT_rr:
     return 2;
@@ -371,6 +469,8 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case PDP11::BIT_ir:
   // MUL_ir — «mul #imm,Rodd» (E3.7): доп. слово источника.
   case PDP11::MUL_ir:
+  // MUL_PAIR_ir — «mul #imm,Reven» (E3.8): доп. слово источника.
+  case PDP11::MUL_PAIR_ir:
   // Подстройка SP пролога/эпилога (E2.4, §7.3): «SUB/ADD #n,SP» —
   // доп. слово у непосредственного источника.
   case PDP11::SUBSP_i:
