@@ -17,7 +17,10 @@
 // пар — псевдо SPILL_PAIR / RELOAD_PAIR (объект 4 байта), раскрываются
 // двумя MOV_mr/rm в expandPostRAPseudo. Деление со знаком (E3.9) — псевдо
 // DIVMOD_rr/ir (результат — пара), раскрывается там же в «MOV делимое,Rodd;
-// SXT Reven; DIV src,Reven» (цепочка по флагу N).
+// SXT Reven; DIV src,Reven» (цепочка по флагу N). Сдвиги i16 на константу
+// (E3.10, §8.1) — псевдо SHL16/SRA16/SRL16, раскрываются там же по
+// таблице §8.1 на месте приёмника (цепочки по N/C: «tst; sxt», «clc;
+// ror», «asl; adc»).
 // Фикс дефекта E2.5: «сравнение + ветвь» — псевдо-терминаторы BRCC_*
 // (Cond = {Bcc, форма сравнения, операнды}); раскрытие перед эмитом —
 // expandCompareBranch (его вызывает PDP11ExpandBRCC).
@@ -64,8 +67,11 @@ public:
 
   /// Раскрытие псевдоинструкций после регаллокации (E3.8): SPILL_PAIR /
   /// RELOAD_PAIR — два MOV_mr / MOV_rm по словам объекта пары; (E3.9)
-  /// DIVMOD_rr/ir — «MOV делимое,Rodd; SXT Reven; DIV src,Reven». false —
-  /// инструкция не такого вида (ничего не менялось).
+  /// DIVMOD_rr/ir — «MOV делимое,Rodd; SXT Reven; DIV src,Reven»;
+  /// (E3.10, §8.1) SHL16/SRA16/SRL16 — последовательность таблицы §8.1
+  /// на месте приёмника (dst != src — с «mov dst,src»; sra #15 — «tst
+  /// src; sxt dst», БЕЗ копии: цепочка по N). false — инструкция не
+  /// такого вида (ничего не менялось).
   bool expandPostRAPseudo(MachineInstr &MI) const override;
 
   /// §6.2: 2 + 2×(число «общих операндов» с доп. словом).

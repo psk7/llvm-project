@@ -1975,3 +1975,126 @@
      The asm comparison of the whole suite against the previous replay
      (e39-asmcmp.py --old <dir>) names every such function -- run it
      BEFORE lit, it is the cheapest old-vs-new audit of a fix.
+239. **The classic DAG-isel pattern `(i16 imm:$amt)` matches ISD::Constant
+     ONLY.** A `TargetConstantSDNode` operand makes the node unselectable
+     ("LLVM ERROR: Cannot select"): the generated matcher checks
+     `OPC_CheckOpcode, ISD::Constant` and converts at emit time
+     (`OPC_EmitConvertToTarget`). For a pseudo's immediate operand use
+     `DAG.getConstant` and let the selector convert it -- the convention
+     of MUL_ir/DIV_ir; `getTargetConstant` is for operands consumed by
+     custom C++ selection or matched by `timm`. Found by the first E3.10
+     build: the whole shift table was unselectable until the two call
+     sites switched to getConstant (the private TableGen run of the
+     preparation could not see it -- it checks that the matcher is
+     GENERATED, not what it matches).
+240. **A classification split across two places must carry the same
+     parameters.** `getShiftSeqKind(N)` without the EIS flag sent the
+     amounts 9..11 down the swab path even with +eis, while the agreed
+     table (PDP11.md sec. 8.1) makes the EIS ash class 4..7 AND 9..14:
+     the DAG lowering decides "libcall or node", the expansion decides
+     "ash or swab" -- both must see the same feature. Caught by the probe
+     matrix (shl_c9 at +eis produced swab;clrb instead of ash): compare
+     the cells of the matrix against the reference table, not only
+     against "it compiles".
+241. **The BEFORE-scanner's regex `__ash[lr]hi3` does NOT match
+     `__lshrhi3`.** The three shift libcalls need a full alternation: a
+     function whose ONLY shift libcall was `__lshrhi3` (i8.ll lshr8c, 8
+     variants) was silently absent from the "may change" list of the
+     rehearsal and surfaced as a false regression. Test the scanner
+     itself on a known positive of EVERY class before trusting its list.
+242. **Read the RUN line that BUILDS the section before editing any of
+     its check blocks.** The OBJ section of select-call.ll is built from
+     the -O2 object (its `llc -filetype=obj` RUN carries -O2), while
+     cmp-branch/mul-* build it at -O0: a chunk edited from the wrong
+     dump either does not match the real bytes or pins stale ones. The
+     same for the opt level of the double syntax check (lesson 125).
+243. **A scanner rule for an operand-less instruction must not require a
+     trailing space.** `clc` ends the line, so the producer pattern
+     `'^\s*(clc|ror) '` never matched it (the rule was written in the
+     preparation, when no `clc` existed in any dump) -- 162 false
+     hazards on the first E3.10 scan. Separate the patterns:
+     `'^\s*clc\s*$'` or `'^\s*ror '` (a register follows). A rule that
+     was never exercised on real output is a hypothesis, not a check.
+244. **FileCheck treats ANY comment text `PREFIX: ...` as a directive of
+     that prefix.** The header comment "EIS: ASH 072RSS" of the new
+     shift-const-eis.ll became a check at line 2 and failed the whole
+     run. Before committing a test, scan its comments for every
+     prefix-colon occurrence of the prefixes its RUN lines use.
+245. **The MIR blocks of multi-block functions: the dump's block headers
+     (bb.N, successors:, liveins:) stand between the instructions, so a
+     plain -NEXT chain across a block boundary cannot match.**
+     Regenerate with the plain prefix after every boundary; mask `%bb.N`
+     as `%bb.{{[0-9]+}}` and capture vregs as `[[Vn:%[0-9]+]]` (the
+     convention of the mul-* files -- robust across builds). A
+     regeneration that keeps the headers breaks with "MIR-NEXT: is not
+     on the line after the previous match". The MIR label of the old
+     tests has no trailing colon (`; MIR-LABEL: name: fn`), unlike the
+     asm labels.
+246. **THE PER-USE CopyFromReg INSTABILITY (found by the user-build
+     stand of E3.10).** `SelectionDAGBuilder::getValue` for a value that
+     lives in a vreg (a loop phi, or an argument used in another block)
+     does NOT cache the CopyFromReg in the NodeMap -- every read creates
+     its own node; the folds comparing NODE IDENTITY ("fshl(x,x,c) ->
+     rotl": `N0 == N1`; `MatchRotate`: `LHSShiftArg == RHSShiftArg`)
+     then do not fire, and whether the identical copies collapse into
+     one node depends on the BUILD: the MSVC control folds them (rotl
+     -> (asl; adc)), the clang64 Debug keeps both (the generic
+     decomposition or(shl,srl); both correct -- the simulator confirms
+     both). A test must not pin such a shape: have the rotated value
+     COMPUTED in the same block (in-block values are NodeMap-cached as
+     one node); rotate.ll rot_loop rotates `%t = add i16 %i, %x` for
+     exactly this reason. The minimal reproducers: `e310\_mini\`.
+247. **A SPEC is trusted only after it has been executed end-to-end.**
+     The E3.10 simulator SPEC had four reference bugs that the
+     preparation never caught (its runs crashed at the rotation
+     functions before reaching them): the references lacked the leading
+     `ms` argument (the convention is `ref(ms, *args)`); the IR loops
+     are do-while (`max(1, n)` iterations, not `n`); a copy-paste gave
+     srl_live the reference of srl_live13 (`x >> 13` instead of
+     `x >> 8`); an intermediate add was not masked to 16 bits. The
+     compiler was RIGHT every time (the true IR answer vs the buggy
+     reference): a mismatch report is read from the IR side before the
+     code is touched.
+248. **PowerShell variables are case-insensitive: `$T` and `$t` are the
+     same variable.** A path built as `"$T\$t.ll"` became
+     "name\name.ll" and the tool silently got a nonexistent input; give
+     distinct things distinct names ($dir/$name).
+249. **A litfail case must remain self-consistent after the break.** A
+     DIFF-case selector must match the BROKEN line's text (renaming
+     %t.vm1g.s -> %t.vm1g2.s makes a selector looking for "vm1g.s"
+     miss the renamed line -- select on "vm1g"); a prefix selector
+     needs a boundary (EIS must not select EIS0:
+     `--check-prefix=EIS(?![A-Za-z0-9])`). A case that selects ZERO
+     or the WRONG RUN lines is not a control.
+250. **A hand-curated block that pins a sequence of calls must also pin
+     the ABSENCE of the removed call.** libcalls.ll fargs after E3.10
+     drops `__ashrhi3` from its jsr sequence; without a CHECK-NOT the
+     old dump (which still contains the jsr) satisfies the weakened
+     checks and the test is not red on the old tools. The NOT goes
+     between the two surviving checks whose span covers the removed
+     call's old position (and right after the label for the -O2 order).
+251. **Pinned absolute addresses in OBJ chunks move when an EARLIER
+     function changes size.** cmp-branch.ll: sel_load (not pinned in
+     OBJ) shrank by 16 bytes -- the chunks of sel_bits/sel_imm, two
+     functions later, pin their branch targets as raw octal addresses
+     ("bne 1350 <sel_bits+0x30>") and went stale. A change to one
+     function obliges a run of every OBJ/MIR RUN line of its FILE, and
+     the rehearsal's function list must be read as "whose code
+     changes", not "which checks change".
+252. **A source comment must not point at a tool that exists only in
+     the session directory.** Two E3.10 comments referred to
+     "e310-sim.py" (the reference table of the sequences): a reader of
+     the LLVM tree has no such file, and no other source of the target
+     does this -- say WHAT was verified in generic words ("each sequence
+     was verified by execution on a simulator before it was included in
+     the compiler") and keep the tool names in the state documents.
+     Found by the final review: a grep of the target for
+     `e3[0-9]+-[a-z]+\.(py|ps1)` must return nothing. Such a fix goes
+     into the tree AND into the patcher (otherwise the sync check
+     reports a difference) and is followed by a full re-verification
+     cycle -- comment-only changes still rebuild both builds and re-run
+     the battery, so that every recorded number refers to the final
+     tree. The same review: the hand-written header of a new test is
+     not covered by the generator's style gate -- its prose lines and
+     section separators must be <= 80 columns as in the old tests
+     (78-80); check them before the first lit run.

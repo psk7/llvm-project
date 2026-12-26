@@ -45,11 +45,16 @@ def DIV : F3<0b0111001, (outs), (ins PDP11RegOp:$opnd_reg, PDP11OpDst:$opnd),
              "div $opnd, $opnd_reg", FEISF>, PDP11MCRel<"DIV", 1>;
 
 // ASH 072RSS: арифметический сдвиг R на ±(младшие 6 бит src) (§1.4 п.5).
+// Каноническая строка отношения CodeGenToMC — для CodeGen-формы ASH_ri
+// («ash #amt,R», E3.10: раскрытие псевдо SHL16/SRA16/SRL16).
 let Predicates = [HasEIS], Defs = [PSW] in
 def ASH : F3<0b0111010, (outs), (ins PDP11RegOp:$opnd_reg, PDP11OpDst:$opnd),
-             "ash $opnd, $opnd_reg", FEISF>;
+             "ash $opnd, $opnd_reg", FEISF>, PDP11MCRel<"ASH", 1>;
 
-// ASHC 073RSS: сдвиг пары (R,R+1); при нечётном R — циклический сдвиг R.
+// ASHC 073RSS: сдвиг пары (R,R+1); при нечётном R — циклический сдвиг R
+// (§1.4 п.5) — 16-битное вращение одного регистра, счётчик < 0 — вправо
+// (E3.10: раскрытие псевдо ROTL16/ROTR16). Каноническая строка отношения
+// CodeGenToMC — для CodeGen-формы ASHC_ri («ashc #amt,Rodd»).
 let Predicates = [HasEIS], Defs = [PSW] in
 def ASHC : F3<0b0111011, (outs), (ins PDP11RegOp:$opnd_reg, PDP11OpDst:$opnd),
-             "ashc $opnd, $opnd_reg", FEISF>;
+             "ashc $opnd, $opnd_reg", FEISF>, PDP11MCRel<"ASHC", 1>;

@@ -400,24 +400,16 @@ define i8 @ur8(i8 %x, i8 %y) nounwind {
 define i8 @shl8c(i8 %x) nounwind {
 ; CHECK-LABEL: shl8c:
 ; CHECK:       ; %bb.0:
-; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #3, @R1
-; CHECK-NEXT:    jsr PC, __ashlhi3
-; CHECK-NEXT:    tst (SP)+
-; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    asl R0
+; CHECK-NEXT:    asl R0
+; CHECK-NEXT:    asl R0
 ; CHECK-NEXT:    rts PC
 ;
 ; OPT-LABEL: shl8c:
 ; OPT:       ; %bb.0:
-; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #3, @R1
-; OPT-NEXT:    jsr PC, __ashlhi3
-; OPT-NEXT:    tst (SP)+
-; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    asl R0
+; OPT-NEXT:    asl R0
+; OPT-NEXT:    asl R0
 ; OPT-NEXT:    rts PC
   %r = shl i8 %x, 3
   ret i8 %r
@@ -457,26 +449,18 @@ define i8 @ashr8c(i8 %x) nounwind {
 ; CHECK-LABEL: ashr8c:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
 ; CHECK-NEXT:    mov R0, R1
 ; CHECK-NEXT:    movb R1, R0
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #2, @R1
-; CHECK-NEXT:    jsr PC, __ashrhi3
-; CHECK-NEXT:    tst (SP)+
+; CHECK-NEXT:    asr R0
+; CHECK-NEXT:    asr R0
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 ;
 ; OPT-LABEL: ashr8c:
 ; OPT:       ; %bb.0:
-; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #2, @R1
 ; OPT-NEXT:    movb R0, R0
-; OPT-NEXT:    jsr PC, __ashrhi3
-; OPT-NEXT:    tst (SP)+
-; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    asr R0
+; OPT-NEXT:    asr R0
 ; OPT-NEXT:    rts PC
   %r = ashr i8 %x, 2
   ret i8 %r
@@ -1124,31 +1108,16 @@ exit:
 define i32 @sx8_32(i16 %x) nounwind {
 ; CHECK-LABEL: sx8_32:
 ; CHECK:       ; %bb.0:
-; CHECK-NEXT:    sub #4, SP
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #17, @R1
 ; CHECK-NEXT:    movb R0, R0
-; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
-; CHECK-NEXT:    jsr PC, __ashrhi3
-; CHECK-NEXT:    mov R0, R1
-; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
-; CHECK-NEXT:    add #4, SP
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    sxt R1
 ; CHECK-NEXT:    rts PC
 ;
 ; OPT-LABEL: sx8_32:
 ; OPT:       ; %bb.0:
-; OPT-NEXT:    mov R2, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #17, @R1
-; OPT-NEXT:    movb R0, R1
-; OPT-NEXT:    mov R1, R0
-; OPT-NEXT:    jsr PC, __ashrhi3
-; OPT-NEXT:    mov R0, R2
-; OPT-NEXT:    mov R1, R0
-; OPT-NEXT:    mov R2, R1
-; OPT-NEXT:    tst (SP)+
-; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    movb R0, R0
+; OPT-NEXT:    tst R0
+; OPT-NEXT:    sxt R1
 ; OPT-NEXT:    rts PC
   %t = trunc i16 %x to i8
   %s = sext i8 %t to i32

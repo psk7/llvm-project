@@ -385,22 +385,16 @@ define i32 @pair_hi_wide(i16 %a, i16 %b) nounwind {
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R2, -(SP)
 ; CHECK-NEXT:    mov R3, -(SP)
-; CHECK-NEXT:    sub #4, SP
 ; CHECK-NEXT:    mov R0, R3
-; CHECK-NEXT:    mov 12(SP), R2
-; CHECK-NEXT:    ; implicit-def: $r1
-; CHECK-NEXT:    ; implicit-def: $r0
-; CHECK-NEXT:    ; kill: def $r1 killed $r1 def $r0_r1
+; CHECK-NEXT:    mov 6(SP), R2
+; CHECK-NEXT:       ; implicit-def: $r1
+; CHECK-NEXT:       ; implicit-def: $r0
+; CHECK-NEXT:       ; kill: def $r1 killed $r1 def $r0_r1
 ; CHECK-NEXT:    mov R3, R0
 ; CHECK-NEXT:    mul R2, R0
-; CHECK-NEXT:    ; kill: def $r0 killed $r0 killed $r0_r1
-; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #17, @R1
-; CHECK-NEXT:    jsr PC, __ashrhi3
-; CHECK-NEXT:    mov R0, R1
-; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
-; CHECK-NEXT:    add #4, SP
+; CHECK-NEXT:       ; kill: def $r0 killed $r0 killed $r0_r1
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    sxt R1
 ; CHECK-NEXT:    mov (SP)+, R3
 ; CHECK-NEXT:    mov (SP)+, R2
 ; CHECK-NEXT:    rts PC
@@ -408,19 +402,13 @@ define i32 @pair_hi_wide(i16 %a, i16 %b) nounwind {
 ; OPT-LABEL: pair_hi_wide:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R2, -(SP)
-; OPT-NEXT:    mov R3, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov R0, R2
-; OPT-NEXT:    mov SP, R0
-; OPT-NEXT:    mov #17, @R0
-; OPT-NEXT:    mov 10(SP), R0
-; OPT-NEXT:    mul R0, R2
-; OPT-NEXT:    mov R2, R0
-; OPT-NEXT:    jsr PC, __ashrhi3
-; OPT-NEXT:    mov R0, R1
-; OPT-NEXT:    mov R2, R0
-; OPT-NEXT:    tst (SP)+
-; OPT-NEXT:    mov (SP)+, R3
+; OPT-NEXT:       ; kill: def $r0 killed $r0 def $r0_r1
+; OPT-NEXT:    mov 4(SP), R2
+; OPT-NEXT:    mul R2, R0
+; OPT-NEXT:    tst R0
+; OPT-NEXT:    sxt R2
+; OPT-NEXT:       ; kill: def $r0 killed $r0 killed $r0_r1
+; OPT-NEXT:    mov R2, R1
 ; OPT-NEXT:    mov (SP)+, R2
 ; OPT-NEXT:    rts PC
   %sa = sext i16 %a to i32
@@ -917,44 +905,33 @@ define i32 @pair_uz(i16 %a, i16 %b) nounwind {
 define i64 @pair_w64(i16 %a, i16 %b) nounwind {
 ; CHECK-LABEL: pair_w64:
 ; CHECK:       ; %bb.0:
-; CHECK-NEXT:    sub #4, SP
-; CHECK-NEXT:    mov R0, R3
-; CHECK-NEXT:    mov 6(SP), R2
-; CHECK-NEXT:    mov SP, R0
-; CHECK-NEXT:    mov #17, @R0
-; CHECK-NEXT:    ; implicit-def: $r1
-; CHECK-NEXT:    ; implicit-def: $r0
-; CHECK-NEXT:    ; kill: def $r1 killed $r1 def $r0_r1
-; CHECK-NEXT:    mov R3, R0
-; CHECK-NEXT:    mul R2, R0
-; CHECK-NEXT:    mov R1, R2
-; CHECK-NEXT:    mov R2, 2(SP) ; 2-byte Folded Spill
 ; CHECK-NEXT:    mov R0, R1
-; CHECK-NEXT:    mov R1, R0
-; CHECK-NEXT:    jsr PC, __ashrhi3
-; CHECK-NEXT:    mov R0, R3
-; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R0
+; CHECK-NEXT:       ; implicit-def: $r3
+; CHECK-NEXT:       ; implicit-def: $r2
+; CHECK-NEXT:       ; kill: def $r3 killed $r3 def $r2_r3
+; CHECK-NEXT:    mov R1, R2
+; CHECK-NEXT:    mul R0, R2
+; CHECK-NEXT:    mov R3, R0
+; CHECK-NEXT:    mov R2, R1
+; CHECK-NEXT:    tst R1
+; CHECK-NEXT:    sxt R3
 ; CHECK-NEXT:    mov R3, R2
-; CHECK-NEXT:    add #4, SP
 ; CHECK-NEXT:    rts PC
 ;
 ; OPT-LABEL: pair_w64:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R4, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov R0, R2
-; OPT-NEXT:    mov SP, R0
-; OPT-NEXT:    mov #17, @R0
-; OPT-NEXT:    mov 6(SP), R0
-; OPT-NEXT:    mul R0, R2
-; OPT-NEXT:    mov R2, R0
-; OPT-NEXT:    jsr PC, __ashrhi3
+; OPT-NEXT:    mov R5, -(SP)
 ; OPT-NEXT:    mov R0, R4
-; OPT-NEXT:    mov R3, R0
-; OPT-NEXT:    mov R2, R1
-; OPT-NEXT:    mov R4, R2
-; OPT-NEXT:    mov R4, R3
-; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    mov 6(SP), R0
+; OPT-NEXT:    mul R0, R4
+; OPT-NEXT:    tst R4
+; OPT-NEXT:    sxt R2
+; OPT-NEXT:    mov R5, R0
+; OPT-NEXT:    mov R4, R1
+; OPT-NEXT:    mov R2, R3
+; OPT-NEXT:    mov (SP)+, R5
 ; OPT-NEXT:    mov (SP)+, R4
 ; OPT-NEXT:    rts PC
   %sa = sext i16 %a to i64
@@ -1233,21 +1210,24 @@ define i16 @pair_vla(i16 %a, i16 %b, i16 %n) nounwind {
 ; CHECK-NEXT:    mov R0, R4
 ; CHECK-NEXT:    mov 6(R5), R0
 ; CHECK-NEXT:    mov 4(R5), R1
-; CHECK-NEXT:    ; implicit-def: $r3
-; CHECK-NEXT:    ; implicit-def: $r2
-; CHECK-NEXT:    ; kill: def $r3 killed $r3 def $r2_r3
+; CHECK-NEXT:       ; implicit-def: $r3
+; CHECK-NEXT:       ; implicit-def: $r2
+; CHECK-NEXT:       ; kill: def $r3 killed $r3 def $r2_r3
 ; CHECK-NEXT:    mov R4, R2
 ; CHECK-NEXT:    mul R1, R2
 ; CHECK-NEXT:    mov R2, R1
-; CHECK-NEXT:    mov R1, -12(R5) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R1, -12(R5)                         ; 2-byte Folded Spill
 ; CHECK-NEXT:    mov R3, R2
 ; CHECK-NEXT:    tst -(SP)
 ; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #1, @R1
-; CHECK-NEXT:    jsr PC, __ashlhi3
+; CHECK-NEXT:    mov #3, @R1
+; CHECK-NEXT:    jsr PC, __udivhi3
 ; CHECK-NEXT:    tst (SP)+
-; CHECK-NEXT:    mov R0, R3
-; CHECK-NEXT:    mov -12(R5), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov -12(R5), R0                         ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R1, R3
+; CHECK-NEXT:    asl R3
+; CHECK-NEXT:    bis #2, R3
 ; CHECK-NEXT:    mov SP, R1
 ; CHECK-NEXT:    sub R3, R1
 ; CHECK-NEXT:    mov R1, SP
@@ -1273,10 +1253,12 @@ define i16 @pair_vla(i16 %a, i16 %b, i16 %n) nounwind {
 ; OPT-NEXT:    mov R0, R2
 ; OPT-NEXT:    tst -(SP)
 ; OPT-NEXT:    mov SP, R0
-; OPT-NEXT:    mov #1, @R0
+; OPT-NEXT:    mov #3, @R0
 ; OPT-NEXT:    mov 6(R5), R0
-; OPT-NEXT:    jsr PC, __ashlhi3
+; OPT-NEXT:    jsr PC, __udivhi3
 ; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    asl R0
+; OPT-NEXT:    bis #2, R0
 ; OPT-NEXT:    mov SP, R1
 ; OPT-NEXT:    sub R0, R1
 ; OPT-NEXT:    mov 4(R5), R0
@@ -1298,7 +1280,12 @@ define i16 @pair_vla(i16 %a, i16 %b, i16 %n) nounwind {
   %h = ashr i32 %m, 16
   %t = trunc i32 %h to i16
   %l = trunc i32 %m to i16
-  %v = alloca i16, i16 %n
+  ; E3.10/D6: счётчик VLA — «(n udiv 3) | 1» (udiv — libcall на ЛЮБОМ CPU):
+  ; размер alloca снова зависит от libcall'а («n << 1» стал командой asl);
+  ; результат от счётчика не зависит.
+  %d3 = udiv i16 %n, 3
+  %cnt = or i16 %d3, 1
+  %v = alloca i16, i16 %cnt
   store i16 %l, ptr %v
   %q = load i16, ptr %v
   %r = add i16 %t, %q
@@ -1471,15 +1458,12 @@ define i16 @pair_pow2(i16 %a) nounwind {
 ; CHECK-NEXT:    mov R1, -(SP)
 ; CHECK-NEXT:    mov R2, -(SP)
 ; CHECK-NEXT:    sub #6, SP
-; CHECK-NEXT:    mov R0, R2
-; CHECK-NEXT:    mov SP, R0
-; CHECK-NEXT:    mov #17, @R0
-; CHECK-NEXT:    mov R2, R0
-; CHECK-NEXT:    jsr PC, __ashrhi3
 ; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    tst R1
+; CHECK-NEXT:    sxt R2
 ; CHECK-NEXT:    mov SP, R0
-; CHECK-NEXT:    mov R2, @R0
-; CHECK-NEXT:    mov R1, 2(R0)
+; CHECK-NEXT:    mov R2, 2(R0)
+; CHECK-NEXT:    mov R1, @R0
 ; CHECK-NEXT:    mov #1, 4(R0)
 ; CHECK-NEXT:    jsr PC, __lshrsi3
 ; CHECK-NEXT:    add #6, SP
@@ -1492,15 +1476,12 @@ define i16 @pair_pow2(i16 %a) nounwind {
 ; OPT-NEXT:    mov R1, -(SP)
 ; OPT-NEXT:    mov R2, -(SP)
 ; OPT-NEXT:    sub #6, SP
-; OPT-NEXT:    mov R0, R1
-; OPT-NEXT:    mov SP, R0
-; OPT-NEXT:    mov #17, @R0
-; OPT-NEXT:    mov R1, R0
-; OPT-NEXT:    jsr PC, __ashrhi3
-; OPT-NEXT:    mov SP, R2
-; OPT-NEXT:    mov R1, @R2
-; OPT-NEXT:    mov R0, 2(R2)
-; OPT-NEXT:    mov #1, 4(R2)
+; OPT-NEXT:    mov SP, R1
+; OPT-NEXT:    tst R0
+; OPT-NEXT:    sxt R2
+; OPT-NEXT:    mov R2, 2(R1)
+; OPT-NEXT:    mov R0, @R1
+; OPT-NEXT:    mov #1, 4(R1)
 ; OPT-NEXT:    jsr PC, __lshrsi3
 ; OPT-NEXT:    add #6, SP
 ; OPT-NEXT:    mov (SP)+, R2
@@ -1717,7 +1698,7 @@ define i16 @pair_trunc(i16 %a, i16 %b) nounwind {
 ; MIR:       [[V0:%[0-9]+]]:gr16alloc = COPY $r0
 ; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
 ; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_ir 0, implicit-def dead $psw
-; MIR-NEXT:  BRCC_r 387, [[V1]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 394, [[V1]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
 ; MIR-LABEL: name: pair_call
 ; MIR:       [[V0:%[0-9]+]]:gr16alloc = COPY $r0
 ; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = IMPLICIT_DEF
@@ -1767,28 +1748,30 @@ define i16 @pair_trunc(i16 %a, i16 %b) nounwind {
 ; MIR-NEXT:  $r0 = COPY [[V28]]
 ; MIR-NEXT:  RET implicit $r0
 ; MIR-LABEL: name: pair_vla
-; MIR:       [[V0:%[0-9]+]]:gr16alloc = COPY $r0
+; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
 ; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
 ; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  MOV_im 1, [[V1]], 0, 1, implicit-def dead $psw :: (store (s16))
+; MIR-NEXT:  MOV_im 1, [[V1]], 0, 3, implicit-def dead $psw :: (store (s16))
 ; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
 ; MIR-NEXT:  $r0 = COPY [[V2]]
-; MIR-NEXT:  CALL &__ashlhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
+; MIR-NEXT:  CALL &__udivhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
 ; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
 ; MIR-NEXT:  [[V3:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = SUB_rr [[V4]], [[V3]], implicit-def dead $psw
-; MIR-NEXT:  [[V7:%[0-9]+]]:gr16alloc = IMPLICIT_DEF
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = SHL16 [[V3]], 1, implicit-def dead $psw
+; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = BIS_ir [[V4]], 2, implicit-def dead $psw
+; MIR-NEXT:  [[V6:%[0-9]+]]:gr16alloc = COPY $r6
+; MIR-NEXT:  [[V7:%[0-9]+]]:gr16alloc = SUB_rr [[V6]], killed [[V5]], implicit-def dead $psw
 ; MIR-NEXT:  [[V8:%[0-9]+]]:gr16alloc = IMPLICIT_DEF
-; MIR-NEXT:  [[V6:%[0-9]+]]:gr32pair = REG_SEQUENCE killed [[V7]], %subreg.sub_lo, [[V0]], %subreg.sub_hi
-; MIR-NEXT:  [[V9:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
-; MIR-NEXT:  [[V10:%[0-9]+]]:gr32pair = MUL_PAIR_rr [[V6]], killed [[V9]], implicit-def dead $psw
-; MIR-NEXT:  $r6 = COPY [[V5]]
-; MIR-NEXT:  [[V11:%[0-9]+]]:gr16alloc = COPY [[V10]].sub_lo
-; MIR-NEXT:  MOV_mr 1, [[V5]], 0, [[V11]], implicit-def dead $psw :: (store (s16) into %ir.v)
-; MIR-NEXT:  [[V12:%[0-9]+]]:gr16alloc = COPY [[V10]].sub_hi
-; MIR-NEXT:  [[V13:%[0-9]+]]:gr16alloc = ADD_rr [[V12]], [[V11]], implicit-def dead $psw
-; MIR-NEXT:  $r0 = COPY [[V13]]
+; MIR-NEXT:  [[V9:%[0-9]+]]:gr16alloc = IMPLICIT_DEF
+; MIR-NEXT:  [[V10:%[0-9]+]]:gr32pair = REG_SEQUENCE killed [[V8]], %subreg.sub_lo, [[V0]], %subreg.sub_hi
+; MIR-NEXT:  [[V11:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; MIR-NEXT:  [[V12:%[0-9]+]]:gr32pair = MUL_PAIR_rr [[V10]], killed [[V11]], implicit-def dead $psw
+; MIR-NEXT:  $r6 = COPY [[V7]]
+; MIR-NEXT:  [[V13:%[0-9]+]]:gr16alloc = COPY [[V12]].sub_lo
+; MIR-NEXT:  MOV_mr 1, [[V7]], 0, [[V13]], implicit-def dead $psw :: (store (s16) into %ir.v)
+; MIR-NEXT:  [[V14:%[0-9]+]]:gr16alloc = COPY [[V12]].sub_hi
+; MIR-NEXT:  [[V15:%[0-9]+]]:gr16alloc = ADD_rr [[V14]], [[V13]], implicit-def dead $psw
+; MIR-NEXT:  $r0 = COPY [[V15]]
 ; MIR-NEXT:  RET implicit $r0
 ; MIR-LABEL: name: pair_trunc
 ; MIR:       [[V0:%[0-9]+]]:gr16alloc = COPY $r0

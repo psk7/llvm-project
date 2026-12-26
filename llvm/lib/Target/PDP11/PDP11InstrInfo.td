@@ -19,6 +19,7 @@
 //   ставят C (и V); SWAB — ставляет N Z по байту результата; SXT — N.
 // ADC/SBC читают C (implicit Uses = [PSW] — только у CodeGen-форм ADC_r/
 // SBC_r, PDP11InstrCodeGen.td; MC-инструкции неявных операндов не несут).
+// ROL/ROR читают C — так же (E3.10: только у CodeGen-форм ROL_r/ROR_r).
 // Для MC-слоя Defs влияют только на будущий CodeGen, но фиксируются уже
 // здесь, декларативно (ТЗ п.46).
 //
@@ -76,7 +77,8 @@ let Defs = [PSW] in {
 
 def CLR  : F2<0b0000101000, (outs), (ins PDP11OpDst:$dst), "clr $dst">,
           PDP11MCRel<"CLR", 1>;      // 0o0050
-def CLRB : F2<0b1000101000, (outs), (ins PDP11OpDst:$dst), "clrb $dst">;     // 0o1050
+def CLRB : F2<0b1000101000, (outs), (ins PDP11OpDst:$dst), "clrb $dst">,
+          PDP11MCRel<"CLRB", 1>;     // 0o1050
 def COM  : F2<0b0000101001, (outs), (ins PDP11OpDst:$dst), "com $dst">,
           PDP11MCRel<"COM", 1>;
 def COMB : F2<0b1000101001, (outs), (ins PDP11OpDst:$dst), "comb $dst">;
@@ -101,13 +103,19 @@ def SBCB : F2<0b1000101110, (outs), (ins PDP11OpDst:$dst), "sbcb $dst">;
 def TST  : F2<0b0000101111, (outs), (ins PDP11OpDst:$dst), "tst $dst">,
           PDP11MCRel<"TST", 1>;
 def TSTB : F2<0b1000101111, (outs), (ins PDP11OpDst:$dst), "tstb $dst">;
-def ROR  : F2<0b0000110000, (outs), (ins PDP11OpDst:$dst), "ror $dst">;
+// Сдвиги/вращения однооперандные: канонические строки отношения
+// CodeGenToMC — для CodeGen-форм ASL_r/ASR_r/ROL_r/ROR_r (E3.10, §8.1).
+def ROR  : F2<0b0000110000, (outs), (ins PDP11OpDst:$dst), "ror $dst">,
+          PDP11MCRel<"ROR", 1>;
 def RORB : F2<0b1000110000, (outs), (ins PDP11OpDst:$dst), "rorb $dst">;
-def ROL  : F2<0b0000110001, (outs), (ins PDP11OpDst:$dst), "rol $dst">;
+def ROL  : F2<0b0000110001, (outs), (ins PDP11OpDst:$dst), "rol $dst">,
+          PDP11MCRel<"ROL", 1>;
 def ROLB : F2<0b1000110001, (outs), (ins PDP11OpDst:$dst), "rolb $dst">;
-def ASR  : F2<0b0000110010, (outs), (ins PDP11OpDst:$dst), "asr $dst">;
+def ASR  : F2<0b0000110010, (outs), (ins PDP11OpDst:$dst), "asr $dst">,
+          PDP11MCRel<"ASR", 1>;
 def ASRB : F2<0b1000110010, (outs), (ins PDP11OpDst:$dst), "asrb $dst">;
-def ASL  : F2<0b0000110011, (outs), (ins PDP11OpDst:$dst), "asl $dst">;
+def ASL  : F2<0b0000110011, (outs), (ins PDP11OpDst:$dst), "asl $dst">,
+          PDP11MCRel<"ASL", 1>;
 def ASLB : F2<0b1000110011, (outs), (ins PDP11OpDst:$dst), "aslb $dst">;
 
 // SWAB 0003DD: меняет местами байты, ставит N Z.
@@ -231,7 +239,7 @@ def NOP   : FZ<160,   "nop">;   // 0o000240
 
 // Команды работы с флагами (§1.3): CLC 000241 … SCC 000277.
 let Defs = [PSW] in {
-def CLC : FZ<161, "clc">;   // 0o000241
+def CLC : FZ<161, "clc">, PDP11MCRel<"CLC", 1>;   // 0o000241
 def CLV : FZ<162, "clv">;   // 0o000242
 def CLZ : FZ<164, "clz">;   // 0o000244
 def CLN : FZ<168, "cln">;   // 0o000250

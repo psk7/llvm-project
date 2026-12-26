@@ -893,54 +893,50 @@ define i16 @div_press(i16 %a, i16 %b, i16 %c, i16 %d) nounwind {
 
 define i16 @div_loop(ptr %p, i16 %n, i16 %b) nounwind {
 ; CHECK-LABEL: div_loop:
-; CHECK:       ; %bb.0: ; %entry
+; CHECK:       ; %bb.0:                                ; %entry
 ; CHECK-NEXT:    mov R1, -(SP)
 ; CHECK-NEXT:    mov R2, -(SP)
 ; CHECK-NEXT:    mov R3, -(SP)
 ; CHECK-NEXT:    mov R4, -(SP)
 ; CHECK-NEXT:    mov R5, -(SP)
-; CHECK-NEXT:    sub #20, SP
-; CHECK-NEXT:    mov R0, 6(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    sub #14, SP
+; CHECK-NEXT:    mov R0, 2(SP)                           ; 2-byte Folded Spill
 ; CHECK-NEXT:    mov #0, R0
-; CHECK-NEXT:    mov 36(SP), R1
-; CHECK-NEXT:    mov R1, 10(SP) ; 2-byte Folded Spill
-; CHECK-NEXT:    mov 34(SP), R1
-; CHECK-NEXT:    mov R1, 12(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 32(SP), R1
+; CHECK-NEXT:    mov R1, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov 30(SP), R1
+; CHECK-NEXT:    mov R1, 6(SP)                           ; 2-byte Folded Spill
 ; CHECK-NEXT:    mov R0, R1
-; CHECK-NEXT:    mov R1, 14(SP) ; 2-byte Folded Spill
-; CHECK-NEXT:    mov R0, 16(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R1, 10(SP)                          ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 12(SP)                          ; 2-byte Folded Spill
 ; CHECK-NEXT:    br .LBB22_1
-; CHECK-NEXT:  .LBB22_1: ; %loop
-; CHECK-NEXT:    ; =>This Inner Loop Header: Depth=1
-; CHECK-NEXT:    mov 16(SP), R2 ; 2-byte Folded Reload
-; CHECK-NEXT:    mov 14(SP), R0 ; 2-byte Folded Reload
-; CHECK-NEXT:    mov 10(SP), R1 ; 2-byte Folded Reload
-; CHECK-NEXT:    mov 6(SP), R3 ; 2-byte Folded Reload
-; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
-; CHECK-NEXT:    mov SP, R4
-; CHECK-NEXT:    mov #1, @R4
-; CHECK-NEXT:    jsr PC, __ashlhi3
+; CHECK-NEXT: .LBB22_1:
+; CHECK-NEXT:       ; =>This Inner Loop Header: Depth=1
+; CHECK-NEXT:    mov 12(SP), R2                          ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 10(SP), R0                          ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 4(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R3                           ; 2-byte Folded Reload
 ; CHECK-NEXT:    mov R0, R4
-; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    asl R4
 ; CHECK-NEXT:    add R4, R3
 ; CHECK-NEXT:    mov @R3, R3
 ; CHECK-NEXT:    mov R3, R5
 ; CHECK-NEXT:    sxt R4
 ; CHECK-NEXT:    div R1, R4
-; CHECK-NEXT:    mov 12(SP), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 6(SP), R1                           ; 2-byte Folded Reload
 ; CHECK-NEXT:    mov R4, R3
 ; CHECK-NEXT:    add R3, R2
-; CHECK-NEXT:    mov R2, 4(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R2, 0(SP)                           ; 2-byte Folded Spill
 ; CHECK-NEXT:    add #1, R0
 ; CHECK-NEXT:    mov R0, R3
-; CHECK-NEXT:    mov R3, 14(SP) ; 2-byte Folded Spill
-; CHECK-NEXT:    mov R2, 16(SP) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R3, 10(SP)                          ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R2, 12(SP)                          ; 2-byte Folded Spill
 ; CHECK-NEXT:    cmp R0, R1
 ; CHECK-NEXT:    blt .LBB22_1
 ; CHECK-NEXT:    br .LBB22_2
-; CHECK-NEXT:  .LBB22_2: ; %exit
-; CHECK-NEXT:    mov 4(SP), R0 ; 2-byte Folded Reload
-; CHECK-NEXT:    add #20, SP
+; CHECK-NEXT: .LBB22_2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #14, SP
 ; CHECK-NEXT:    mov (SP)+, R5
 ; CHECK-NEXT:    mov (SP)+, R4
 ; CHECK-NEXT:    mov (SP)+, R3
@@ -1386,20 +1382,14 @@ define i32 @div_sext(i16 %a, i16 %b) nounwind {
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R2, -(SP)
 ; CHECK-NEXT:    mov R3, -(SP)
-; CHECK-NEXT:    sub #4, SP
 ; CHECK-NEXT:    mov R0, R2
-; CHECK-NEXT:    mov 12(SP), R3
+; CHECK-NEXT:    mov 6(SP), R3
 ; CHECK-NEXT:    mov R2, R1
 ; CHECK-NEXT:    sxt R0
 ; CHECK-NEXT:    div R3, R0
-; CHECK-NEXT:    ; kill: def $r0 killed $r0 killed $r0_r1
-; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #17, @R1
-; CHECK-NEXT:    jsr PC, __ashrhi3
-; CHECK-NEXT:    mov R0, R1
-; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
-; CHECK-NEXT:    add #4, SP
+; CHECK-NEXT:       ; kill: def $r0 killed $r0 killed $r0_r1
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    sxt R1
 ; CHECK-NEXT:    mov (SP)+, R3
 ; CHECK-NEXT:    mov (SP)+, R2
 ; CHECK-NEXT:    rts PC
@@ -1408,18 +1398,13 @@ define i32 @div_sext(i16 %a, i16 %b) nounwind {
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R2, -(SP)
 ; OPT-NEXT:    mov R3, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #17, @R1
-; OPT-NEXT:    mov 10(SP), R1
+; OPT-NEXT:    mov 6(SP), R1
 ; OPT-NEXT:    mov R0, R3
 ; OPT-NEXT:    sxt R2
 ; OPT-NEXT:    div R1, R2
+; OPT-NEXT:    tst R2
+; OPT-NEXT:    sxt R1
 ; OPT-NEXT:    mov R2, R0
-; OPT-NEXT:    jsr PC, __ashrhi3
-; OPT-NEXT:    mov R0, R1
-; OPT-NEXT:    mov R2, R0
-; OPT-NEXT:    tst (SP)+
 ; OPT-NEXT:    mov (SP)+, R3
 ; OPT-NEXT:    mov (SP)+, R2
 ; OPT-NEXT:    rts PC

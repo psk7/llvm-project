@@ -763,11 +763,11 @@ define double @dload(ptr %p) nounwind {
 define float @fargs(float %a, double %b, i16 %n) nounwind {
 ; CHECK-LABEL: fargs:
 ; CHECK:      jsr PC, __truncdfsf2
-; CHECK:      jsr PC, __ashrhi3
+; CHECK-NOT:  jsr PC, __ashrhi3
 ; CHECK:      jsr PC, __floatsisf
 ; CHECK-COUNT-2: jsr PC, __addsf3
 ; OPT-LABEL:  fargs:
-; OPT:        jsr PC, __ashrhi3
+; OPT-NOT:    jsr PC, __ashrhi3
 ; OPT:        jsr PC, __truncdfsf2
 ; OPT:        jsr PC, __floatsisf
 ; OPT-COUNT-2: jsr PC, __addsf3

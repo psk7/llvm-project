@@ -58,10 +58,10 @@
 ; OBJ-NEXT: ee 87         bcs 1000 <loop_phi+0x20>
 ; OBJ: <sel_bits>:
 ; OBJ: c0 35 08 00   bit #10, R0
-; OBJ-NEXT: 0a 02         bne 1350 <sel_bits+0x30>
+; OBJ-NEXT: 0a 02         bne 1330 <sel_bits+0x30>
 ; OBJ: <sel_imm>:
 ; OBJ: c0 25 05 00   cmp #5, R0
-; OBJ-NEXT: 0a 03         beq 1442 <sel_imm+0x30>
+; OBJ-NEXT: 0a 03         beq 1422 <sel_imm+0x30>
 target datalayout = "e-m:e-p:16:16-i1:8-i8:8-i16:16-i32:16-i64:16-f32:16-f64:16-a:8-n16-S16"
 
 @g = global i16 0
@@ -619,26 +619,16 @@ define i16 @sel_press(i16 %a, i16 %b, i16 %c, i16 %d, i16 %e) nounwind {
 define i16 @sel_load(i16 %a, i16 %n) nounwind {
 ; CHECK-LABEL: sel_load:
 ; CHECK:       ; %bb.0:
-; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov 6(SP), R0
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #1, @R1
-; CHECK-NEXT:    jsr PC, __ashlhi3
+; CHECK-NEXT:    mov 2(SP), R0
+; CHECK-NEXT:    asl R0
 ; CHECK-NEXT:    mov g(R0), R0
-; CHECK-NEXT:    tst (SP)+
-; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 ;
 ; OPT-LABEL: sel_load:
 ; OPT:       ; %bb.0:
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R0
-; OPT-NEXT:    mov #1, @R0
-; OPT-NEXT:    mov 4(SP), R0
-; OPT-NEXT:    jsr PC, __ashlhi3
+; OPT-NEXT:    mov 2(SP), R0
+; OPT-NEXT:    asl R0
 ; OPT-NEXT:    mov g(R0), R0
-; OPT-NEXT:    tst (SP)+
 ; OPT-NEXT:    rts PC
   %k = icmp eq i16 %a, 0
   %p = getelementptr i16, ptr @g, i16 %n

@@ -20,34 +20,49 @@
 > names `PDP11-STATE.md` or the target `README.md` as the file to update, the
 > `-EN` file is meant.
 >
-> Checkpoint updated: **2026-12-25 -- E3.9b DONE: THE VLA + CALL FRAMES
-> MISCOMPILE FIXED (the owner row of sec. 4.5; found by the E3.9
-> simulator, PRE-EXISTING since E2.6, -O1+ in both pipelines): a libcall
-> of a PURE node is chained from the ENTRY node (TargetLowering::
-> makeLibCall) while the SP accesses of the body (a dynamic alloca,
-> llvm.stacksave/stackrestore) hang on the IR chain; the SD schedulers
-> ignore physical-register dependencies, so at ISel the SP write (or the
-> copy of SP for stacksave) landed INSIDE a call frame -- the callee read
-> its stack argument from the VLA, and in a loop with stacksave/
-> stackrestore the stack leaked a word per iteration. THE FIX (target
-> code only: 4 files by e39b-apply.py +354/-3): every SP access of a
-> block and every pure-node libcall of the block get a CHAIN dependence --
-> of the two lowerings the one done second (SelectionDAG::Legalize visits
-> the nodes in the REVERSE order of creation) is chained after the first
-> in the direction consistent with the data (the state in
-> PDP11MachineFunctionInfo; the producers in LowerDYNAMIC_STACKALLOC/
-> STACKSAVE/STACKRESTORE, the consumer in LowerCall; the reset in
-> PreprocessISelDAG). The MIR level needs nothing (the brackets and
-> MOV_rsp are declared with R6: the machine schedulers preserve the order
-> of the SP accesses). Tests: vla-call.ll (10 functions, 14 RUN lines)
-> NEW; select-call.ll: sel_vla at -O0 (the copy of SP for stacksave after
-> the frame of the size libcall; the value is the same). The NEW criterion
-> of the step -- the call-sequence scan (e39b-scanall.ps1: every positive
-> test x {default, +eis} x -O0/-O1/-O2 x both pipelines; the W/C/S/N
-> hazards in the final asm and in the MIR after ISel): 0 (the E3.9 tools:
-> 12 and 4). The code and the tests are in the working tree, awaiting the
-> user's commit "PDP11 E3.9b" (the base is fb953625a051 "PDP11 E3.9").
-> Done before: E3.9 COMMITTED fb953625a051 ("PDP11 E3.9", 2026-12-25;
+> Checkpoint updated: **2026-12-26 -- E3.10 DONE: SHIFTS AND ROTATIONS
+> i16 BY A CONSTANT (the table of `PDP11.md` sec. 8.1) + THE OWNER OF THE
+> ROTATION CRASH (sec. 4.5; found at E3.9, pre-existing: "Cannot select:
+> i16 = rotl"). The shifts SHL/SRA/SRL i16 (Custom since E3.1) and, NEW,
+> the rotations ROTL/ROTR i16 are lowered by ONE entry -- LowerShift
+> (`PDP11ISelLowering.cpp`): a constant amount gives ONE target node
+> SHLI/SRAI/SRLI or ROTLI/ROTRI -> the pseudos SHL16/SRA16/SRL16
+> (expanded IN PLACE AFTER REGALLOC like the E3.9 DIVMOD -- only there the
+> N-chain "tst; sxt" of sra #15 is unbreakable) or ROTL16/ROTR16 (a
+> custom inserter: the right rotation needs a temp copy -- ROR is a
+> 17-bit shift through C; with +eis the amounts 4..15 take ASHC by an odd
+> register, except rotr 15 = rotl 1); the variable amounts and (without
+> EIS) the loop class 4..7, 12..14 stay libcalls, the rotations of the
+> loop class -- the generic decomposition or(shl,srl) (all until the SOB
+> loops of E3.11); the EIS ash class is 4..7 AND 9..14 (sec. 8.1: one
+> "ash #+-n"; srl -- a bic mask AFTER it). The forms: ASL_r/ASR_r/ROL_r/
+> ROR_r (ROL/ROR read C), CLRB_r, CLC_cg, ASH_ri, ASHC_ri (the canonical
+> ASL/ASR/ROL/ROR/CLRB/CLC/ASH/ASHC got their CodeGenToMC rows; every
+> Bcc_cg opcode shifted +7 -- 110 MIR pins of seven old tests renumbered,
+> e310-renum.py). On the way (generic, free): "x * 2^k" -- asl/ash;
+> sext i16 -> i32/i64 and the sign of the low word of a signed overflow
+> -- "tst; sxt". Tests: NEW shift-const-noeis.ll (61 functions),
+> shift-const-eis.ll (46), rotate.ll (48) -- CHECK/OPT/EIS/EIS0, OBJ (+
+> the double syntax check; rotate -- both CPUs), MIR after ISel; the OLD
+> tests are updated for the 33 functions whose code changes -- each of
+> them had a shift libcall before (libcalls, sext-zext,
+> mul-overflow/mul-eis/mul-pair, i8, cmp-branch, div-eis, select-call,
+> vla-call); the VLA tests keep their size libcalls (the
+> count of every test VLA became "(n udiv 3)|1" -- the E3.9b shape
+> "size = a libcall" survives: "n << 1" became the command asl). The
+> regression: 1161 = 1105 PASS + 55 Unsupported + 1 XFAIL (the PASS names
+> 1102 -> 1105, exactly the three new tests), the extended run 5652
+> unchanged; the simulator (the three new tests): 310 060 cases in each
+> of the four configurations -O0/-O2 x default/+eis, 0 mismatches; the
+> sweep 258 runs / 86 round-trips; the hazard scan 0 (the E3.10 rules),
+> the call-sequence scan 0; the user's Debug build: PHASE1 563/563 RUN
+> lines, PHASE2 154 of 160 byte-identical + the KNOWN 6 (call x2,
+> mul-eis x2, mul-noeis x2 at -O2 -- a subset of the E3.9b-known 8; the
+> two VLA diffs are gone with the D6 count). The code and the tests are
+> in the working tree, awaiting the user's commit "PDP11 E3.10" (the
+> base is d0f7f6b3cf6d "PDP11 E3.9b").
+> Done before: E3.9b COMMITTED d0f7f6b3cf6d ("PDP11 E3.9b", 2026-12-25;
+> results -- sec. 3.22), E3.9 COMMITTED fb953625a051 ("PDP11 E3.9", 2026-12-25;
 > results -- sec. 3.21), E3.8 COMMITTED 0323c0d10f9f ("PDP11 E3.8", 2026-12-25;
 > results -- sec. 3.20), E3.7 COMMITTED 354110a69028 ("PDP11 E3.7", 2026-12-24;
 > results -- sec. 3.19), E3.6 COMMITTED 48fa4cf5fed0 ("PDP11 E3.6", 2026-12-23;
@@ -61,8 +76,8 @@
 > 0fb9d1062821 (multiword ADD/SUB i32/i64: ADD/ADC and SUB/SBC chains),
 > E3.2 -- a32153213dd8, E3.1 -- 47bbdb45fbf2, STAGE E2 -- 88a2c92d6110, the
 > English working documents -- 04572b6c8ae2; the next step -- only on the
-> user's explicit instruction (the plan: E3.10, the shifts and the
-> rotations -- the owner of the rotation crash found by E3.9).**
+> user's explicit instruction (the plan: E3.11, the SOB loops: the
+> variable amounts and the loop class 4..7/12..14).**
 >
 > State: closed are E0 (architecture registration), E1 (MC layer) and E2
 > (minimal CodeGen: i16, calls, frame, load/store, branching -- both llc
@@ -99,15 +114,21 @@
 > E3.9b -- the fix of the VLA + call frames miscompile (-O1+): every SP
 > access of the body and every pure-node libcall of the block are
 > chain-ordered at the SDAG level, in the direction consistent with the
-> data.
-> CodeGen/PDP11 -- 45 tests, 516 RUN lines;
-> regression over the 9 standard paths -- 1158 tests, 0 failures; the
+> data;
+> E3.10 -- the shifts and the rotations i16 by a constant (the table of
+> sec. 8.1): the pseudos SHL16/SRA16/SRL16 expanded after regalloc, the
+> rotations by a custom inserter (ASL;ADC chains, a temp copy for the
+> right rotation, ASHC by an odd register at +eis); the variable amounts
+> and the loop class -- libcalls until E3.11; "tst; sxt" for sra #15 (the
+> N-chain, like the E3.9 division); the rotation crash of sec. 4.5 fixed.
+> CodeGen/PDP11 -- 48 tests, 563 RUN lines;
+> regression over the 9 standard paths -- 1161 tests, 0 failures; the
 > extended run -- 5652, 0 failures. What has been built and how it is
 > arranged -- sec. 3 (E3.1 -- sec. 3.8, E3.2 -- sec. 3.9, E3.3 -- sec. 3.10,
 > the E2.5 fix -- sec. 3.11, the fix of defect (a) -- sec. 3.12, the fix of
 > defect (b) -- sec. 3.13, the fix of defect (c) -- sec. 3.15, E3.4 -- sec.
 > 3.16, E3.5 -- sec. 3.17, E3.6 -- sec. 3.18, E3.7 -- sec. 3.19, E3.8 -- sec.
-> 3.20, E3.9b -- sec. 3.22);
+> 3.20, E3.9b -- sec. 3.22, E3.10 -- sec. 3.23);
 > the E3 plan with steps and pitfalls -- sec. 4 (status and deviations -- at
 > the beginning of the corresponding step); API lessons -- since 2026-12-23
 > in the SEPARATE file `PDP11-LESSONS-EN.md` (the former sec. 5; items
@@ -115,7 +136,7 @@
 > 121-128 -- the fix of defect (a), 129-138 -- the fix of defect (b), 139-141
 > -- the preparation and the fix of defect (c), 142-150 -- E3.4, 151-159 -- E3.5,
 > 160-176 -- E3.6, 177-194 -- E3.7, 195-214 -- E3.8, 215-228 -- E3.9,
-> 229-238 -- E3.9b);
+> 229-238 -- E3.9b, 239-252 -- E3.10);
 > environment and scripts --
 > sec. 1 and sec. 6 (the control build was rebuilt on R: after the F:
 > crash, and repaired on 2026-12-23 after the TEMP cleanup of Windows). The
@@ -220,9 +241,12 @@ after the F: crash)
   FileCheck/not/split-file/count, llvm-{readobj,readelf,objdump,nm,size,objcopy,
   strip,ar,dwarfdump,symbolizer}, obj2yaml/yaml2obj
 
-**Mandatory regression for every step -- 9 standard paths** (at E3.9b:
-1158 tests = 1102 PASS + 55 Unsupported + 1 XFAIL (E3.9b adds one CodeGen
-FILE +14 RUN lines -- 502 -> 516 RUN lines of CodeGen/PDP11); at E3.9:
+**Mandatory regression for every step -- 9 standard paths** (at E3.10:
+1161 tests = 1105 PASS + 55 Unsupported + 1 XFAIL (E3.10 adds three
+CodeGen FILES +47 RUN lines -- 516 -> 563 RUN lines of CodeGen/PDP11);
+at E3.9b: 1158 tests = 1102 PASS + 55 Unsupported + 1 XFAIL (E3.9b adds
+one CodeGen FILE +14 RUN lines -- 502 -> 516 RUN lines of
+CodeGen/PDP11); at E3.9:
 1157 tests = 1101 PASS + 55 Unsupported + 1 XFAIL (E3.9 adds two CodeGen
 FILES +47 RUN lines -- 410 -> 457 RUN lines of CodeGen/PDP11; MC/PDP11
 and MC/Disassembler unchanged); at E3.7:
@@ -246,7 +270,7 @@ fix: 1142 = 1086 + 55 + 1; at E3.3 it was 1141 =
 way; Unsupported/XFAIL
 are target-independent, the pre-existing ones;
 the list of Unsupported by name is in the log with `--show-unsupported`, the
-baseline is `R:\etc\temp\opencode\e39b.log` (the previous one -- `e39.log`;
+baseline is `R:\etc\temp\opencode\e310.log` (the previous one -- `e39b.log`;
 name comparison --
 `e33-regcmp.ps1 -Base <baseline> -Now <log>` -- its "unsupported names"
 line works, its "pass lines" part is a no-op that ends with a harmless
@@ -255,11 +279,12 @@ line works, its "pass lines" part is a no-op that ends with a harmless
 summary; THE NAMES of the PASSING tests -- since E3.9b:
 `powershell -File R:\etc\temp\opencode\e39\e39-regv.ps1 -Tag <t> -Base
 <the -v base log of the previous step>` (a second run of the 9 paths with
-lit -v; the -sv logs carry no per-test lines -- lesson 191; the E3.9b base
-is `R:\etc\temp\opencode\e39v.log`, 1101 names): PASS names 1101 ->
-1102, differences = exactly the one new test, "REGV: OK");
+lit -v; the -sv logs carry no per-test lines -- lesson 191; the E3.10
+base is `R:\etc\temp\opencode\e39bv.log`, 1102 names): PASS names
+1102 -> 1105, differences = exactly the three new tests, "REGV: OK");
 the extended run -- `fixa-ext.ps1 -Tag <t>` (the paths:
-`e31-ext-paths.txt`; at E3.9b and at E3.9: 5652 = 5634 + 3 + 15, UNCHANGED);
+`e31-ext-paths.txt`; at E3.10, at E3.9b and at E3.9: 5652 = 5634 + 3 + 15,
+UNCHANGED);
 the 9-path run itself -- `powershell -File R:\etc\temp\opencode\e32-reg9.ps1 -Tag
 <log name> -Base <baseline>`):
 ```powershell
@@ -290,17 +315,24 @@ unstable -- run it separately. `TargetParserTests` (TripleTest 29/29) -- only
 when Triple is edited. Before fixating a step -- a sweep of all positive
 CodeGen/PDP11 tests with the verifier at -O0/-O1/-O2 x both pipelines + the
 "double syntax check" at -O2:
-`powershell -File R:\etc\temp\opencode\e31-sweep.ps1` (at E3.9b: 240/240
-runs, 80/80 round-trips; at E3.9: 234/234 runs, 78/78 round-trips; at E3.7: 216/216
+`powershell -File R:\etc\temp\opencode\e31-sweep.ps1` (at E3.10:
+258/258 runs, 86/86 round-trips; at E3.9b: 240/240 runs, 80/80 round-trips; at E3.9: 234/234 runs, 78/78 round-trips; at E3.7: 216/216
 runs, 72/72 round-trips; at E3.6: 198/198
 runs, 66/66 round-trips; at E3.5: 174/174 runs, 58/58 round-trips; at E3.4: 168/168
 runs, 56/56 round-trips; at the fix of defect
 (b): 162/162 runs, 54/54 round-trip; at the fix of defect (a): 156/156 runs,
 52/52 round-trip; at the E2.5 fix:
 150/150 runs, 50/50 round-trip; at E3.3 -- 144/144 and 48/48), and the hazard
-scan `e33-scan-hazard-all.ps1` (a flag-setting instruction between a compare
-and a Bcc in the asm of every positive test x -O0/-O1/-O2 x both pipelines;
-since the E2.5 fix it must stay at 0: at E3.7, E3.6 and E3.5 -- 216/216,
+scan (a flag-setting instruction between a compare and a Bcc in the asm of
+every positive test x -O0/-O1/-O2 x both pipelines; since the E2.5 fix it
+must stay at 0; since E3.10 the scanner is
+`R:\etc\temp\opencode\e310\e310-scan-hazard-all.ps1` -- the same rules
+plus (4) every SXT right after its N producer (a mov into the odd register
+or a tst), (5) an ADC after add/sub/adc/sbc/asl skipping the C-neutral
+reloads, (6) a ROR after clc or another ror and a ROL after another rol
+(the first ror/rol of the two special #15 sequences reads a garbage C and
+is recognised by the pair): at E3.10 -- 258/258 runs, 0 hazards; the base
+scanner `e33-scan-hazard-all.ps1`: at E3.7, E3.6 and E3.5 -- 216/216,
 198/198 and 174/174
 runs, 0 hazards; at E3.4 and at the fix of defect (b) -- 168/168 and 162/162 runs, 0 hazards; at the fix of defect (a) -- 156/156
 runs, 0 hazards; before
@@ -312,7 +344,8 @@ write of SP inside a call frame, C = the alloca's copy of SP inside a
 frame, S = another read of SP (llvm.stacksave) inside a frame, N = a
 frame opened before the outer frame's own copy) and the MIR after ISel
 (`e39b-scanseq.py`); since E3.9b it must stay at 0 (at E3.9b: 480 llc
-runs, 7272 functions, 280 frames, 2056 sequences, 0/0; the E3.9 tools:
+runs, 7272 functions, 280 frames, 2056 sequences, 0/0; at E3.10: 516 llc
+runs, 9132 functions, 268 frames, 2200 sequences, 0/0; the E3.9 tools:
 12 and 4 -- mul-eis.ll mul_vla, mul-pair.ll pair_vla).
 
 **RUN-line template for a CodeGen test** (mandatory since E2.7: both pipelines
@@ -2532,6 +2565,83 @@ user's commit "PDP11 E3.9").
 
 ---
 
+### 3.23 Results of E3.10 -- the shifts and the rotations i16 by a constant
+
+- **What is built.** The whole table of `PDP11.md` sec. 8.1 for the
+  constant amounts; ONE target node per operation
+  (`PDP11ISD::SHLI/SRAI/SRLI/ROTLI/ROTRI`) selected by patterns into ONE
+  pseudo, so that the expansions leave no copies or spills inside any
+  sequence:
+  - SHL16/SRA16/SRL16 -- expanded IN PLACE after regalloc
+    (`expandPostRAPseudo`, like the E3.9 DIVMOD): only there the N-chain
+    "tst src; sxt dst" (sra #15 -- the sign extension i16 -> i32) is
+    unbreakable; at dst != src the expansion itself emits "mov dst,src";
+  - ROTL16/ROTR16 -- a custom inserter (the right rotation needs a temp
+    copy: ROR is a 17-bit shift through C, so before every step C = the
+    current bit 0, produced by a ROR of the copy; at +eis the amounts
+    4..15 are "mov R,Rodd; ashc #n,Rodd", except rotr 15 = rotl 1 (2
+    words against 3)); the C-chains survive the TwoAddressInstructionPass
+    copies (MOV does not touch C).
+  - The table (the reference and the self-test: `e310\e310-seq.py`,
+    105 sequences on naked functions -- 210 945 cases before the
+    compiler change, 421 890 after, at -O0 and -O2; it caught three
+    errors of the first table BEFORE any compiler change): n 1..3 --
+    repetitions (asl/asr, srl -- clc;ror x n); n 8 -- swab + the tail
+    (clrb / movb R,R / bic #177400); n 9..11 -- the same + (n-8)
+    repetitions, but WITH EIS one "ash #+-n" (srl -- + a bic of the top
+    n bits AFTER the arithmetic shift); n 15 -- ror;ror;bic #77777 /
+    tst;sxt / rol;rol;bic #177776; the loop class (4..7, 12..14 without
+    EIS) and the variable amounts stay libcalls until E3.11; the
+    rotations of the loop class -- the generic decomposition
+    or(shl,srl), stable against the combiner (after legalization its
+    hasOperation is legal-only).
+- **The actions.** {SHL,SRA,SRL} i16 Custom (since E3.1) + NEW
+  {ROTL,ROTR} i16 Custom (their Legal-by-default with no pattern was the
+  crash of sec. 4.5); the amount of a rotation is taken mod 16; the
+  immediate operand of the pseudo is a PLAIN constant (lesson 239). The
+  code: 9 source files by `e310-apply.py` (+655/-71).
+- **The deviations from the sketch (sec. 4.3).** (D2) The mechanism:
+  the pseudos + the post-RA/custom-inserter expansion instead of "forms
+  with patterns"; (D3) the table followed literally where a shorter code
+  exists (ash #15 against the 3-word special case; rotl 9 = swab + 1
+  step = ashc); (D6) the VLA tests: the count of every test VLA became
+  "(n udiv 3)|1" -- the size of the alloca is a libcall on every CPU
+  again ("n << 1" became asl); mul_vla/pair_vla/sel_vla edited,
+  vla-call.ll regenerated (e39b-mktest.py).
+- **The tests.** NEW: shift-const-noeis.ll (61 functions: the whole
+  table + the live variants + the folds "x * 2^k"/"x u/ 2^k" +
+  sext_pressure -- the N-chain under pressure), shift-const-eis.ll (46:
+  ash + the masks + the vm1g equivalence by diff), rotate.ll (48:
+  rotl/rotr 1..15, the idioms, the two-operand funnel shifts, the
+  variable amounts, a rotation in a loop; rot_loop rotates a value
+  COMPUTED IN THE BLOCK -- lesson 246); the RUN lines: the template +
+  EIS/EIS0 + OBJ (rotate: both CPUs) + MIR after ISel (the pseudos
+  SHL16/SRA16/SRL16 are pinned before the expansion). The OLD tests:
+  33 functions whose code changes (each had a shift libcall before; the
+  rehearsal: `e310-after.py`, the AFTER stand vs the BEFORE stand, every
+  change examined -- it also exposed that the preparation's "may change"
+  list of 52 lacked i8.ll lshr8c and libcalls.ll srl16, lesson 241; the
+  regenerated blocks by `e310-updold.py` from the real dumps); the MIR-pinned Bcc opcodes of seven old tests renumbered +7
+  (110 pins, `e310-renum.py`); libcalls.ll fargs pins the ABSENCE of
+  __ashrhi3 (lesson 250).
+- **The numbers.** The regression 1161 = 1105 + 55 + 1 (the names +3);
+  the extended run 5652 unchanged; the simulator on the three new tests:
+  310 060 cases (122 870 + 92 518 + 94 672) in each of the four
+  configurations, 0 mismatches; litfail: 24 cases, every deliberate
+  fragment fails by its own directive and the tests are red on the E3.9b
+  tools; the sweep 258/86/0; the hazards 0 (the E3.10 edition of the
+  scanner); the call-sequence scan 0; the user's Debug build: PHASE1
+  563/563, PHASE2 154 of 160 + the known 6 (call x2, mul-eis x2,
+  mul-noeis x2 at -O2; the two VLA diffs of E3.9b are gone with the D6
+  count) -- the three new tests are byte-identical between the builds.
+- **The residual (recorded, not implemented).** With EIS "ash #15" is 2
+  words against the 3-word special sequence of shl/sra 15; the variable
+  amounts and the loop class 4..7/12..14 -- E3.11 (SOB loops); the
+  i32/i64 shifts -- E3.12; the mulh chains (MULHS/MULHU stay Expand) --
+  the revisit moved to E4.
+
+---
+
 ## 4. E3 STAGE PLAN
 
 ---
@@ -3252,6 +3362,12 @@ SXT chain unbreakable.
   exactly one DIV).
 
 #### E3.10 - Shifts of i16 by a constant, and rotations [M]
+**DONE (2026-12-26, sec. 3.23).** The deviations from the sketch: the
+pseudos SHL16/SRA16/SRL16 (expanded after regalloc) + ROTL16/ROTR16 (a
+custom inserter) instead of "forms with patterns"; the EIS ash class is
+4..7 AND 9..14 (one ash); the VLA test counts became "(n udiv 3)|1" (the
+size of the alloca is a libcall on every CPU again). The sketch as it
+was:
 **Follow-up work:** shl/sra/srl i16 by a constant without loops + rotl/rotr --
 according to the table of sec. 8.1.
 - SHL/SRA/SRL i16 -> Custom; `LowerShifts`: n = 1..3 -- repetitions (`ASL`,
@@ -3483,11 +3599,14 @@ types") does not depend on it.
 | LLDB | -- | E8 | sec. 16 |
 | C++ exceptions (invoke/landingpad/resume) | OUTSIDE THE SPEC'S SCOPE (sec. 14.2) -- an honest fatal | -- (the customer's decision) | sec. 14.2 |
 | a frame > 64K | an honest fatal (a hardware limit) | -- | sec. 7.3 |
-| **From E3.8 (sec. 3.20):** the sign of the low word of a signed overflow («SRA lo,15») and the i32 result of the high half (pair_hi_wide) are `__ashrhi3` calls (as in the generic expandMULO); the Custom actions of the ISD mulh nodes + the mulh division chains (revisit the DAGCombine decision D1 when shifts are instructions); the memory form of MUL_PAIR; the flag effects of MUL (getFlagEffects) | the target DAGCombine of E3.8 + libcalls | E3.10 (the first two), E4 (the forms) | sec. 8.3, sec. 3.20 |
+| **From E3.8 (sec. 3.20):** the sign of the low word of a signed overflow («SRA lo,15») and the i32 result of the high half (pair_hi_wide) are `__ashrhi3` calls (as in the generic expandMULO); the Custom actions of the ISD mulh nodes + the mulh division chains (revisit the DAGCombine decision D1 when shifts are instructions); the memory form of MUL_PAIR; the flag effects of MUL (getFlagEffects) | the target DAGCombine of E3.8 + libcalls | **the first two DONE by E3.10 (2026-12-26, sec. 3.23: "tst; sxt")**; E4 (the forms; the mulh chains -- the revisit moved to E4) | sec. 8.3, sec. 3.20 |
 | **The pre-existing generic crashes (found at E3.7/E3.8; both CPUs, before = after):** `llvm.smul.fix.i16` -> "Do not know how to expand this operator's operand!"; `llvm.smul.fix.i32` with scale != 0 -> the assert "TableId should be non-zero" (LegalizeTypes.h:161); no owner line in `unsupported.ll` yet | fatal / assert | E3.14 | sec. 3.19, sec. 3.20 |
 | **From E3.9 (sec. 3.21), the candidates:** the known-non-negative sdiv -> a `__udivhi3` libcall even at +eis (div_pos; a target DAGCombine for UDIV/UREM/UDIVREM with SignBitIsZero operands -> DIVREM); «(x % 2^k) == 0» -> BIT instead of the division (a target DAGCombine for SETCC); the self-move «mov R1,R1» when the dividend is already in the odd lane (an E4 peephole); the memory form of DIV; the flag effects of DIV (getFlagEffects) | the lever isIntDivCheap + the libcalls | E4 (candidates) | sec. 3.21 |
 | **THE VLA + CALL FRAMES MISCOMPILE (found by the E3.9 simulator, PRE-EXISTING at -O1+):** with a dynamic alloca the SP write (or the copy of SP for llvm.stacksave) landed INSIDE a call frame (libcalls of pure nodes chain from the ENTRY node; the SD schedulers ignore the physical-register dependencies); -O0 was right; the evidence: `e39\e39-probe-vla.ll`, `e39b\probe5.ll` | was a MISCOMPILE at -O1+ (any 2-argument libcall near a VLA) | **FIXED by E3.9b (2026-12-25, sec. 3.22):** the SDAG-level chain order «an SP access of the body <-> a libcall of a pure node» (`PDP11ISelLowering.cpp`, `PDP11MachineFunctionInfo.h`, `PDP11ISelDAGToDAG.cpp`); the test `vla-call.ll`; the simulator; the criterion -- the call-sequence scan (sec. 1). The residual: the N-class (one libcall's frame opened inside another's) is not reproduced, guarded by the scan only | sec. 3.22 | with a dynamic alloca the call frame may be set up before the SP update -- the callee reads its stack arguments from the VLA (libcalls for pure nodes chain from the ENTRY node; the scheduler has no physical-register dependence between the frame and the SP update); -O0 is right; the evidence: `e39\e39-probe-vla.ll` (vla_call..vla_call4) | a MISCOMPILE at -O1+ (any 2-argument libcall after a VLA included) | **E3.9b (the proposed small step right after E3.9 -- the user's decision P2):** a test vla-call.ll + the simulator + one of the three fix directions (the outgoing arguments as PUSHES glued to the CALL / a target SDag-level dependence of every CALL on the last SP update / a saved SP restored around the frames) | sec. 3.21 |
-| **The rotations i16 crash (found at E3.9, pre-existing):** `llvm.fshl.i16` and the idiom «or (shl x,1), (lshr x,15)» -> «Cannot select: i16 = rotl», both CPUs, all levels | crash | E3.10 (its first item) | sec. 3.21 |
+| **The rotations i16 crash (found at E3.9, pre-existing):** `llvm.fshl.i16` and the idiom «or (shl x,1), (lshr x,15)» -> «Cannot select: i16 = rotl», both CPUs, all levels | crash | **FIXED by E3.10 (2026-12-26, sec. 3.23):**
+ROTL/ROTR i16 are Custom and lowered by the table of sec. 8.1; the test
+`rotate.ll` (48 functions; rot_loop rotates an in-block value -- lesson
+246) | sec. 3.21 |
 
 ### 4.6 History of the E1 and E2 plans (closed; details -- PDP11.md sec. 20 and git)
 
@@ -3946,6 +4065,29 @@ into account in sec. 3.7 and sec. 5):
       llvm-objdump): the --old side of the step; `e39b-fixacheck.cmd` (the
       4 edited files) + `e39b-backup.ps1` + `e39b-append-row.py` (the
       PDP11.md sec. 20 row; the row text -- `e39b-pdp11md-row.txt`).
+    - E3.10 (2026-12-26; the directory `R:\etc\temp\opencode\e310\`):
+      `e310-plan.md` (the preparation record: the facts F, the decisions
+      D, the design per file, the code sketches, the recipe V -- read
+      FIRST) and `e310-progress.md` (the operational journal);
+      `e310-apply.py` -- THE SOURCE OF TRUTH of the 9 source-file edits
+      (+655/-71; the anchors write nothing without --go);
+      `e310-seq.py` -- THE TABLE of the sequences (the C++ mirrors it)
+      + `e310-mkselftest.py` (the self-test on naked functions);
+      `e310-sim.py` (a layer over e39b-sim.py: the sequences + the SPEC
+      of the three new tests; --old / --bin / --feat; run SEQUENTIALLY);
+      `e310-before.py` / `e310-after.py` (the BEFORE/AFTER stands
+      `e310\before\`, `e310\after\` and the function-by-function
+      comparison: `e310-after-diff.txt`); `e310-updold.py` (the blocks
+      of the changed functions of the old tests, regenerated from the
+      real dumps) + `e310-mktest.py` (the three new tests from
+      `stage\*.src.ll`) + `e310-renum.py` (the Bcc_cg pins +7: 110
+      pins); `e310-scan-hazard-all.ps1` (the E3.10 edition of the hazard
+      scanner) + `e310-regall.ps1` (V8a-h; its log `e310-regall.log`) +
+      `e310-litfail.py [--old]` (24 cases); `e310\ctl39b\bin\` -- THE
+      PRESERVED E3.9b TOOLS (llc, llvm-mc, llvm-objdump): the --old side;
+      `e310-fixstate.py` (the fixation of the state documents) +
+      `e310-lessons.txt` / `e310-pdp11md-row.txt` (their texts) +
+      `e310-fixacheck.cmd` + `e310-backup.ps1`.
 - **Verification of the user's build** (Debug + assertions, clang64, shared
   libraries): `llc -version` -> pdp11; replay of the RUN lines with its
   binaries by the stand above; byte-for-byte agreement with the control
@@ -3972,7 +4114,16 @@ into account in sec. 3.7 and sec. 5):
   the build: 17 steps + 2 after a comment-only fix, 0 warnings, 0
   errors; "both refuse" 8, the same known 8 of E3.9 -- call x2, mul-eis
   x2, mul-noeis x2, mul-pair x2 at -O2; vla-call.ll (4 variants) and the
-  changed sel_vla are byte-identical between the builds); at E3.9 --
+  changed sel_vla are byte-identical between the builds), at E3.10 --
+  160 of 168 (RUN lines -- 563/563, 48 tests; the build: 39 steps, 0
+  warnings, 0 errors -- after deleting the 25 Target\PDP11 .obj,
+  lesson 193; "both refuse" 8; the differences 6 -- call x2, mul-eis x2,
+  mul-noeis x2 at -O2, the mul-pair x2 of E3.9b are gone with the D6
+  count; the three new tests are byte-identical. THE FIRST RUN FAILED
+  10 RUN lines of rotate.ll: rot_loop gave (asl; adc) on the control and
+  the generic decomposition on the Debug build -- the per-use CopyFromReg
+  instability, lesson 246; fixed in the TEST, the build untouched); at
+  E3.9 --
   144 of 152 (RUN lines -- 502/502, 44 tests;
   the build: 40 steps, 0 warnings, 0 errors; "both refuse" 8, the
   same files): the
@@ -3984,7 +4135,8 @@ into account in sec. 3.7 and sec. 5):
   "add" -- the same set of lines), since E3.7 the same scheduler
   class in the `__mulhi3` loops of mul-eis/mul-noeis (4; two
   independent setup loads + the store before the libcall, the opposite
-  order and register pair), and since E3.8 the same class in the
+  order and register pair), and since E3.8 (until E3.10: gone with the
+  D6 count of the VLA tests) the same class in the
   default-CPU -O2 store order around the `__mulsi3` call of
   mul-pair (2; the region is NOT pinned by the tests, PHASE1 passes;
   the simulator on the Debug build's own objects: 157 630 cases,

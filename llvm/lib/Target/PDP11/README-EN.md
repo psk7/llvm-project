@@ -19,7 +19,7 @@ longer updated; this file is maintained instead.
 - **Target triple**: `pdp11-unknown-none-elf`.
 - **Enabling in the build**: `-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=PDP11`.
 
-## Current state (2026-12-25)
+## Current state (2026-12-26)
 
 Stages E0 (architecture registration), E1 (MC layer) and E2 (minimal
 CodeGen) are complete; stage E3 (types i1/i8/i32/i64, shifts,
@@ -45,7 +45,10 @@ register, the remainder in the odd one; udiv/urem -- always
 libcalls; the lever isIntDivCheap(i16, i1) + the target SREM
 combine), E3.9b (the fix of the VLA + call frames miscompile: a libcall
 of a pure node and every SP access of the body are chain-ordered at the
-SDAG level) are done, the
+SDAG level) and E3.10 (the shifts and the rotations i16 by a constant:
+the table of `PDP11.md` sec. 8.1 -- one pseudo per operation, the shifts
+expanded after regalloc, the rotations by a custom inserter; the
+rotation crash "Cannot select: i16 = rotl" fixed) are done, the
 critical defect E2.5 (a phi copy between the compare and the conditional
 branch), the defect of the `ADDframe` pattern (the address of a frame
 slot with an offset as a value -- it crashed at every opt level), the
@@ -136,7 +139,7 @@ MC layer: the complete instruction set of the 11/40 base + EIS/FIS/K1801VM1
 -- a hand-written assembler with octal lexing and local labels `n$`,
 assembler output, disassembler, ELF objects with `R_PDP11_*` relocations.
 
-The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (45 tests, the
+The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (48 tests, the
 MachineVerifier in every RUN); the regression over the adjacent sets
 (`MC/PDP11`, `MC/Disassembler/PDP11`, tools, MC X86/MSP430) is green.
 
@@ -347,6 +350,30 @@ of every test is byte-identical. The tests: the target's
   default CPU, +eis}); with the E3.9 tools 7131 mismatches of 31132 at
   -O2. The design took three attempts (two left the DAG cyclic or
   unordered -- lessons 229-232).
+- E3.10 (2026-12-26) -- the shifts and the rotations i16 by a constant
+  (the table of `PDP11.md` sec. 8.1) + the owner of the rotation crash
+  (found at E3.9, pre-existing: "Cannot select: i16 = rotl" -- ROTL/ROTR
+  i16 were Legal by default without a pattern). SHL/SRA/SRL i16 (Custom
+  since E3.1) and the new Custom ROTL/ROTR i16 are lowered by one entry,
+  LowerShift: a constant amount gives ONE target node -> ONE pseudo --
+  SHL16/SRA16/SRL16, expanded IN PLACE after regalloc (like the E3.9
+  DIVMOD: only there the N-chain "tst; sxt" of sra #15 is unbreakable),
+  or ROTL16/ROTR16, a custom inserter (the right rotation needs a temp
+  copy: ROR is a 17-bit shift through C; with +eis 4..15 -- ASHC by an
+  odd register). The variable amounts and the loop class 4..7/12..14
+  without EIS stay libcalls (E3.11). On the way: "x * 2^k" -> asl/ash,
+  sext i16 -> i32/i64 -> "tst; sxt". Tests: the new
+  `shift-const-noeis.ll`, `shift-const-eis.ll`, `rotate.ll` (155
+  functions); the old tests updated for the 33 functions whose code
+  changes (each had a shift libcall before); 110 MIR pins renumbered +7
+  (every Bcc_cg opcode). The
+  regression 1161 = 1105 + 55 + 1 (the PASS names 1102 -> 1105, exactly
+  the three new tests), the extended run 5652 unchanged; 1 240 240
+  executed cases, 0 mismatches; the hazard scan 0 with the new rules;
+  litfail 24/24; the user's Debug build: 563/563 RUN lines, the known 6
+  byte diffs. Found on the way: the per-use CopyFromReg instability
+  between builds (lesson 246 -- a test rotates a value computed in the
+  same block).
 
 Details and decisions -- `PDP11.md` sec. 20.
 

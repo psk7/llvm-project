@@ -52,7 +52,9 @@
 //     при +eis Custom: узел PDP11ISD::DIVREM → псевдо DIVMOD_rr/ir («mov;
 //     sxt; div src,Reven», E3.9), иначе LibCall; udiv/urem i16 — всегда
 //     LibCall (DIV знаковый); i32/i64 div/rem — генерик по Expand-типу;
-//     сдвиги, udivrem,
+//     сдвиги/вращения i16 — Custom: константа — команды по таблице §8.1
+//     (E3.10; переменная величина и класс цикла — libcall до E3.11),
+//     udivrem,
 //     подсчёт битов — Custom → makeLibCall; soft-float f32/f64 —
 //     генерик (SoftenFloat) без целевого кода; умножение с переполнением
 //     i32/i64 и i16 без +mul — честный отказ (E3.14);
@@ -64,8 +66,8 @@
 //     i16 — произведение + флаг. Действия легализации не меняются: ISD-узлы
 //     MULHS/MULHU/*MUL_LOHI остаются Expand (их generic-создатели
 //     BuildSDIV/expandMUL/expandMULO проверяют isOperationLegalOrCustom, а с
-//     Custom-действием деление на константу шло бы через mulh и
-//     сдвиги-libcall'ы; пересмотр — E3.10);
+//     Custom-действием деление на константу шло бы через mulh и пословные
+//     сдвиги; пересмотр — E4);
 //   * логика i16 (E3.2, §9): and/xor/not/bswap селектируются паттернами
 //     (BIC_ir с инверсией маски, XOR_rr, COM_r, SWAB_r); двухинструкционные
 //     AND_rr («COM; BIC») и XOR_ir («MOV #imm; XOR») — псевдо с
@@ -119,6 +121,10 @@ public:
   ///   * SDIV/SREM i16 (E3.9): при +eis — целевой узел PDP11ISD::DIVREM
   ///     (значение 0 — частное, 1 — остаток; псевдо DIVMOD_rr/ir — «mov;
   ///     sxt; div src,Reven»), иначе сюда не попадают (действие LibCall);
+  ///   * SHL/SRA/SRL и (E3.10) ROTL/ROTR i16 — LowerShift: константа —
+  ///     целевой узел SHLI/SRAI/SRLI/ROTLI/ROTRI → псевдо (раскрытия), 0 —
+  ///     сам операнд; переменная величина и класс цикла без EIS — libcall
+  ///     (E3.11), вращение класса цикла — generic-раскладка or(shl,srl);
   ///   * UMULO/SMULO (E3.8): сюда попадают только i32/i64 и i16 без +mul —
   ///     честный отказ (E3.14); i16 при +mul перехватывает PerformDAGCombine
   ///     до легализации;
@@ -157,10 +163,11 @@ public:
   ///   * объединяет sdiv+srem с общим делителем — и КОНСТАНТНЫМ — в SDIVREM
   ///     (одна команда DIV / одна пара вызовов);
   ///   * НЕ строит «x % C → x − (x/C)·C» и проверку делимости «(x % C) == 0»
-  ///     через mul/rotr (TargetLowering::SimplifySetCC): та последовательность
-  ///     на этой цели до E3.10 вообще не выбирается («Cannot select: rotr» —
-  ///     дефект generic-свёртки при C, не равном степени двойки; найден на
-  ///     E3.9), а после E3.10 дороже одного libcall'а / DIV.
+  ///     через mul/rotr (TargetLowering::SimplifySetCC): до E3.10 та
+  ///     последовательность вообще не выбиралась («Cannot select: i16 =
+  ///     rotr» — дефект generic-свёртки при C, не равном степени двойки;
+  ///     найден на E3.9; вращения — E3.10), теперь она не дешевле одного
+  ///     libcall'а / DIV.
   /// i1 — тип результата setcc: так SimplifySetCC спрашивает о свёртке
   /// «(x % C) == 0» для операнда любой ширины (для i32/i64: один вызов
   /// остатка вместо 5-6). Деления i32/i64 с константой флаг не трогает.
@@ -212,11 +219,22 @@ public:
   bool spAccessDependsOnLibCall(SelectionDAG &DAG, SDNode *W, SDNode *N,
                                 StringRef CalleeName, const SDLoc &dl) const;
 
+  /// Сдвиги и вращения i16 (E3.10, §8.1) — вход LowerOperation:
+  ///   * константа — целевой узел SHLI/SRAI/SRLI (псевдо SHL16/SRA16/SRL16 —
+  ///     раскрытие ПОСЛЕ регаллокации, PDP11InstrInfo::
+  ///     expandPostRAPseudo: только там неразделима цепочка по N «tst;
+  ///     sxt» — sra #15, расширение знака i16) или ROTLI/ROTRI (псевдо
+  ///     ROTL16/ROTR16 — custom-вставка: нужен временный регистр или
+  ///     нечётный регистр ASHC);
+  ///   * переменная величина — libcall (сдвиг) / generic-раскладка
+  ///     or(shl,srl) (вращение); класс цикла без EIS — libcall до E3.11.
+  SDValue LowerShift(SDValue Op, SelectionDAG &DAG) const;
+
   /// Libcall'ы для операций без инструкций (E3.1, §11).
-  ///   * LowerShiftLibCall — SHL/SRA/SRL i16: один вызов __ashlhi3/
-  ///     __ashrhi3/__lshrhi3 (для i32/i64 тот же вызов строится в
-  ///     ReplaceNodeResults — один __ashlsi3/__ashldi3… вместо цепочки
-  ///     пословной раскладки);
+  ///   * LowerShiftLibCall — сдвиг i16 с libcall'ом (переменная величина;
+  ///     класс цикла без EIS): один вызов __ashlhi3/__ashrhi3/__lshrhi3
+  ///     (для i32/i64 тот же вызов строится в ReplaceNodeResults — один
+  ///     __ashlsi3/__ashldi3… вместо цепочки пословной раскладки);
   ///   * LowerDIVREM — SDIVREM/UDIVREM i16 (и одиночные SDIV/SREM i16 при
   ///     +eis): знаковое деление при +eis — узел PDP11ISD::DIVREM (одна
   ///     команда, E3.9); иначе — sdiv + srem / udiv + urem (два вызова);
@@ -261,7 +279,14 @@ public:
   ///     merge на каждый результат); возвращает mergeMBB;
   ///   * SELECT_cg_* → ромб CFG (MSP430-канон Select16): BRCC_*
   ///     «сравнение + B<cc>» → блок «истина», fallthrough — «ложь», слияние
-  ///     PHI.
+  ///     PHI;
+  ///   * ROTL16/ROTR16 → вращение i16 (E3.10, §8.1): («asl; adc»)×k, «mov
+  ///     t,x; (clc; ror t; ror x)×k» (ROR — 17-битный сдвиг ЧЕРЕЗ C: перед
+  ///     каждым шагом C = текущий бит 0 — его даёт ROR копии t), SWAB (8;
+  ///     9..11 — с шагами; 13..15 — противоположное направление), при +eis
+  ///     4..15 — «ashc #amt,Rodd» (кроме rotr 15 = rotl 1); каждый шаг —
+  ///     свежий vreg, копии двухадресных форм ставит TwoAddressInstruction
+  ///     Pass (MOV не трогает C — цепочки живы).
   MachineBasicBlock *EmitInstrWithCustomInserter(MachineInstr &MI,
                                                  MachineBasicBlock *BB) const override;
 
@@ -332,9 +357,10 @@ public:
   bool isCheapToSpeculateCttz(Type *Ty) const override;
   bool isCheapToSpeculateCtlz(Type *Ty) const override;
 
-  /// Сдвиги — libcall'ы (§8, команды — E3.10–E3.12): генерические свёртки
-  /// «значение сравнения через сдвиг» («(x < 0) ? A : 0 → and (srl x, bw−1),
-  /// A» и родственные) дороже цепочки CMP/Bcc — запрещены (канон MSP430).
+  /// Сдвиги i16 — команды (E3.10, §8.1; i32/i64 — libcall'ы до E3.12), но
+  /// генерические свёртки «значение сравнения через сдвиг» («(x < 0) ? A :
+  /// 0 → and (srl x, bw−1), A» и родственные) всё равно дороже цепочки
+  /// CMP/Bcc — запрещены (канон MSP430).
   bool shouldAvoidTransformToShift(EVT VT, unsigned Amount) const override;
 
 private:

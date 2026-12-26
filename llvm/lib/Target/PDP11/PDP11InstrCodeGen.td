@@ -31,6 +31,10 @@
 // MUL_PAIR_ir — «mul src,Reven», результат — пара GR32Pair).
 // E3.9 (деление i16 со знаком при +eis: узел DIVREM, псевдо DIVMOD_rr/
 // DIVMOD_ir — «div src,Reven»; формы DIV_rr/DIV_ir и SXT_r).
+// E3.10 (сдвиги/вращения i16 на константу, §8.1: узлы SHLI/SRAI/SRLI и
+// ROTLI/ROTRI, псевдо SHL16/SRA16/SRL16 — раскрытие после регаллокации —
+// и ROTL16/ROTR16 — custom-вставка; формы ASL_r/ASR_r/ROL_r/ROR_r/CLRB_r/
+// CLC_cg, ASH_ri/ASHC_ri).
 // Фикс дефекта E2.5: «сравнение + ветвь» — ОДИН псевдо-терминатор
 // (BRCC_rr/BRCC_ir/BRCC_r/BRBIT_rr/BRBIT_ir) до последнего прохода перед
 // эмитом; операнды сравнения — в узлах BR_CC/SELECT_CC (узла CMP нет).
@@ -47,7 +51,7 @@
 // компилирует; узлы объявлены: Wrapper (E2.1), RET_GLUE (E2.3),
 // BR_CC/SELECT_CC (E2.5), CALL (E2.6), ADD32/SUB32/ADD64/SUB64 (E3.3),
 // BR_CC_WIDE2/BR_CC_WIDE4 (E3.4), SELECT_CC_WIDE* (E3.5), MUL (E3.7),
-// MUL_LOHI (E3.8), DIVREM (E3.9).
+// MUL_LOHI (E3.8), DIVREM (E3.9), SHLI/SRAI/SRLI/ROTLI/ROTRI (E3.10).
 //
 //===----------------------------------------------------------------------===//
 
@@ -832,11 +836,99 @@ def TST_r : PDP11CG<(outs), (ins GR16Alloc:$dst), "#TST_r", []>,
 // в слово; N и C не меняет, Z ставит по результату, V очищает). Читает И
 // ставит PSW: Uses = [PSW] обязателен (инвариант §3.7 п.5) — иначе
 // планировщик разорвал бы цепочку «MOV (N по делимому); SXT; DIV» флаговой
-// командой. Строит только expandPostRAPseudo (раскрытие DIVMOD), паттерна
-// нет; sext i16 → i32 («TST lo; SXT hi») — E3.10.
+// командой. Строит только expandPostRAPseudo (раскрытия DIVMOD и SRA16
+// #15 — расширение знака i16: «TST src; SXT dst»), паттерна нет.
 let Uses = [PSW], Defs = [PSW] in
 def SXT_r : PDP11CG<(outs GR16Alloc:$dst), (ins), "#SXT_r", []>,
             PDP11MCRel<"SXT">;
+
+//===----------------------------------------------------------------------===//
+// Сдвиги и вращения i16 на константу (E3.10, §8.1): узлы SHLI/SRAI/SRLI/ROTLI/
+// ROTRI → псевдо SHL16/SRA16/SRL16 и ROTL16/ROTR16; формы ASL_r/ASR_r/ROL_r/
+// ROR_r/CLRB_r, CLC, ASH_ri, ASHC_ri.
+//===----------------------------------------------------------------------===//
+//
+// Сдвиги SHL/SRA/SRL и вращения ROTL/ROTR i16 — Custom-действия: LowerShift
+// (PDP11ISelLowering.cpp) выбирает по таблице §8.1; переменная величина и
+// (без EIS) величины 4..7, 12..14 — libcall до циклов SOB (E3.11).
+//
+// Псевдо SHL16/SRA16/SRL16: «dst = <сдвиг> src, #amt». Раскрываются ПОСЛЕ
+// регаллокации (PDP11InstrInfo::expandPostRAPseudo), на месте физического
+// регистра-результата (при dst != src раскрытие само ставит «mov dst,src»):
+// последовательность целиком, без копий и спиллов внутри — как у DIVMOD
+// (E3.9). Причина та же: только там неразделима цепочка по флагу N
+// («tst src; sxt dst» — sra на 15 и расширение знака i16 → i32). Цепочки по
+// флагу C («clc; ror», «asl; adc») копиями MOV не рвутся (MOV не трогает C).
+//
+// Псевдо ROTL16/ROTR16 («dst = rot src, #amt»): usesCustomInserter —
+// раскрытию нужен временный регистр (копия для вращения вправо: ROR —
+// 17-битный сдвиг ЧЕРЕЗ C, перед каждым шагом C = текущий бит 0 даёт ROR
+// копии) или нечётный регистр ASHC (+eis) — PDP11TargetLowering::
+// EmitInstrWithCustomInserter (FinalizeISel, vreg допустимы). Цепочки там
+// только по C.
+//
+// Формы (строят только раскрытия; паттернов нет):
+//   * ASL_r / ASR_r / CLRB_r — одноместные RMW, ставят N Z V C, флагов не
+//     читают; CLRB меняет только младший байт приёмника-регистра;
+//   * ROL_r / ROR_r — читают C (Uses = [PSW], инвариант §3.7 п.5), ставят
+//     N Z V C;
+//   * CLC_cg — безоперандная («clc»; суффикс _cg: имя CLC занято канонической
+//     инструкцией), Defs = [PSW];
+//   * ASH_ri — «ash #amt,R» (EIS): amt > 0 — влево, < 0 — вправо
+//     (арифметический), 2 слова; ASHC_ri — «ashc #amt,Rodd» (EIS): при
+//     нечётном регистре — 16-битное вращение одного регистра (§1.4 п.5),
+//     счётчик > 0 — влево, < 0 — вправо; приёмник — GR16Odd (как MUL_rr).
+def SDT_PDP11ShiftImm : SDTypeProfile<1, 2, [SDTCisSameAs<0, 1>]>;
+def PDP11shli  : SDNode<"PDP11ISD::SHLI",  SDT_PDP11ShiftImm>;
+def PDP11srai  : SDNode<"PDP11ISD::SRAI",  SDT_PDP11ShiftImm>;
+def PDP11srli  : SDNode<"PDP11ISD::SRLI",  SDT_PDP11ShiftImm>;
+def PDP11rotli : SDNode<"PDP11ISD::ROTLI", SDT_PDP11ShiftImm>;
+def PDP11rotri : SDNode<"PDP11ISD::ROTRI", SDT_PDP11ShiftImm>;
+
+class PDP11ShiftPseudo<string mc, SDPatternOperator node>
+  : PDP11CG<(outs GR16Alloc:$dst), (ins GR16Alloc:$src, i16imm:$amt),
+            !strconcat("#", mc),
+            [(set GR16Alloc:$dst,
+                  (node GR16Alloc:$src, (i16 imm:$amt)))]> {
+  let Defs = [PSW];
+}
+
+let isPseudo = 1 in {
+def SHL16  : PDP11ShiftPseudo<"SHL16",  PDP11shli>;
+def SRA16  : PDP11ShiftPseudo<"SRA16",  PDP11srai>;
+def SRL16  : PDP11ShiftPseudo<"SRL16",  PDP11srli>;
+}
+
+let usesCustomInserter = 1 in {
+def ROTL16 : PDP11ShiftPseudo<"ROTL16", PDP11rotli>;
+def ROTR16 : PDP11ShiftPseudo<"ROTR16", PDP11rotri>;
+}
+
+def ASL_r  : PDP11OneRmw<"ASL", []>, PDP11MCRel<"ASL">;
+def ASR_r  : PDP11OneRmw<"ASR", []>, PDP11MCRel<"ASR">;
+def CLRB_r : PDP11OneRmw<"CLRB", []>, PDP11MCRel<"CLRB">;
+
+class PDP11OneRmwRotate<string mc> : PDP11OneRmw<mc, []> {
+  let Uses = [PSW];
+}
+def ROL_r : PDP11OneRmwRotate<"ROL">, PDP11MCRel<"ROL">;
+def ROR_r : PDP11OneRmwRotate<"ROR">, PDP11MCRel<"ROR">;
+
+let Defs = [PSW] in
+def CLC_cg : PDP11CG<(outs), (ins), "#CLC_cg", []>, PDP11MCRel<"CLC">;
+
+let Predicates = [HasEIS], Defs = [PSW] in {
+def ASH_ri : PDP11CG<(outs GR16Alloc:$dst),
+                      (ins GR16Alloc:$src1, i16imm:$amt), "#ASH_ri", []>,
+             PDP11MCRel<"ASH"> {
+  let Constraints = "$src1 = $dst";
+}
+def ASHC_ri : PDP11CG<(outs GR16Odd:$dst),
+                       (ins GR16Alloc:$src1, i16imm:$amt), "#ASHC_ri", []>,
+              PDP11MCRel<"ASHC"> {
+  let Constraints = "$src1 = $dst";
+}
+}
 
 //===----------------------------------------------------------------------===//
 // Многословные ADD/SUB i32/i64 (E3.3, §7.4): цепочки ADD/ADC и SUB/SBC
@@ -1478,7 +1570,8 @@ def : Pat<(i16 (PDP11Wrapper tblockaddress:$src)), (MOV_ir tblockaddress:$src)>;
 //===----------------------------------------------------------------------===//
 // Далее по плану (PDP11-STATE.md §4):
 //   E3.8–E3.14 — полное произведение и деление командами (§8.3, E3.8/E3.9),
-//          сдвиги командами (§8, E3.10–12), байтовые RMW-формы
+//          SOB-циклы сдвигов/вращений (§8.1, E3.11), сдвиги i32/i64
+//          (E3.12), байтовые RMW-формы
 //          в памяти и «CLR R; BISB mem,R» (§7.5 — кандидаты E4),
 //          RMW/память как операнд арифметики (§9), фолды (INC/DEC/CLR),
 //          быстрые случаи setcc §7.6 (SXT / CLR;CMP;ADC); отрицание i32/i64

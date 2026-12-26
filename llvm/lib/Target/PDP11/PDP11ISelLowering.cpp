@@ -71,23 +71,34 @@
 // MULHS/MULHU/*MUL_LOHI остаются Expand — их generic-создатели (BuildSDIV,
 // expandMUL, expandMULO) проверяют isOperationLegalOrCustom и открываются
 // лишь с Custom-действием, а тогда деление на константу пошло бы через mulh
-// и сдвиги-libcall'ы (пересмотр — E3.10, когда сдвиги станут командами).
+// и пословные сдвиги (пересмотр — E4: и с командами E3.10 mulh-цепочки
+// длиннее вызова).
 // Деление i16 со знаком (E3.9, §8.3): при +eis SDIV/SREM — Custom, узел
 // PDP11ISD::DIVREM (частное — sub_hi пары, остаток — sub_lo) → псевдо
 // DIVMOD_rr/ir («mov делимое,Rodd; sxt Reven; div src,Reven»); без +eis —
 // libcall'ы __divhi3/__modhi3. SDIVREM (DAGCombiner объединяет sdiv+srem с
 // общими операндами) при +eis — тот же узел, одна команда. Деление i16
-// «дешёвое» на любом CPU (isIntDivCheap): одна команда DIV или один libcall
-// вместо генерических сдвиговых / умножательных последовательностей —
-// DAGCombiner не строит их для sdiv/srem с константой (до E3.10 сдвиги —
-// libcall'ы: три вызова вместо одного), объединяет sdiv+srem с константным
-// делителем в SDIVREM и НЕ строит проверку делимости «(x % C) == 0» через
-// mul/rotr (та последовательность до E3.10 не выбирается вовсе — «Cannot
-// select: rotr», дефект generic-свёртки; после E3.10 дороже libcall'а/DIV).
+// «дешёвое» на любом CPU (isIntDivCheap): одна команда DIV или один
+// libcall вместо генерических сдвиговых / умножательных
+// последовательностей — DAGCombiner не строит их для sdiv/srem с
+// константой (с E3.10 сдвиги на константу — команды, но DIV/libcall не
+// длиннее), объединяет sdiv+srem с константным делителем в SDIVREM и НЕ
+// строит проверку делимости «(x % C) == 0» через mul/rotr (до E3.10 та
+// последовательность не выбиралась вовсе — «Cannot select: rotr», дефект
+// generic-свёртки; теперь дороже libcall'а/DIV).
 // udiv/urem — libcall при любом CPU (DIV знаковый); их свёртки
 // («urem x, 2^k → and», «(x u% 2^k) == 0») не зависят от флага. Свёртка
 // «x % -1» = 0, дававшаяся закрытым теперь генерическим путём, возвращена
 // целевым DAGCombine (PerformDAGCombine, SREM).
+// Сдвиги и вращения i16 (E3.10, §8.1): SHL/SRA/SRL (Custom с E3.1) и
+// ROTL/ROTR (Custom с E3.10 — раньше Legal-по-умолчанию без паттерна: краш
+// «Cannot select: i16 = rotl», владелец §4.5) снижает LowerShift —
+// константа даёт ОДИН целевой узел SHLI/SRAI/SRLI/ROTLI/ROTRI → псевдо
+// SHL16/SRA16/SRL16 (раскрытие ПОСЛЕ регаллокации, как DIVMOD — только там
+// неразделима цепочка по N: «tst; sxt») или ROTL16/ROTR16 (custom-вставка:
+// нужен временный регистр / нечётный регистр ASHC); переменная величина и
+// класс цикла без EIS — libcall (E3.11), вращение класса цикла —
+// generic-раскладка or(shl,srl). Сдвиги i32/i64 — libcall (E3.12).
 //
 //===----------------------------------------------------------------------===//
 
@@ -312,8 +323,9 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
   // их создатели в generic-коде (BuildSDIV/BuildUDIV — mulh-цепочки деления
   // на константу, expandMUL — «школьное» разложение mul i32/i64, expandMULO)
   // проверяют isOperationLegalOrCustom, т.е. открываются ТОЛЬКО вместе с
-  // Custom-действием, — а пока сдвиги — libcall'ы (до E3.10), эти раскрытия
-  // дороже вызовов. Узел MUL_LOHI строит сам целевой DAGCombine
+  // Custom-действием, — а mulh-цепочки с пословными сдвигами всё равно
+  // длиннее вызовов (пересмотр — E4). Узел MUL_LOHI строит сам целевой
+  // DAGCombine
   // (setTargetDAGCombine ниже; PerformDAGCombine).
   setOperationAction({ISD::MULHS, ISD::MULHU, ISD::SMUL_LOHI, ISD::UMUL_LOHI},
                      MVT::i16, Expand);
@@ -323,11 +335,16 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
   // (x/C)·C», дававший эту свёртку, закрыт флагом isIntDivCheap ниже).
   setTargetDAGCombine({ISD::SREM});
   // Сдвиги: у скалярных SHL/SRA/SRL нет generic-libcall'а (действие
-  // LibCall оставляет узел нелегальным, Expand — assert), поэтому Custom →
-  // makeLibCall: i16 — __ashlhi3…; i32/i64 (ReplaceNodeResults) — один
-  // вызов __ashlsi3/__ashldi3… вместо цепочки пословной раскладки.
-  // Команды и циклы SOB — E3.10–E3.12.
+  // LibCall оставляет узел нелегальным, Expand — assert), поэтому Custom:
+  // i16 — LowerShift (E3.10, §8.1): константа — команды (узел SHLI/SRAI/
+  // SRLI → псевдо SHL16/SRA16/SRL16), переменная величина — makeLibCall
+  // (__ashlhi3…); i32/i64 (ReplaceNodeResults) — один вызов __ashlsi3/
+  // __ashldi3… вместо цепочки пословной раскладки (команды — E3.12).
+  // Вращения ROTL/ROTR i16 — тоже Custom (E3.10): Legal-по-умолчанию без
+  // паттерна давало «Cannot select: i16 = rotl» (владелец §4.5); величина
+  // вращения — по модулю 16.
   setOperationAction({ISD::SHL, ISD::SRA, ISD::SRL}, MVT::i16, Custom);
+  setOperationAction({ISD::ROTL, ISD::ROTR}, MVT::i16, Custom);
   setOperationAction({ISD::SHL, ISD::SRA, ISD::SRL}, {MVT::i32, MVT::i64},
                      Custom);
   // Подсчёт битов: имён для i16 и для cttz нет (есть только __clzsi2/
@@ -857,13 +874,14 @@ bool PDP11TargetLowering::isCheapToSpeculateCtlz(Type *Ty) const {
   return Ty->isIntegerTy() && Ty->getIntegerBitWidth() <= 64;
 }
 
-// Сдвиги — libcall'ы (§8; команды — E3.10–E3.12), поэтому генерические
-// свёртки «значение сравнения через сдвиг» DAGCombiner'а здесь дороже
-// цепочки CMP/Bcc: «(x < 0) ? A : 0 → and (srl x, bw−1), A» (сюда попадает и
+// Сдвиги i16 — команды (E3.10, §8.1; переменная величина — libcall,
+// i32/i64 — libcall'ы до E3.12), но генерические свёртки «значение
+// сравнения через сдвиг» DAGCombiner'а всё равно дороже цепочки CMP/Bcc:
+// «(x < 0) ? A : 0 → and (srl x, bw−1), A» (сюда попадает и
 // материализация setcc 0/1, и «sext (setcc x, 0, lt)», и select по знаку),
 // «x < 0x100000000 → (x >> 32) < 1», «select c, 16, 0 → shl c, 4»,
 // smax/smin через sra. Канон MSP430 (там — своя граница по Amount):
-// запрещаем все; пересмотр — вместе с командами сдвига.
+// запрещаем все.
 bool PDP11TargetLowering::shouldAvoidTransformToShift(EVT VT,
                                                       unsigned Amount) const {
   return true;
@@ -1079,10 +1097,14 @@ SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
   case ISD::SHL:
   case ISD::SRA:
   case ISD::SRL:
-    // i16 — libcall __ashlhi3…; сдвиги i32/i64 раскрываются раньше, на
-    // типовой легализации (ReplaceNodeResults).
+  case ISD::ROTL:
+  case ISD::ROTR:
+    // i16 — LowerShift (таблица §8.1, E3.10): команды / псевдо / libcall /
+    // generic-раскладка; сдвиги i32/i64 раскрываются раньше, на типовой
+    // легализации (ReplaceNodeResults); вращения i32/i64 — generic
+    // (пословная раскладка, узел не Custom).
     if (Op.getOperand(0).getValueType() == MVT::i16)
-      return LowerShiftLibCall(Op, DAG);
+      return LowerShift(Op, DAG);
     return SDValue();
   case ISD::MUL:
     // i16 при +mul (Custom-действие — только тогда узел сюда попадает):
@@ -1682,7 +1704,7 @@ void PDP11TargetLowering::ReplaceNodeResults(
     // Прочие сдвиги — один вызов __ashlsi3/__ashrdi3… на весь сдвиг:
     // результат приходит словами R0, R1…, легализатор разделит его сам.
     // Цепочка пословной раскладки была бы длиннее (до 3 вызовов для i32,
-    // 11 для i64). Команды и циклы SOB — E3.10–E3.12.
+    // 11 для i64). Команды — E3.12 (сдвиги i16 — E3.10, §8.1).
     if (auto *Amt = dyn_cast<ConstantSDNode>(N->getOperand(1)))
       if (Amt->getAPIntValue().urem(16) == 0)
         return;
@@ -1793,8 +1815,9 @@ void PDP11TargetLowering::ReplaceNodeResults(
 // только при +mul): MUL i32/i64 — «mul (sext i16 a), (sext i16 b)» → узел
 // MUL_LOHI (combineWideMul); llvm.{s,u}mul.with.overflow.i16 → тот же узел:
 // произведение — младшее слово, флаг переполнения — сравнение старшего слова
-// со знаком младшего (SRA lo,15 — как в generic expandMULO: сегодня libcall
-// __ashrhi3, с E3.10 — «TST; SXT») либо, для беззнакового, старшего слова с
+// со знаком младшего (SRA lo,15 — как в generic expandMULO: с E3.10 —
+// «TST; SXT», раньше — libcall __ashrhi3) либо, для беззнакового, старшего
+// слова с
 // поправками с нулём. Флаг не используется — произведение строит обычный
 // mul i16 (формы E3.7). Для i32/i64 узел с переполнением остаётся как есть —
 // честный отказ в LowerOperation (цепочки переноса — E3.14).
@@ -2685,6 +2708,81 @@ static MachineBasicBlock *emitWideSelectChain(MachineInstr &MI,
   return mergeMBB;
 }
 
+// Вращение i16 (E3.10, §8.1): псевдо ROTL16/ROTR16 «dst = rot src, #amt»
+// — цепочка шагов (каждый — СВЕЖИЙ vreg: функция в SSA; копии двухадресных
+// форм ASL_r/ADC_r/ROL_r/ROR_r поставит TwoAddressInstructionPass — копия
+// MOV может встать и между «asl» и «adc»: MOV не трогает C, цепочки по C
+// живы). Вправо: ROR — 17-битный сдвиг ЧЕРЕЗ C, перед каждым шагом C =
+// текущий бит 0 — его даёт ROR копии t («mov t,x; clc; ror t; ror x»; t
+// двигается «впереди», простым сдвигом). При +eis и величине 4..15 — ASHC
+// по нечётному регистру (§1.4 п.5: 16-битное вращение одного регистра),
+// счётчик −n для rotr; rotr 15 = rotl 1 (2 слова против 3).
+static MachineBasicBlock *emitRotate(MachineInstr &MI,
+                                     MachineBasicBlock *BB) {
+  MachineFunction &MF = *BB->getParent();
+  MachineRegisterInfo &MRI = MF.getRegInfo();
+  const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
+  const bool EIS = MF.getSubtarget<PDP11Subtarget>().hasEIS();
+  const bool Right = MI.getOpcode() == PDP11::ROTR16;
+  const unsigned N = MI.getOperand(2).getImm();   // 1..15
+  const DebugLoc dl = MI.getDebugLoc();
+  const Register Dst = MI.getOperand(0).getReg();
+  Register Cur = MI.getOperand(1).getReg();
+  auto V = [&]() {
+    return MRI.createVirtualRegister(&PDP11::GR16AllocRegClass);
+  };
+  // При +eis величины 4..15 — «ashc #amt,Rodd» (кроме rotr 15: rotl 1
+  // короче). Копию значения в нечётный регистр (связь «$src1 = $dst»)
+  // ставит TwoAddressInstructionPass (COPY → MOV); C здесь не читается.
+  if (EIS && N >= 4 && !(Right && N == 15)) {
+    Register Odd = MRI.createVirtualRegister(&PDP11::GR16OddRegClass);
+    BuildMI(*BB, MI, dl, TII.get(PDP11::ASHC_ri), Odd)
+        .addReg(Cur)
+        .addImm(Right ? -int(N) : int(N));
+    BuildMI(*BB, MI, dl, TII.get(PDP11::MOV_rr), Dst).addReg(Odd);
+    MI.eraseFromParent();
+    return BB;
+  }
+  // Направление и длина: 1..3 — шаги в своём направлении; 8 — только
+  // «swab»; 9..11 — «swab» + (n−8) шагов; 13..15 — противоположное на
+  // 16−n (класс цикла 4..7, 12 без EIS сюда не попадает — раскладка в DAG).
+  const bool Opposite = N >= 13;
+  const bool Swab = N >= 8 && N <= 11;
+  const unsigned K = Opposite ? 16 - N : (Swab ? N - 8 : N);
+  const bool DoRight = Opposite ? !Right : Right;
+  if (Swab) {
+    Register S = K == 0 ? Dst : V();
+    BuildMI(*BB, MI, dl, TII.get(PDP11::SWAB_r), S).addReg(Cur);
+    Cur = S;
+  }
+  if (!DoRight) {
+    // («asl; adc»)×K: ASL ставит бит 15 в C, ADC подбирает его снизу.
+    for (unsigned i = 0; i < K; ++i) {
+      Register A = V();
+      BuildMI(*BB, MI, dl, TII.get(PDP11::ASL_r), A).addReg(Cur);
+      Register D = i + 1 == K ? Dst : V();
+      BuildMI(*BB, MI, dl, TII.get(PDP11::ADC_r), D).addReg(A);
+      Cur = D;
+    }
+  } else {
+    // ОДНА копия t; каждый шаг: «clc; ror t; ror x» — t «впереди» x на
+    // один простой сдвиг, его бит 0 = текущий бит 0 вращаемого x.
+    Register T = V();
+    BuildMI(*BB, MI, dl, TII.get(PDP11::MOV_rr), T).addReg(Cur);
+    for (unsigned i = 0; i < K; ++i) {
+      BuildMI(*BB, MI, dl, TII.get(PDP11::CLC_cg));
+      Register T2 = V();
+      BuildMI(*BB, MI, dl, TII.get(PDP11::ROR_r), T2).addReg(T);
+      T = T2;
+      Register D = i + 1 == K ? Dst : V();
+      BuildMI(*BB, MI, dl, TII.get(PDP11::ROR_r), D).addReg(Cur);
+      Cur = D;
+    }
+  }
+  MI.eraseFromParent();
+  return BB;
+}
+
 MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
     MachineInstr &MI, MachineBasicBlock *BB) const {
   const TargetInstrInfo &TII = *BB->getParent()->getSubtarget().getInstrInfo();
@@ -2694,6 +2792,10 @@ MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
   // Форма BRCC_* для селект-ромба — по форме псевдо SELECT_cg_* (switch).
   unsigned BrccOpc;
   switch (MI.getOpcode()) {
+  // Вращения i16 (E3.10, §8.1): цепочка шагов / SWAB / ASHC — emitRotate.
+  case PDP11::ROTL16:
+  case PDP11::ROTR16:
+    return emitRotate(MI, BB);
   case PDP11::AND_rr: {
     // %dst = AND_rr %src1, %src2  →  x & y = x & ~(~y):
     //   %t = COM_r %src2 ; %dst = BIC_rr %src1, %t    (dst = x & ~t = x & y)
@@ -2895,13 +2997,93 @@ MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
 }
 
 //===----------------------------------------------------------------------===//
+// Сдвиги и вращения i16 (E3.10, §8.1)
+//===----------------------------------------------------------------------===//
+
+// Вращение — generic-раскладка (класс цикла без EIS: сдвиг 4..7, 12;
+// переменная величина — до E3.11): rotl(x,n) = or (shl x,n), (srl x,16-n),
+// rotr — зеркально. Узлы SHL/SRL затем легализуются сами (команды E3.10
+// либо libcall'ы). После легализации DAGCombiner НЕ сворачивает «or
+// (shl),(srl)» обратно во вращение: его hasOperation — легален-только.
+static SDValue expandRotate(SDValue Op, SDValue X, SDValue Amt,
+                            SelectionDAG &DAG) {
+  SDLoc dl(Op);
+  const bool Left = Op.getOpcode() == ISD::ROTL;
+  SDValue Rest;
+  if (const auto *C = dyn_cast<ConstantSDNode>(Amt))
+    Rest = DAG.getConstant(16 - C->getZExtValue(), dl, MVT::i16);
+  else
+    Rest = DAG.getNode(ISD::SUB, dl, MVT::i16,
+                       DAG.getConstant(16, dl, MVT::i16), Amt);
+  SDValue A = DAG.getNode(Left ? ISD::SHL : ISD::SRL, dl, MVT::i16, X, Amt);
+  SDValue B = DAG.getNode(Left ? ISD::SRL : ISD::SHL, dl, MVT::i16, X, Rest);
+  return DAG.getNode(ISD::OR, dl, MVT::i16, A, B);
+}
+
+// Таблица §8.1 (последовательности — PDP11InstrInfo::expandPostRAPseudo и
+// EmitInstrWithCustomInserter; каждая из них проверена исполнением на
+// симуляторе до включения в компилятор):
+//   * сдвиг на константу: 1..3 — «asl»/«asr»×n, srl — «clc; ror»×n; 8 —
+//     «swab; clrb» / «swab; movb R,R» / «swab; bic #177400»; 9..11 — то же
+//     + (n−8) повторов; 15 — «ror; ror; bic #77777» / «tst; sxt» /
+//     «rol; rol; bic #177776»; при +eis 4..7 и 9..14 — «ash #±n» (srl —
+//     «ash #-n; bic #<старшие n бит>», маска ПОСЛЕ ash: бит 15 — часть
+//     результата); без EIS 4..7, 12..14 — libcall (SOB-циклы — E3.11);
+//   * вращение на константу (по модулю 16): влево 1..3 — («asl; adc»)×n,
+//     вправо 1..3 — «mov t,x; (clc; ror t; ror x)×n» (ROR — 17-битный сдвиг
+//     ЧЕРЕЗ C: перед каждым шагом C = текущий бит 0 — его даёт ROR копии),
+//     8 — «swab», 9..11 — «swab» + (n−8) шагов, 13..15 — противоположное
+//     направление на 16−n; при +eis 4..15 — «ashc #n,Rodd» (счётчик −n для
+//     rotr), кроме rotr 15 = rotl 1 (2 слова против 3).
+// Узел — ОДИН на операцию: раскрытия не оставляют копий внутри
+// последовательностей. sra #15 — расширение знака: «tst src; sxt dst».
+SDValue PDP11TargetLowering::LowerShift(SDValue Op, SelectionDAG &DAG) const {
+  const unsigned Opc = Op.getOpcode();
+  const bool IsRot = Opc == ISD::ROTL || Opc == ISD::ROTR;
+  SDValue X = Op.getOperand(0);
+  SDValue Amt = Op.getOperand(1);
+  SDLoc dl(Op);
+  const auto *C = dyn_cast<ConstantSDNode>(Amt);
+  if (!C)               // переменная: libcall (сдвиг) / раскладка (rot)
+    return IsRot ? expandRotate(Op, X, Amt, DAG)
+                 : LowerShiftLibCall(Op, DAG);
+  uint64_t N = C->getZExtValue();
+  if (IsRot) {
+    N %= 16;            // величина вращения — по модулю ширины
+    if (N == 0)
+      return X;
+    if (!hasEIS(DAG) && ((N >= 4 && N <= 7) || N == 12))
+      return expandRotate(Op, X, DAG.getConstant(N, dl, MVT::i16), DAG);
+    // Обычная (не целевая) константа: паттерн «(i16 imm:$amt)» матчит
+    // ISD::Constant, селектор сам конвертирует её в imm-операнд псевдо
+    // (EmitConvertToTarget — как у MUL_ir/DIV_ir).
+    return DAG.getNode(Opc == ISD::ROTL ? PDP11ISD::ROTLI
+                                        : PDP11ISD::ROTRI,
+                       dl, MVT::i16, X, DAG.getConstant(N, dl, MVT::i16));
+  }
+  if (N == 0)           // генерик сворачивает раньше (IR-билдер); защитно
+    return X;
+  if (N >= 16)          // poison: любой верный код (раскрытие — «clr»)
+    N = 16;
+  if (!hasEIS(DAG) && ((N >= 4 && N <= 7) || (N >= 12 && N <= 14)))
+    return LowerShiftLibCall(Op, DAG);   // SOB-циклы — E3.11
+  const unsigned Node = Opc == ISD::SHL   ? PDP11ISD::SHLI
+                        : Opc == ISD::SRA ? PDP11ISD::SRAI
+                                          : PDP11ISD::SRLI;
+  // Обычная константа — как выше: паттерн матчит ISD::Constant.
+  return DAG.getNode(Node, dl, MVT::i16, X,
+                    DAG.getConstant(N, dl, MVT::i16));
+}
+
+//===----------------------------------------------------------------------===//
 // Libcall'ы для операций без инструкций (E3.1, §11)
 //===----------------------------------------------------------------------===//
 
-// Сдвиг i16: один вызов __ashlhi3/__ashrhi3/__lshrhi3 (значение и счётчик —
-// слова, результат — R0). Возвращается только значение вызова: цепочка
-// начинается от входного узла функции и упорядочивается легализатором
-// (как у generic-libcall'ов ExpandLibCall). Команды и циклы SOB — E3.10/11.
+// Сдвиг i16 (переменная величина; класс цикла без EIS): один вызов
+// __ashlhi3/__ashrhi3/__lshrhi3 (значение и счётчик — слова, результат —
+// R0). Возвращается только значение вызова: цепочка начинается от входного
+// узла функции и упорядочивается легализатором (как у generic-libcall'ов
+// ExpandLibCall). Циклы SOB — E3.11.
 SDValue PDP11TargetLowering::LowerShiftLibCall(SDValue Op,
                                                 SelectionDAG &DAG) const {
   RTLIB::Libcall LC;
@@ -2960,16 +3142,16 @@ PDP11TargetLowering::LowerDIVREM(SDValue Op, SelectionDAG &DAG) const {
 // +eis, иначе один libcall __divhi3/__modhi3. Флаг читает только
 // DAGCombiner (и TTI-хук preferToKeepConstantsAttached для InstCombine):
 // (1) «x / 2^k», «x % 2^k» НЕ заменяются сдвигами (BuildSDIVPow2 /
-//     BuildSREMPow2 базового класса возвращают сам узел) — до E3.10 сдвиги
-//     libcall'ами, и генерик строил три вызова вместо одного;
+//     BuildSREMPow2 базового класса возвращают сам узел): DIV / libcall не
+//     дороже цепочки сдвигов (без EIS часть величин — libcall и с E3.10);
 // (2) sdiv+srem объединяются в SDIVREM и при КОНСТАНТНОМ делителе;
 // (3) «x % C → x − (x/C)·C» не строится;
 // (4) проверка делимости «(x % C) == 0» НЕ строится через mul/rotr
-//     (TargetLowering::SimplifySetCC): на этой цели та последовательность до
-//     E3.10 вообще не выбирается — «Cannot select: i16 = rotr» при C, не
-//     равном степени двойки (дефект generic-свёртки, найден на E3.9:
-//     «n % 10 == 0» падало на всех уровнях и обоих CPU), а после E3.10 она
-//     дороже одного libcall'а / DIV.
+//     (TargetLowering::SimplifySetCC): до E3.10 та последовательность
+//     вообще не выбиралась — «Cannot select: i16 = rotr» при C, не равном
+//     степени двойки (дефект generic-свёртки, найден на E3.9: «n % 10 ==
+//     0» падало на всех уровнях и обоих CPU; вращения — E3.10); теперь
+//     она выбрана бы, но дороже одного libcall'а / DIV.
 // Деления i32/i64 с константой — как было (их деления — libcall'ы по
 // Expand-типу); меняется только проверка делимости «(x % C) == 0» — через
 // тип результата setcc (i1): один вызов остатка вместо 5-6.

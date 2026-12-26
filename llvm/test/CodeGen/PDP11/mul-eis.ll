@@ -21,7 +21,8 @@
 ; libcall __mulhi3 (mul-noeis.ll, libcalls.ll).
 ;
 ; Что НЕ команда MUL (закреплено префиксом NOW): «x * 2^k» — DAGCombiner
-; превращает в сдвиг (до E3.10 сдвиг — libcall __ashlhi3); mul i32 — libcall
+; превращает в сдвиг (с E3.10 — команды §8.1: asl/ash; до E3.10 сдвиг —
+; libcall __ashlhi3); mul i32 — libcall
 ; __mulsi3 (§8.3: «compiler-rt может внутри использовать MUL»); деление на
 ; константу — libcall (для магических чисел нужен MULHS — E3.8).
 ; Читателя флагов MUL нет: ветвь по произведению — «tst; bcc» (mul_brz).
@@ -815,10 +816,12 @@ define i16 @mul_vla(ptr %p, i16 %n, i16 %b) nounwind {
 ; CHECK-NEXT:    mov 4(R5), R0
 ; CHECK-NEXT:    tst -(SP)
 ; CHECK-NEXT:    mov SP, R3
-; CHECK-NEXT:    mov #1, @R3
-; CHECK-NEXT:    jsr PC, __ashlhi3
+; CHECK-NEXT:    mov #3, @R3
+; CHECK-NEXT:    jsr PC, __udivhi3
 ; CHECK-NEXT:    tst (SP)+
 ; CHECK-NEXT:    mov R0, R3
+; CHECK-NEXT:    asl R3
+; CHECK-NEXT:    bis #2, R3
 ; CHECK-NEXT:    mov SP, R0
 ; CHECK-NEXT:    sub R3, R0
 ; CHECK-NEXT:    mov R0, SP
@@ -843,10 +846,12 @@ define i16 @mul_vla(ptr %p, i16 %n, i16 %b) nounwind {
 ; OPT-NEXT:    mov R0, R1
 ; OPT-NEXT:    tst -(SP)
 ; OPT-NEXT:    mov SP, R0
-; OPT-NEXT:    mov #1, @R0
+; OPT-NEXT:    mov #3, @R0
 ; OPT-NEXT:    mov 4(R5), R0
-; OPT-NEXT:    jsr PC, __ashlhi3
+; OPT-NEXT:    jsr PC, __udivhi3
 ; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    asl R0
+; OPT-NEXT:    bis #2, R0
 ; OPT-NEXT:    mov SP, R2
 ; OPT-NEXT:    sub R0, R2
 ; OPT-NEXT:    mov R2, SP
@@ -864,25 +869,32 @@ define i16 @mul_vla(ptr %p, i16 %n, i16 %b) nounwind {
 ; В MIR кадра с FP приёмник MUL — gr16odd (при резервировании R5 в классе
 ; остаются R1/R3); адрес VLA — регистр, запись произведения — MOV_mr.
 ; MIR-LABEL: name: mul_vla
-; MIR:       [[V0:%[0-9]+]]:gr16alloc = COPY $r0
+; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
 ; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
 ; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  MOV_im 1, [[V1]], 0, 1, implicit-def dead $psw :: (store (s16))
+; MIR-NEXT:  MOV_im 1, [[V1]], 0, 3, implicit-def dead $psw :: (store (s16))
 ; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
 ; MIR-NEXT:  $r0 = COPY [[V2]]
-; MIR-NEXT:  CALL &__ashlhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
+; MIR-NEXT:  CALL &__udivhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
 ; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
 ; MIR-NEXT:  [[V3:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = SUB_rr [[V4]], [[V3]], implicit-def dead $psw
-; MIR-NEXT:  $r6 = COPY [[V5]]
-; MIR-NEXT:  [[V6:%[0-9]+]]:gr16alloc = MOV_rm 1, [[V0]], 0, implicit-def dead $psw :: (load (s16) from %ir.p)
-; MIR-NEXT:  [[V7:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
-; MIR-NEXT:  [[V8:%[0-9]+]]:gr16odd = MUL_rr [[V6]], killed [[V7]], implicit-def dead $psw
-; MIR-NEXT:  MOV_mr 1, [[V5]], 0, [[V8]], implicit-def dead $psw :: (store (s16) into %ir.q)
-; MIR-NEXT:  $r0 = COPY [[V8]]
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = SHL16 [[V3]], 1, implicit-def dead $psw
+; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = BIS_ir [[V4]], 2, implicit-def dead $psw
+; MIR-NEXT:  [[V6:%[0-9]+]]:gr16alloc = COPY $r6
+; MIR-NEXT:  [[V7:%[0-9]+]]:gr16alloc = SUB_rr [[V6]], killed [[V5]], implicit-def dead $psw
+; MIR-NEXT:  $r6 = COPY [[V7]]
+; MIR-NEXT:  [[V8:%[0-9]+]]:gr16alloc = MOV_rm 1, [[V0]], 0, implicit-def dead $psw :: (load (s16) from %ir.p)
+; MIR-NEXT:  [[V9:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; MIR-NEXT:  [[V10:%[0-9]+]]:gr16odd = MUL_rr [[V8]], killed [[V9]], implicit-def dead $psw
+; MIR-NEXT:  MOV_mr 1, [[V7]], 0, [[V10]], implicit-def dead $psw :: (store (s16) into %ir.q)
+; MIR-NEXT:  $r0 = COPY [[V10]]
 ; MIR-NEXT:  RET implicit $r0
-  %q = alloca i16, i16 %n
+  ; E3.10/D6: счётчик VLA — «(n udiv 3) | 1» (udiv — libcall на ЛЮБОМ CPU:
+  ; DIV знаковый): размер alloca снова зависит от libcall'а, как до E3.10
+  ; («n << 1» стал командой asl); результат от счётчика не зависит.
+  %d3 = udiv i16 %n, 3
+  %m = or i16 %d3, 1
+  %q = alloca i16, i16 %m
   %v = load i16, ptr %p
   %r = mul i16 %v, %b
   store i16 %r, ptr %q
@@ -896,24 +908,16 @@ define i16 @mul_vla(ptr %p, i16 %n, i16 %b) nounwind {
 define i16 @mul_pow2(i16 %a) nounwind {
 ; CHECK-LABEL: mul_pow2:
 ; CHECK:       ; %bb.0:
-; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #3, @R1
-; CHECK-NEXT:    jsr PC, __ashlhi3
-; CHECK-NEXT:    tst (SP)+
-; CHECK-NEXT:    mov (SP)+, R1
+; CHECK-NEXT:    asl R0
+; CHECK-NEXT:    asl R0
+; CHECK-NEXT:    asl R0
 ; CHECK-NEXT:    rts PC
 ;
 ; OPT-LABEL: mul_pow2:
 ; OPT:       ; %bb.0:
-; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #3, @R1
-; OPT-NEXT:    jsr PC, __ashlhi3
-; OPT-NEXT:    tst (SP)+
-; OPT-NEXT:    mov (SP)+, R1
+; OPT-NEXT:    asl R0
+; OPT-NEXT:    asl R0
+; OPT-NEXT:    asl R0
 ; OPT-NEXT:    rts PC
 ; Явные отрицания (обе ступени): «x * 8» — сдвиг (libcall до E3.10),
 ; в блоке нет команды mul.
@@ -1014,7 +1018,7 @@ define i16 @mul_brz(i16 %a, i16 %b) nounwind {
 ; MIR:       [[V0:%[0-9]+]]:gr16alloc = COPY $r0
 ; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
 ; MIR-NEXT:  [[V2:%[0-9]+]]:gr16odd = MUL_rr [[V0]], killed [[V1]], implicit-def dead $psw
-; MIR-NEXT:  BRCC_r 363, killed [[V2]], %bb.{{[0-9]+}}, implicit-def dead $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 370, killed [[V2]], %bb.{{[0-9]+}}, implicit-def dead $psw, implicit $psw
 ; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
 ; Ветвь по произведению — свой TST между MUL и ветвьью (первая
 ; строка тела не NEXT от метки: на -O0 между ними стоит «; %bb.0:»).
@@ -1037,24 +1041,17 @@ define i32 @mul_ret32(i16 %a, i16 %b, i32 %c) nounwind {
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R2, -(SP)
 ; CHECK-NEXT:    mov R3, -(SP)
-; CHECK-NEXT:    sub #4, SP
 ; CHECK-NEXT:    mov R0, R3
-; CHECK-NEXT:    mov 16(SP), R0
-; CHECK-NEXT:    mov R0, 2(SP) ; 2-byte Folded Spill
-; CHECK-NEXT:    mov 14(SP), R2
 ; CHECK-NEXT:    mov 12(SP), R0
-; CHECK-NEXT:    mul R0, R3
-; CHECK-NEXT:    mov SP, R0
-; CHECK-NEXT:    mov #17, @R0
-; CHECK-NEXT:    mov R3, R0
-; CHECK-NEXT:    jsr PC, __ashrhi3
-; CHECK-NEXT:    mov R0, R1
-; CHECK-NEXT:    mov 2(SP), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 10(SP), R2
+; CHECK-NEXT:    mov 6(SP), R1
+; CHECK-NEXT:    mul R1, R3
+; CHECK-NEXT:    tst R3
+; CHECK-NEXT:    sxt R1
 ; CHECK-NEXT:    add R2, R3
 ; CHECK-NEXT:    adc R1
 ; CHECK-NEXT:    add R0, R1
 ; CHECK-NEXT:    mov R3, R0
-; CHECK-NEXT:    add #4, SP
 ; CHECK-NEXT:    mov (SP)+, R3
 ; CHECK-NEXT:    mov (SP)+, R2
 ; CHECK-NEXT:    rts PC
@@ -1063,21 +1060,17 @@ define i32 @mul_ret32(i16 %a, i16 %b, i32 %c) nounwind {
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R2, -(SP)
 ; OPT-NEXT:    mov R3, -(SP)
-; OPT-NEXT:    tst -(SP)
 ; OPT-NEXT:    mov R0, R3
-; OPT-NEXT:    mov SP, R0
-; OPT-NEXT:    mov #17, @R0
-; OPT-NEXT:    mov 10(SP), R0
+; OPT-NEXT:    mov 6(SP), R0
 ; OPT-NEXT:    mul R0, R3
-; OPT-NEXT:    mov R3, R0
-; OPT-NEXT:    jsr PC, __ashrhi3
-; OPT-NEXT:    mov 14(SP), R1
-; OPT-NEXT:    mov 12(SP), R2
-; OPT-NEXT:    add R3, R2
-; OPT-NEXT:    adc R0
+; OPT-NEXT:    tst R3
+; OPT-NEXT:    sxt R1
+; OPT-NEXT:    mov 12(SP), R0
+; OPT-NEXT:    mov 10(SP), R2
+; OPT-NEXT:    add R2, R3
+; OPT-NEXT:    adc R1
 ; OPT-NEXT:    add R0, R1
-; OPT-NEXT:    mov R2, R0
-; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    mov R3, R0
 ; OPT-NEXT:    mov (SP)+, R3
 ; OPT-NEXT:    mov (SP)+, R2
 ; OPT-NEXT:    rts PC
@@ -1092,7 +1085,6 @@ define i32 @mul_ret32(i16 %a, i16 %b, i32 %c) nounwind {
 ; CNT-COUNT-26: mul{{ }}
 ; CNT-NOT:    mul{{ }}
 ; CNT-LABEL: mul_pow2:
-; CNT-COUNT-1: jsr PC, __ashlhi3
 ; CNT-NOT:    jsr PC, __ashlhi3
 ; CNT-LABEL: mul_wide:
 ; CNT-COUNT-1: jsr PC, __mulsi3
@@ -1123,6 +1115,7 @@ define i32 @mul_ret32(i16 %a, i16 %b, i32 %c) nounwind {
 ; OBJ: 57 70 0d 00   mul #15, R1
 ; OBJ-NEXT: 5f 10 00 00   mov R1, @#0
 ; OBJ: <mul_pow2>:
-; OBJ: c9 15 03 00   mov #3, @R1
-; OBJ-NEXT: f7 09 00 00   jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __ashlhi3
+; OBJ: c0 0c        asl R0
+; OBJ-NEXT: c0 0c        asl R0
+; OBJ-NEXT: c0 0c        asl R0
+; OBJ-NEXT: 87 00        rts PC

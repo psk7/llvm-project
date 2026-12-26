@@ -25,8 +25,8 @@
 //     (InstrMapping CodeGenToMC: MOVB).
 //   * форма «регистр + общий операнд» (формат F3; E3.7): MUL_rr/MUL_ir →
 //     «mul <источник>,Rodd» — ведущий регистр (один MCOperand, биты 8-6)
-//     + GenOp источника (биты 5-0); общий хелпер AppendF3 (XOR_rr; далее
-//     ASH/ASHC — E3.12);
+//     + GenOp источника (биты 5-0); общий хелпер AppendF3 (XOR_rr; сдвиги
+//     ASH_ri/ASHC_ri — E3.10);
 //   * деление (E3.9): DIV_rr/DIV_ir → «div <источник>,Reven» — как полное
 //     произведение (чётный регистр пары-приёмника + GenOp источника);
 //     SXT_r → «sxt R» (однооперандная, приёмник — операнд 0). Формы строит
@@ -267,7 +267,7 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
   // операнд 0, какой смысл он ни имеет: у XOR это ИСТОЧНИК («xor Rsrc,Rdst»),
   // у MUL — ПРИЁМНИК («mul src,Rdst»). E3.7: хелпер введён для форм
   // умножения MUL_rr/MUL_ir (XOR_rr переведён на него); DIV_rr/DIV_ir (E3.9)
-  // идут теми же строками, что MUL_PAIR; ASH/ASHC — E3.12.
+  // и ASH_ri/ASHC_ri (E3.10) идут теми же строками, что MUL_PAIR.
   auto AppendF3 = [&OutMI, &AppendGenOpReg, &AppendGenOpImmOrSym](
                       const MachineOperand &RegMO, bool SrcIsImm,
                       const MachineOperand &SrcMO) {
@@ -334,6 +334,11 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
     break;
   }
 
+  // CLC_cg (E3.10) — «clc»: безоперандная (опкод уже поставлен таблицей
+  // CodeGenToMC; операндов нет).
+  if (MIOpc == PDP11::CLC_cg)
+    return;
+
   // Возврат: «RTS PC» — единственный операнд-регистр PC.
   if (MIOpc == PDP11::RET) {
     OutMI.addOperand(MCOperand::createReg(PDP11::R7));
@@ -393,6 +398,13 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
   case PDP11::ADC_r:
   case PDP11::SBC_r:
   case PDP11::TST_r:
+  // Сдвиги/вращения (E3.10, §8.1): однооперандные RMW ASL_r/ASR_r/ROL_r/
+  // ROR_r/CLRB_r — приёмник — операнд 0 (CLRB чистит младший байт).
+  case PDP11::ASL_r:
+  case PDP11::ASR_r:
+  case PDP11::ROL_r:
+  case PDP11::ROR_r:
+  case PDP11::CLRB_r:
   // SXT_r — «sxt R» (E3.9): приёмник — операнд 0.
   case PDP11::SXT_r:
     AppendGenOpReg(MI->getOperand(0));
@@ -473,6 +485,15 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
              MI->getOperand(MI->getNumExplicitOperands() - 1));
     return;
   }
+  // Сдвиги EIS (E3.10, §8.1): «ash #amt,R» / «ashc #amt,Rodd» — ведущий
+  // регистр-ПРИЁМНИК (def-операнд 0; связанный $src1 — тот же регистр, в
+  // MC не переносится), источник #amt — ПОСЛЕДНИЙ операнд MI.
+  case PDP11::ASH_ri:
+  case PDP11::ASHC_ri:
+    AppendF3(MI->getOperand(0),
+             /*SrcIsImm=*/true,
+             MI->getOperand(MI->getNumExplicitOperands() - 1));
+    return;
   case PDP11::MOV_ir:
   case PDP11::ADD_ir:
   case PDP11::SUB_ir:

@@ -61,8 +61,8 @@
 ; OBJ: <sel_vla>:
 ; OBJ:      c6 e5 08 00   sub #10, SP
 ; OBJ:      43 20         cmp R1, R3
-; OBJ-NEXT:   01 05         blt 436 <sel_vla+0x6a>
-; OBJ:      f7 09 00 00   jsr PC, 442
+; OBJ-NEXT:   01 05         blt 444 <sel_vla+0x70>
+; OBJ:      f7 09 00 00   jsr PC, 450
 ; OBJ:      c6 65 08 00   add #10, SP
 
 ; At -O0 there is no scheduler: every SELECT pseudo precedes its call sequence, and no block
@@ -71,23 +71,61 @@
 ; ADJCALLSTACKDOWN.
 ; MIR-NOT:   call-frame-size
 ; MIR-LABEL: name: sel_arg
-; MIR:       BRCC_rr 387, %0, %1, %bb.3, implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 394, %0, %1, %bb.3, implicit-def $psw, implicit $psw
 ; MIR:       %2:gr16alloc = PHI %0, %bb.3, %1, %bb.1
 ; MIR-NEXT:  ADJCALLSTACKDOWN 8, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
 ; MIR-LABEL: name: sel_two
 ; MIR:       %4:gr16alloc = PHI %0, %bb.3, %1, %bb.1
-; MIR-NEXT:  BRCC_rr 387, %2, %3, %bb.6, implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_rr 394, %2, %3, %bb.6, implicit-def $psw, implicit $psw
 ; MIR:       %5:gr16alloc = PHI %2, %bb.6, %3, %bb.4
 ; MIR-NEXT:  ADJCALLSTACKDOWN 10, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
 ; MIR-LABEL: name: sel_after
 ; MIR:       ADJCALLSTACKUP 8, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
 ; MIR-NEXT:  %4:gr16alloc = COPY $r0
-; MIR-NEXT:  BRCC_rr 387, %4, %1, %bb.3, implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_rr 394, %4, %1, %bb.3, implicit-def $psw, implicit $psw
 ; MIR-NOT:   call-frame-size
 ; MIR-LABEL: name: sel_vla
-; MIR:       %14:gr16alloc = PHI %11, %bb.3, %12, %bb.1
+; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; MIR-NEXT:  [[V3:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.2, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.2)
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.3, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.3)
+; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.4, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.4)
+; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
+; MIR-NEXT:  [[V6:%[0-9]+]]:gr16alloc = COPY $r6
+; MIR-NEXT:  MOV_im 1, [[V6]], 0, 3, implicit-def dead $psw :: (store (s16))
+; MIR-NEXT:  $r0 = COPY [[V4]]
+; MIR-NEXT:  CALL &__udivhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
+; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
+; MIR-NEXT:  [[V7:%[0-9]+]]:gr16alloc = COPY $r0
+; MIR-NEXT:  [[V8:%[0-9]+]]:gr16alloc = COPY $r6
+; MIR-NEXT:  [[V9:%[0-9]+]]:gr16alloc = SHL16 [[V7]], 1, implicit-def dead $psw
+; MIR-NEXT:  [[V10:%[0-9]+]]:gr16alloc = BIS_ir [[V9]], 2, implicit-def dead $psw
+; MIR-NEXT:  [[V11:%[0-9]+]]:gr16alloc = COPY $r6
+; MIR-NEXT:  [[V12:%[0-9]+]]:gr16alloc = SUB_rr [[V11]], killed [[V10]], implicit-def dead $psw
+; MIR-NEXT:  $r6 = COPY [[V12]]
+; MIR-NEXT:  MOV_mr 1, [[V12]], 0, [[V4]], implicit-def dead $psw :: (volatile store (s16) into %ir.v)
+; MIR-NEXT:  [[V13:%[0-9]+]]:gr16alloc = MOV_rm 1, [[V3]], 0, implicit-def dead $psw :: (volatile load (s16) from %ir.p)
+; MIR-NEXT:  [[V14:%[0-9]+]]:gr16alloc = MOV_rm 1, [[V2]], 0, implicit-def dead $psw :: (volatile load (s16) from %ir.q)
+; MIR-NEXT:  [[V15:%[0-9]+]]:gr16alloc = MOV_rm 1, [[V1]], 0, implicit-def dead $psw :: (volatile load (s16) from %ir.r)
+; MIR-NEXT:  BRCC_rr 394, [[V0]], [[V5]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      [[V16:%[0-9]+]]:gr16alloc = PHI [[V13]], %bb.{{[0-9]+}}, [[V14]], %bb.{{[0-9]+}}
 ; MIR-NEXT:  ADJCALLSTACKDOWN 8, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NOT:   call-frame-size
+; MIR-NEXT:  [[V17:%[0-9]+]]:gr16alloc = COPY $r6
+; MIR-NEXT:  MOV_mr 6, [[V17]], 6, killed [[V15]], implicit-def dead $psw :: (store (s16))
+; MIR-NEXT:  MOV_im 6, [[V17]], 4, 0, implicit-def dead $psw :: (store (s16))
+; MIR-NEXT:  MOV_im 6, [[V17]], 2, 0, implicit-def dead $psw :: (store (s16))
+; MIR-NEXT:  MOV_im 1, [[V17]], 0, 0, implicit-def dead $psw :: (store (s16))
+; MIR-NEXT:  $r0 = COPY [[V16]]
+; MIR-NEXT:  CALL @g5, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
+; MIR-NEXT:  ADJCALLSTACKUP 8, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
+; MIR-NEXT:  [[V18:%[0-9]+]]:gr16alloc = COPY $r0
+; MIR-NEXT:  [[V19:%[0-9]+]]:gr16alloc = ADD_rr [[V18]], [[V13]], implicit-def dead $psw
+; MIR-NEXT:  [[V20:%[0-9]+]]:gr16alloc = ADD_rr [[V19]], [[V14]], implicit-def dead $psw
+; MIR-NEXT:  $r6 = COPY [[V8]]
+; MIR-NEXT:  $r0 = COPY [[V20]]
+; MIR-NEXT:  RET implicit $r0
+; MIR:      BR_cg %bb.{{[0-9]+}}
 
 ; At -O2 the diamonds of sel_arg, of the SECOND select of sel_two and of sel_vla lie inside
 ; call sequences: ADJCALLSTACKDOWN stays in the head block, the three new blocks are entered
@@ -96,7 +134,7 @@
 ; (Outside {{ }} FileCheck matches the text literally -- the parentheses are not a regex.)
 ; MIROPT-LABEL: name: sel_arg
 ; MIROPT:       ADJCALLSTACKDOWN 8, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIROPT:       BRCC_rr 387, %0, %2, %bb.3, implicit-def $psw, implicit $psw
+; MIROPT:       BRCC_rr 394, %0, %2, %bb.3, implicit-def $psw, implicit $psw
 ; MIROPT:       bb.1 (%ir-block.0, call-frame-size 8):
 ; MIROPT-NEXT:   successors: %bb.2(0x80000000)
 ; MIROPT:       bb.2 (%ir-block.0, call-frame-size 8):
@@ -110,7 +148,7 @@
 ; MIROPT:       bb.2 (%ir-block.0):
 ; MIROPT:         %3:gr16alloc = PHI %2, %bb.3, %1, %bb.1
 ; MIROPT-NEXT:    ADJCALLSTACKDOWN 10, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIROPT:       BRCC_rr 387, %0, %5, %bb.6, implicit-def $psw, implicit $psw
+; MIROPT:       BRCC_rr 394, %0, %5, %bb.6, implicit-def $psw, implicit $psw
 ; MIROPT:       bb.4 (%ir-block.0, call-frame-size 10):
 ; MIROPT:       bb.5 (%ir-block.0, call-frame-size 10):
 ; MIROPT:         %6:gr16alloc = PHI %0, %bb.6, %5, %bb.4
@@ -122,18 +160,50 @@
 ; MIROPT-LABEL: name: sel_after
 ; MIROPT:       ADJCALLSTACKUP 8, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
 ; MIROPT-NEXT:  %3:gr16alloc = COPY $r0
-; MIROPT:       BRCC_rr 387, %3, %4, %bb.3, implicit-def $psw, implicit $psw
+; MIROPT:       BRCC_rr 394, %3, %4, %bb.3, implicit-def $psw, implicit $psw
 ; MIROPT-NOT:   call-frame-size
 ; MIROPT-LABEL: name: sel_vla
-; MIROPT:       ADJCALLSTACKDOWN 8, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIROPT:       BRCC_rr 387, %0, killed %14, %bb.3, implicit-def $psw, implicit $psw
-; MIROPT:       bb.1 (%ir-block.0, call-frame-size 8):
-; MIROPT:       bb.2 (%ir-block.0, call-frame-size 8):
-; MIROPT:         %15:gr16alloc = PHI %8, %bb.3, %10, %bb.1
-; MIROPT-NEXT:    $r0 = COPY %15
-; MIROPT-NEXT:    CALL @g5, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIROPT-NEXT:    ADJCALLSTACKUP 8, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIROPT:       bb.3 (%ir-block.0, call-frame-size 8):
+; MIROPT:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
+; MIROPT-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
+; MIROPT-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
+; MIROPT-NEXT:  MOV_im 1, [[V1]], 0, 3, implicit-def dead $psw :: (store (s16))
+; MIROPT-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.3, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.3)
+; MIROPT-NEXT:  $r0 = COPY [[V2]]
+; MIROPT-NEXT:  CALL &__udivhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
+; MIROPT-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
+; MIROPT-NEXT:  [[V3:%[0-9]+]]:gr16alloc = COPY $r0
+; MIROPT-NEXT:  [[V4:%[0-9]+]]:gr16alloc = SHL16 [[V3]], 1, implicit-def dead $psw
+; MIROPT-NEXT:  [[V5:%[0-9]+]]:gr16alloc = BIS_ir [[V4]], 2, implicit-def dead $psw
+; MIROPT-NEXT:  [[V6:%[0-9]+]]:gr16alloc = COPY $r6
+; MIROPT-NEXT:  [[V7:%[0-9]+]]:gr16alloc = COPY $r6
+; MIROPT-NEXT:  [[V8:%[0-9]+]]:gr16alloc = SUB_rr [[V7]], killed [[V5]], implicit-def dead $psw
+; MIROPT-NEXT:  $r6 = COPY [[V8]]
+; MIROPT-NEXT:  MOV_mr 1, [[V8]], 0, [[V2]], implicit-def dead $psw :: (volatile store (s16) into %ir.v)
+; MIROPT-NEXT:  [[V9:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.2, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.2)
+; MIROPT-NEXT:  [[V10:%[0-9]+]]:gr16alloc = MOV_rm 1, killed [[V9]], 0, implicit-def dead $psw :: (volatile load (s16) from %ir.p)
+; MIROPT-NEXT:  [[V11:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; MIROPT-NEXT:  [[V12:%[0-9]+]]:gr16alloc = MOV_rm 1, killed [[V11]], 0, implicit-def dead $psw :: (volatile load (s16) from %ir.q)
+; MIROPT-NEXT:  [[V13:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; MIROPT-NEXT:  [[V14:%[0-9]+]]:gr16alloc = MOV_rm 1, killed [[V13]], 0, implicit-def dead $psw :: (volatile load (s16) from %ir.r)
+; MIROPT-NEXT:  ADJCALLSTACKDOWN 8, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
+; MIROPT-NEXT:  [[V15:%[0-9]+]]:gr16alloc = COPY $r6
+; MIROPT-NEXT:  MOV_mr 6, [[V15]], 6, killed [[V14]], implicit-def dead $psw :: (store (s16))
+; MIROPT-NEXT:  MOV_im 6, [[V15]], 4, 0, implicit-def dead $psw :: (store (s16))
+; MIROPT-NEXT:  MOV_im 6, [[V15]], 2, 0, implicit-def dead $psw :: (store (s16))
+; MIROPT-NEXT:  MOV_im 1, [[V15]], 0, 0, implicit-def dead $psw :: (store (s16))
+; MIROPT-NEXT:  [[V16:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.4, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.4)
+; MIROPT-NEXT:  BRCC_rr 394, [[V0]], killed [[V16]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIROPT:      [[V17:%[0-9]+]]:gr16alloc = PHI [[V10]], %bb.{{[0-9]+}}, [[V12]], %bb.{{[0-9]+}}
+; MIROPT-NEXT:  $r0 = COPY [[V17]]
+; MIROPT-NEXT:  CALL @g5, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
+; MIROPT-NEXT:  ADJCALLSTACKUP 8, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
+; MIROPT-NEXT:  [[V18:%[0-9]+]]:gr16alloc = COPY $r0
+; MIROPT-NEXT:  [[V19:%[0-9]+]]:gr16alloc = ADD_rr [[V18]], [[V10]], implicit-def dead $psw
+; MIROPT-NEXT:  [[V20:%[0-9]+]]:gr16alloc = ADD_rr [[V19]], [[V12]], implicit-def dead $psw
+; MIROPT-NEXT:  $r6 = COPY [[V6]]
+; MIROPT-NEXT:  $r0 = COPY [[V20]]
+; MIROPT-NEXT:  RET implicit $r0
+; MIROPT:      BR_cg %bb.{{[0-9]+}}
 
 target datalayout = "e-m:e-p:16:16-i1:8-i8:8-i16:16-i32:16-i64:16-f32:16-f64:16-a:8-n16-S16"
 
@@ -370,49 +440,51 @@ define i16 @sel_vla(i16 %a, i16 %b, i16 %n, ptr %p, ptr %q, ptr %r) nounwind {
 ; CHECK-NEXT:    mov R3, -(SP)
 ; CHECK-NEXT:    mov R4, -(SP)
 ; CHECK-NEXT:    sub #20, SP
-; CHECK-NEXT:    mov R0, -20(R5) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, -20(R5)                         ; 2-byte Folded Spill
 ; CHECK-NEXT:    mov 14(R5), R2
 ; CHECK-NEXT:    mov 12(R5), R3
 ; CHECK-NEXT:    mov 10(R5), R4
 ; CHECK-NEXT:    mov 6(R5), R0
-; CHECK-NEXT:    mov R0, -24(R5) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, -24(R5)                         ; 2-byte Folded Spill
 ; CHECK-NEXT:    mov 4(R5), R1
-; CHECK-NEXT:    mov R1, -22(R5) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R1, -22(R5)                         ; 2-byte Folded Spill
 ; CHECK-NEXT:    tst -(SP)
 ; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #1, @R1
-; CHECK-NEXT:    jsr PC, __ashlhi3
+; CHECK-NEXT:    mov #3, @R1
+; CHECK-NEXT:    jsr PC, __udivhi3
 ; CHECK-NEXT:    tst (SP)+
+; CHECK-NEXT:    mov SP, R1
+; CHECK-NEXT:    mov R1, -26(R5)                         ; 2-byte Folded Spill
 ; CHECK-NEXT:    mov R0, R1
-; CHECK-NEXT:    mov SP, R0
-; CHECK-NEXT:    mov R0, -26(R5) ; 2-byte Folded Spill
+; CHECK-NEXT:    asl R1
+; CHECK-NEXT:    bis #2, R1
 ; CHECK-NEXT:    mov SP, R0
 ; CHECK-NEXT:    sub R1, R0
-; CHECK-NEXT:    mov -24(R5), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov -24(R5), R1                         ; 2-byte Folded Reload
 ; CHECK-NEXT:    mov R0, SP
 ; CHECK-NEXT:    mov R1, @R0
-; CHECK-NEXT:    mov -22(R5), R1 ; 2-byte Folded Reload
-; CHECK-NEXT:    mov -20(R5), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov -22(R5), R1                         ; 2-byte Folded Reload
+; CHECK-NEXT:    mov -20(R5), R0                         ; 2-byte Folded Reload
 ; CHECK-NEXT:    mov @R4, R4
-; CHECK-NEXT:    mov R4, -16(R5) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R4, -16(R5)                         ; 2-byte Folded Spill
 ; CHECK-NEXT:    mov @R3, R3
-; CHECK-NEXT:    mov R3, -14(R5) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R3, -14(R5)                         ; 2-byte Folded Spill
 ; CHECK-NEXT:    mov @R2, R2
-; CHECK-NEXT:    mov R2, -12(R5) ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R2, -12(R5)                         ; 2-byte Folded Spill
 ; CHECK-NEXT:    cmp R0, R1
 ; CHECK-NEXT:    blt .LBB3_3
-; CHECK-NEXT:  ; %bb.1:
-; CHECK-NEXT:    mov -14(R5), R0 ; 2-byte Folded Reload
-; CHECK-NEXT:    mov R0, -30(R5) ; 2-byte Folded Spill
-; CHECK-NEXT:  .LBB3_2:
-; CHECK-NEXT:    mov -14(R5), R2 ; 2-byte Folded Reload
-; CHECK-NEXT:    mov -16(R5), R3 ; 2-byte Folded Reload
-; CHECK-NEXT:    mov -12(R5), R1 ; 2-byte Folded Reload
-; CHECK-NEXT:    mov -30(R5), R0 ; 2-byte Folded Reload
+; CHECK-NEXT:       ; %bb.1:
+; CHECK-NEXT:    mov -14(R5), R0                         ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, -30(R5)                         ; 2-byte Folded Spill
+; CHECK-NEXT: .LBB3_2:
+; CHECK-NEXT:    mov -14(R5), R2                         ; 2-byte Folded Reload
+; CHECK-NEXT:    mov -16(R5), R3                         ; 2-byte Folded Reload
+; CHECK-NEXT:    mov -12(R5), R1                         ; 2-byte Folded Reload
+; CHECK-NEXT:    mov -30(R5), R0                         ; 2-byte Folded Reload
 ; CHECK-NEXT:    sub #10, SP
 ; CHECK-NEXT:    mov SP, R4
 ; CHECK-NEXT:    mov R1, 6(R4)
-; CHECK-NEXT:    mov -26(R5), R1 ; 2-byte Folded Reload
+; CHECK-NEXT:    mov -26(R5), R1                         ; 2-byte Folded Reload
 ; CHECK-NEXT:    mov #0, 4(R4)
 ; CHECK-NEXT:    mov #0, 2(R4)
 ; CHECK-NEXT:    mov #0, @R4
@@ -429,9 +501,9 @@ define i16 @sel_vla(i16 %a, i16 %b, i16 %n, ptr %p, ptr %q, ptr %r) nounwind {
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    mov (SP)+, R5
 ; CHECK-NEXT:    rts PC
-; CHECK-NEXT:  .LBB3_3:
-; CHECK-NEXT:    mov -16(R5), R0 ; 2-byte Folded Reload
-; CHECK-NEXT:    mov R0, -30(R5) ; 2-byte Folded Spill
+; CHECK-NEXT: .LBB3_3:
+; CHECK-NEXT:    mov -16(R5), R0                         ; 2-byte Folded Reload
+; CHECK-NEXT:    mov R0, -30(R5)                         ; 2-byte Folded Spill
 ; CHECK-NEXT:    br .LBB3_2
 ;
 ; OPT-LABEL: sel_vla:
@@ -446,13 +518,15 @@ define i16 @sel_vla(i16 %a, i16 %b, i16 %n, ptr %p, ptr %q, ptr %r) nounwind {
 ; OPT-NEXT:    mov R0, R1
 ; OPT-NEXT:    tst -(SP)
 ; OPT-NEXT:    mov SP, R0
-; OPT-NEXT:    mov #1, @R0
+; OPT-NEXT:    mov #3, @R0
 ; OPT-NEXT:    mov 6(R5), R2
 ; OPT-NEXT:    mov R2, R0
-; OPT-NEXT:    jsr PC, __ashlhi3
+; OPT-NEXT:    jsr PC, __udivhi3
 ; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    asl R0
+; OPT-NEXT:    bis #2, R0
 ; OPT-NEXT:    mov SP, R3
-; OPT-NEXT:    mov R3, -12(R5) ; 2-byte Folded Spill
+; OPT-NEXT:    mov R3, -12(R5)                         ; 2-byte Folded Spill
 ; OPT-NEXT:    mov SP, R4
 ; OPT-NEXT:    sub R0, R4
 ; OPT-NEXT:    mov R4, SP
@@ -473,14 +547,14 @@ define i16 @sel_vla(i16 %a, i16 %b, i16 %n, ptr %p, ptr %q, ptr %r) nounwind {
 ; OPT-NEXT:    mov R2, R0
 ; OPT-NEXT:    cmp R1, R3
 ; OPT-NEXT:    blt .LBB3_2
-; OPT-NEXT:  ; %bb.1:
+; OPT-NEXT:       ; %bb.1:
 ; OPT-NEXT:    mov R4, R0
-; OPT-NEXT:  .LBB3_2:
+; OPT-NEXT: .LBB3_2:
 ; OPT-NEXT:    jsr PC, g5
 ; OPT-NEXT:    add #10, SP
 ; OPT-NEXT:    add R2, R0
 ; OPT-NEXT:    add R4, R0
-; OPT-NEXT:    mov -12(R5), R1 ; 2-byte Folded Reload
+; OPT-NEXT:    mov -12(R5), R1                         ; 2-byte Folded Reload
 ; OPT-NEXT:    mov R1, SP
 ; OPT-NEXT:    mov R5, SP
 ; OPT-NEXT:    sub #10, SP
@@ -491,7 +565,12 @@ define i16 @sel_vla(i16 %a, i16 %b, i16 %n, ptr %p, ptr %q, ptr %r) nounwind {
 ; OPT-NEXT:    mov (SP)+, R5
 ; OPT-NEXT:    rts PC
   %sp = call ptr @llvm.stacksave()
-  %v = alloca i16, i16 %n
+  ; E3.10/D6: счётчик VLA — «(n udiv 3) | 1» (udiv — libcall на ЛЮБОМ CPU):
+  ; размер alloca снова зависит от libcall'а («n << 1» стал командой asl);
+  ; результат от счётчика не зависит.
+  %d3 = udiv i16 %n, 3
+  %m = or i16 %d3, 1
+  %v = alloca i16, i16 %m
   store volatile i16 %n, ptr %v
   %x = load volatile i16, ptr %p
   %y = load volatile i16, ptr %q

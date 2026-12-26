@@ -24,7 +24,10 @@
 //   * деление со знаком (E3.9: псевдо DIVMOD_rr/ir, результат — пара
 //     GR32Pair) — раскрывается в expandPostRAPseudo в «MOV делимое,Rodd; SXT
 //     Reven; DIV src,Reven»: цепочка MOV → SXT по флагу N неразделима
-//     именно после регаллокации.
+//     именно после регаллокации;
+//   * сдвиги i16 на константу (E3.10, §8.1: псевдо SHL16/SRA16/SRL16) —
+//     раскрываются там же по таблице §8.1, целиком на месте приёмника
+//     (цепочки по флагам N/C: «tst; sxt», «clc; ror», «asl; adc»).
 //
 // Ветви (§12) анализируются по опкодам. РЕШЕНИЕ E2.3 (зафиксировано в
 // PDP11.md §20): машинные ветви — CodeGen-only опкоды (BR_cg/Bcc_cg с
@@ -254,6 +257,211 @@ void PDP11InstrInfo::loadRegFromStackSlot(
       .setMIFlag(Flags);
 }
 
+//===----------------------------------------------------------------------===//
+// Сдвиги i16 на константу (E3.10, §8.1): раскрытие псевдо SHL16/SRA16/SRL16
+//===----------------------------------------------------------------------===//
+//
+// Таблица §8.1 (последовательности — emitShiftSeq; каждая из них
+// проверена исполнением на симуляторе до включения в компилятор):
+// 1..3 — повторы («asl»/«asr», srl —
+// «clc; ror»); 8 — «swab» + хвост («clrb» / «movb R,R» / «bic #177400»);
+// 9..11 — то же + (n−8) повторов; 15 — «ror; ror; bic #77777» / «tst;
+// sxt» / «rol; rol; bic #177776»; при +eis 4..7 и 9..14 — «ash #±n»
+// (srl — затем «bic #<старшие n бит>»: маска ПОСЛЕ ash, бит 15 — часть
+// результата). Без EIS класс цикла (4..7, 12..14) — libcall в DAG
+// (SOB-циклы — E3.11). Все инструкции — на месте приёмника: def+use
+// одного ФИЗИЧЕСКОГО регистра (ties ставит addOperand по дескриптору);
+// «tst; sxt» (sra #15) читает источник и пишет приёмник БЕЗ копии —
+// цепочка по N неразделима только здесь, после регаллокации.
+namespace {
+
+// Класс последовательности раскрытия (класс цикла без EIS — libcall в DAG).
+enum ShiftSeqKind {
+  kShiftClr,       // n >= 16: poison — «clr dst»
+  kShiftAsh,       // 4..7, 12..14 (EIS): «ash #±n» (+ маска для srl)
+  kShiftRep,       // 1..3: повторы однооперандных
+  kShiftSwab,      // 8: «swab» + хвост
+  kShiftSwabRep,   // 9..11: «swab» + повторы
+  kShiftSpecial15  // 15: «ror;ror;bic» / «tst;sxt» / «rol;rol;bic»
+};
+
+// EIS: класс ash — 4..7 И 9..14 (§8.1: один «ash #±n» короче «swab» +
+// повторов); 8 — всегда «swab»; 9..11 без EIS — «swab» + повторы.
+ShiftSeqKind getShiftSeqKind(unsigned N, bool EIS) {
+  if (N >= 16)
+    return kShiftClr;
+  if (EIS && ((N >= 4 && N <= 7) || (N >= 9 && N <= 14)))
+    return kShiftAsh;
+  if (N <= 3)
+    return kShiftRep;
+  if (N == 8)
+    return kShiftSwab;
+  if (N <= 11)
+    return kShiftSwabRep;
+  return kShiftSpecial15;          // N == 15
+}
+
+// Число команд и доп. слов раскрытия (без «mov dst,src»; размер =
+// 2×(команды + доп. слова) + 2 при dst != src, кроме sra #15).
+void countShiftSeq(unsigned Opc, unsigned N, bool EIS, unsigned &Insns,
+                   unsigned &Words) {
+  const bool IsSRA = Opc == PDP11::SRA16;
+  const bool IsSRL = Opc == PDP11::SRL16;
+  Insns = Words = 0;
+  switch (getShiftSeqKind(N, EIS)) {
+  case kShiftClr:
+    Insns = 1;                     // «clr dst»
+    return;
+  case kShiftAsh:
+    Insns = IsSRL ? 2 : 1;         // «ash #±n» (+ «bic» для srl)
+    Words = IsSRL ? 2 : 1;        // доп. слово счётчика (+ маска)
+    return;
+  case kShiftRep:
+    Insns = IsSRL ? 2 * N : N;     // srl: («clc; ror»)×N
+    return;
+  case kShiftSwab:
+  case kShiftSwabRep: {
+    const unsigned Rep = N >= 9 ? N - 8 : 0;   // повторы после «swab»
+    Insns = 2 + (IsSRL ? 2 * Rep : Rep);
+    Words = IsSRL ? 1 : 0;        // «bic #177400» — с доп. словом
+    return;
+  }
+  case kShiftSpecial15:
+    if (IsSRA) {                   // «tst src; sxt dst»
+      Insns = 2;
+      return;
+    }
+    Insns = 3;                     // «ror; ror; bic» / «rol; rol; bic»
+    Words = 1;
+    return;
+  }
+}
+
+// Размер раскрытия псевдо SHL16/SRA16/SRL16 (§6.2). Запрашивается только
+// ПОСЛЕ раскрытия — здесь защитно, как у DIVMOD.
+unsigned getShiftExpandSize(const MachineInstr &MI) {
+  const unsigned N = MI.getOperand(2).getImm();
+  const bool EIS =
+      MI.getParent()->getParent()->getSubtarget<PDP11Subtarget>().hasEIS();
+  unsigned Insns, Words;
+  countShiftSeq(MI.getOpcode(), N, EIS, Insns, Words);
+  unsigned Size = 2 * (Insns + Words);
+  // «sra #15» читает источник («tst») и пишет приёмник («sxt») — без копии.
+  const bool NoCopy = MI.getOpcode() == PDP11::SRA16 && N == 15;
+  if (!NoCopy && MI.getOperand(0).getReg() != MI.getOperand(1).getReg())
+    Size += 2;                     // «mov dst,src»
+  return Size;
+}
+
+// Раскрытие псевдо SHL16/SRA16/SRL16: последовательность §8.1 на месте
+// приёмника Dst (dst != src — с «mov dst,src»; SrcKill — флаг источника
+// псевдо). Каждый RMW — «def Dst + use Dst» (ties ставит addOperand по
+// дескриптору), immediates — addImm.
+void emitShiftSeq(const PDP11InstrInfo &TII, MachineBasicBlock &MBB,
+                  MachineInstr &MI, unsigned Opc, unsigned N, bool EIS,
+                  Register Dst, Register Src, bool SrcKill) {
+  const DebugLoc DL = MI.getDebugLoc();
+  const bool IsSHL = Opc == PDP11::SHL16;
+  const bool IsSRA = Opc == PDP11::SRA16;
+  assert(Opc == PDP11::SHL16 || Opc == PDP11::SRA16 || Opc == PDP11::SRL16);
+  // Класс цикла (4..7, 12..14) — только с EIS: без него DAG lowering
+  // оставляет libcall до E3.11 (LowerShift); сюда не доходит.
+  if (!EIS && ((N >= 4 && N <= 7) || (N >= 12 && N <= 14)))
+    report_fatal_error("PDP11: класс цикла сдвига без EIS (libcall — E3.11)");
+  // «sra #15» — расширение знака: «tst src; sxt dst»; tst читает источник,
+  // копия не нужна. НИКАКИХ копий между tst и sxt — поэтому раскрытие
+  // после регаллокации.
+  if (IsSRA && N == 15) {
+    BuildMI(MBB, MI, DL, TII.get(PDP11::TST_r)).addReg(Src);
+    BuildMI(MBB, MI, DL, TII.get(PDP11::SXT_r))
+        .addReg(Dst, RegState::Define);
+    return;
+  }
+  // poison (n >= 16): «clr dst», источник не читается.
+  if (N >= 16) {
+    BuildMI(MBB, MI, DL, TII.get(PDP11::CLR_r))
+        .addReg(Dst, RegState::Define);
+    return;
+  }
+  // Всё раскрытие — на месте приёмника; dst != src — «mov dst,src».
+  if (Dst != Src)
+    BuildMI(MBB, MI, DL, TII.get(PDP11::MOV_rr))
+        .addReg(Dst, RegState::Define)
+        .addReg(Src, getKillRegState(SrcKill));
+  auto One = [&](unsigned RmwOpc) {  // однооперандная RMW на Dst
+    BuildMI(MBB, MI, DL, TII.get(RmwOpc))
+        .addReg(Dst, RegState::Define)
+        .addReg(Dst);
+  };
+  auto Bic = [&](int64_t Mask) {    // «bic #mask,dst» (доп. слово)
+    BuildMI(MBB, MI, DL, TII.get(PDP11::BIC_ir))
+        .addReg(Dst, RegState::Define)
+        .addReg(Dst)
+        .addImm(Mask);
+  };
+  auto Clc = [&]() { BuildMI(MBB, MI, DL, TII.get(PDP11::CLC_cg)); };
+  switch (getShiftSeqKind(N, EIS)) {
+  case kShiftAsh:                   // «ash #±n» (+ маска для srl)
+    BuildMI(MBB, MI, DL, TII.get(PDP11::ASH_ri))
+        .addReg(Dst, RegState::Define)
+        .addReg(Dst)
+        .addImm(IsSHL ? int64_t(N) : -int64_t(N));
+    if (!IsSHL && !IsSRA)           // srl: старшие n бит — в ноль
+      Bic(int64_t((0xFFFFu << (16 - N)) & 0xFFFFu));
+    return;
+  case kShiftRep:
+    for (unsigned i = 0; i < N; ++i) {
+      if (IsSRA)
+        One(PDP11::ASR_r);
+      else if (IsSHL)
+        One(PDP11::ASL_r);
+      else {
+        Clc();
+        One(PDP11::ROR_r);
+      }
+    }
+    return;
+  case kShiftSwab:
+  case kShiftSwabRep:
+    One(PDP11::SWAB_r);             // старший байт x — в младшем байте Dst
+    if (IsSHL)                      // «clrb»: бывший старший байт — в ноль
+      One(PDP11::CLRB_r);
+    else if (IsSRA)                 // «movb R,R»: знак байта — в слово
+      BuildMI(MBB, MI, DL, TII.get(PDP11::MOVB_rr))
+          .addReg(Dst, RegState::Define)
+          .addReg(Dst);
+    else                            // «bic #177400»: старший байт — в ноль
+      Bic(0177400);
+    for (unsigned i = 8; i < N; ++i) {
+      if (IsSRA)
+        One(PDP11::ASR_r);
+      else if (IsSHL)
+        One(PDP11::ASL_r);
+      else {
+        Clc();
+        One(PDP11::ROR_r);
+      }
+    }
+    return;
+  case kShiftSpecial15:
+    if (IsSHL) {                    // «ror; ror; bic #77777»: бит 0 — в 15
+      One(PDP11::ROR_r);
+      One(PDP11::ROR_r);
+      Bic(077777);
+    } else {                        // srl: «rol; rol; bic #177776»
+      One(PDP11::ROL_r);
+      One(PDP11::ROL_r);
+      Bic(0177776);
+    }
+    return;
+  case kShiftClr:
+    break;                          // раскрыто выше («clr dst»)
+  }
+  llvm_unreachable("PDP11: неизвестный класс последовательности сдвига");
+}
+
+} // end anonymous namespace
+
 // Раскрытие псевдоинструкций спилов пар (E3.8) — после регаллокации, когда
 // пара уже физическая: два MOV_mr / MOV_rm по словам объекта 4 байта
 // (little-endian: младшее слово — sub_lo, нечётный регистр — в начале
@@ -272,8 +480,23 @@ void PDP11InstrInfo::loadRegFromStackSlot(
 // регистр пары (sub_hi), остаток — нечётный (sub_lo); туда же раскрытие
 // заносит делимое. Флаги: MOV_rr и SXT_r читают/ставят PSW, DIV_rr/ir
 // ставит; CodeGen флаги DIV не читает (потребитель ставит их сам).
+// Сдвиги i16 на константу (E3.10, §8.1) — псевдо SHL16/SRA16/SRL16: тоже
+// после регаллокации, последовательность целиком на месте приёмника (ни
+// копий, ни спиллов внутри; sra #15 — та же цепочка по N: «tst src; sxt
+// dst», без «mov dst,src»).
 bool PDP11InstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
   const unsigned Opc = MI.getOpcode();
+  // Сдвиги i16 на константу (E3.10, §8.1): последовательность таблицы — на
+  // месте приёмника (dst != src — с «mov dst,src»; sra #15 — «tst; sxt»).
+  if (Opc == PDP11::SHL16 || Opc == PDP11::SRA16 || Opc == PDP11::SRL16) {
+    MachineBasicBlock &MBB = *MI.getParent();
+    const bool EIS = MBB.getParent()->getSubtarget<PDP11Subtarget>().hasEIS();
+    emitShiftSeq(*this, MBB, MI, Opc, MI.getOperand(2).getImm(), EIS,
+                 MI.getOperand(0).getReg(), MI.getOperand(1).getReg(),
+                 MI.getOperand(1).isKill());
+    MI.eraseFromParent();
+    return true;
+  }
   if (Opc == PDP11::DIVMOD_rr || Opc == PDP11::DIVMOD_ir) {
     MachineBasicBlock &MBB = *MI.getParent();
     const DebugLoc DL = MI.getDebugLoc();
@@ -450,6 +673,12 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   //   * ir — 2 слова (доп. слово #imm у источника);
   //   * ADJCALLSTACK — псевдо (0; PEI удаляет/раскрывает).
   switch (MI.getOpcode()) {
+  // Сдвиги (E3.10): размер раскрытия по таблице §8.1 (запрашивается только
+  // ПОСЛЕ раскрытия — здесь защитно, как у DIVMOD).
+  case PDP11::SHL16:
+  case PDP11::SRA16:
+  case PDP11::SRL16:
+    return getShiftExpandSize(MI);
   // Деление (E3.9): псевдо DIVMOD — размер раскрытия «MOV_rr (2) + SXT_r
   // (2) + DIV_rr (2) / DIV_ir (4, с доп. словом источника)».
   case PDP11::DIVMOD_rr:
@@ -511,6 +740,14 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case PDP11::MUL_PAIR_rr:
   // DIV_rr — «div Rsrc,Reven» (E3.9): без доп. слов.
   case PDP11::DIV_rr:
+  // Сдвиги/вращения (E3.10, §8.1): однооперандные RMW-формы и «clc» —
+  // слово, без доп. слов.
+  case PDP11::ASL_r:
+  case PDP11::ASR_r:
+  case PDP11::ROL_r:
+  case PDP11::ROR_r:
+  case PDP11::CLRB_r:
+  case PDP11::CLC_cg:
   // SXT_r — «sxt R» (E3.9): однооперандная.
   case PDP11::SXT_r:
   case PDP11::CMP_rr:
@@ -539,6 +776,10 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case PDP11::MUL_PAIR_ir:
   // DIV_ir — «div #imm,Reven» (E3.9): доп. слово источника.
   case PDP11::DIV_ir:
+  // ASH_ri/ASHC_ri — «ash #amt,R» / «ashc #amt,Rodd» (E3.10): доп. слово
+  // счётчика.
+  case PDP11::ASH_ri:
+  case PDP11::ASHC_ri:
   // Подстройка SP пролога/эпилога (E2.4, §7.3): «SUB/ADD #n,SP» —
   // доп. слово у непосредственного источника.
   case PDP11::SUBSP_i:
