@@ -106,6 +106,21 @@ public:
     return TLInfo.get();
   }
 
+  /// Цикл SOB или libcall в функции с minsize (E3.11, §8.1 п.1): libcall
+  /// выбирается, только если он короче цикла. Оценки в словах без учёта
+  /// сохранения счётчика (CSR): libcall — 7 (величина-константа: «tst
+  /// -(SP); mov SP,R1; mov n,@R1; jsr; tst (SP)+») / 6 (величина-регистр);
+  /// цикл — по shiftLoopWords (PDP11ISelLowering.cpp): инициализация +
+  /// проверка нуля + тело + sob. При текущем ABI (второй аргумент libcall'а
+  /// — стек) libcall не короче цикла никогда; оценка оставлена по §8.1 —
+  /// при смене ABI решение перевернётся без правки lowering.
+  static constexpr unsigned ShiftLibcallWordsConst = 7;
+  static constexpr unsigned ShiftLibcallWordsReg = 6;
+  static bool preferShiftLibcallForSize(unsigned LoopWords,
+                                        unsigned LibcallWords) {
+    return LibcallWords < LoopWords;
+  }
+
   const SelectionDAGTargetInfo *getSelectionDAGInfo() const override {
     return TSInfo.get();
   }

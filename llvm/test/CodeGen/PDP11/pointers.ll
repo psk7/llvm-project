@@ -67,6 +67,23 @@ define ptr @gepconst(ptr %x) nounwind {
   ret ptr %q
 }
 
+; GEP с переменным индексом (E3.11, §4.3): «i << 1» — сдвиг на КОНСТАНТУ 1,
+; с E3.10 это команда «asl» (переменный сдвиг — с E3.11 цикл SOB, сюда не
+; относится; до E3.10 был libcall __ashlhi3), затем «add»; индекс — второй
+; аргумент (стек).
+; CHECK-LABEL: gepvar:
+; CHECK:      mov 4(SP), R1
+; CHECK-NEXT: asl R1
+; CHECK-NEXT: add R1, R0
+; OPT-LABEL: gepvar:
+; OPT:      mov 4(SP), R1
+; OPT-NEXT: asl R1
+; OPT-NEXT: add R1, R0
+define ptr @gepvar(ptr %x, i16 %i) nounwind {
+  %q = getelementptr inbounds i16, ptr %x, i16 %i
+  ret ptr %q
+}
+
 ; Адрес глобала — «mov #g, R0» с релокацией.
 ; CHECK-LABEL: retglobal:
 ; CHECK:      mov #g, R0
@@ -130,6 +147,10 @@ define i16 @neg(ptr %x) nounwind {
 ; 00 1c fc ff (objdump: 177774(R0)).
 ; OBJ: <gepconst>:
 ; OBJ: c0 65 06 00   add #6, R0
+; OBJ: <gepvar>:
+; OBJ: 81 1d 04 00   mov 4(SP), R1
+; OBJ-NEXT: c1 0c         asl R1
+; OBJ-NEXT: 40 60         add R1, R0
 ; OBJ: <retglobal>:
 ; OBJ: c0 15 00 00   mov #0, R0
 ; OBJ-NEXT: R_PDP11_16 g

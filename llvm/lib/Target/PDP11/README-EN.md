@@ -45,10 +45,17 @@ register, the remainder in the odd one; udiv/urem -- always
 libcalls; the lever isIntDivCheap(i16, i1) + the target SREM
 combine), E3.9b (the fix of the VLA + call frames miscompile: a libcall
 of a pure node and every SP access of the body are chain-ordered at the
-SDAG level) and E3.10 (the shifts and the rotations i16 by a constant:
+SDAG level), E3.10 (the shifts and the rotations i16 by a constant:
 the table of `PDP11.md` sec. 8.1 -- one pseudo per operation, the shifts
 expanded after regalloc, the rotations by a custom inserter; the
-rotation crash "Cannot select: i16 = rotl" fixed) are done, the
+rotation crash "Cannot select: i16 = rotl" fixed) and E3.11 (the SOB
+loops: the shifts/rotations i16 by a variable amount and by the
+constants of the loop class -- a custom inserter builds the loop with
+the fused "tst; beq" zero check and the "dec; tst; bne" back edge,
+the own pass PDP11FormSOB forms the SOB command after regalloc; with
++eis the variable amounts are ASH/ASHC with a register count; the
+option -pdp11-shift-loops=false; the E3.10 miscompile of the variable
+rotation by n >= 16 fixed) are done, the
 critical defect E2.5 (a phi copy between the compare and the conditional
 branch), the defect of the `ADDframe` pattern (the address of a frame
 slot with an offset as a value -- it crashed at every opt level), the
@@ -139,7 +146,8 @@ MC layer: the complete instruction set of the 11/40 base + EIS/FIS/K1801VM1
 -- a hand-written assembler with octal lexing and local labels `n$`,
 assembler output, disassembler, ELF objects with `R_PDP11_*` relocations.
 
-The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (48 tests, the
+The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (51 .ll tests
+and one .mir test of the own pass, the
 MachineVerifier in every RUN); the regression over the adjacent sets
 (`MC/PDP11`, `MC/Disassembler/PDP11`, tools, MC X86/MSP430) is green.
 
@@ -374,6 +382,44 @@ of every test is byte-identical. The tests: the target's
   byte diffs. Found on the way: the per-use CopyFromReg instability
   between builds (lesson 246 -- a test rotates a value computed in the
   same block).
+- E3.11 (2026-12-29) -- the SOB loops: the shifts and the rotations
+  i16 by a VARIABLE amount and by the constants of the loop class
+  (4..7, 12..14 without EIS; `PDP11.md` sec. 8.1) + the EIS forms with
+  a register count (ASH_rr/ASHC_rr/ASHC_PAIR_rr) + the owner of an
+  E3.10 miscompile (found at the preparation: llvm.fshl/fshr.i16(x, x,
+  n) with n >= 16 gave 0 -- the rotation amount is mod 16, the
+  decomposition did not mask it). The variable amounts and the loop
+  class: one target node per operation (SHLV/SRAV/SRLV/ROTLV/ROTRV) ->
+  the pseudos SHL16L/...16V, ROTL16V/ROTR16V, a custom inserter
+  (emitShiftLoop): the loop with the fused BRCC_r zero check, the
+  loop-carried value and the counter as PHIs, the back edge "dec Rc;
+  tst Rc; bne L" (NOT SOB_cg from the inserter -- a terminator that
+  defines a loop-carried value cannot be looped back at -O0: PHIElim
+  copies before the first terminator, the fast allocator stores after
+  the def); the command SOB is formed after regalloc by the new own
+  pass PDP11FormSOB (addPreEmitPass, before BranchRelaxation; in range
+  only -- the body <= 62 words; otherwise the pair stays, the sec. 12
+  form). SOB_cg is a CodeGen branch now (analyzeBranch, irreversible,
+  the exact range; the canonical SOB got its CodeGenToMC row). The
+  option -pdp11-shift-loops=false: libcalls / the masked decomposition;
+  minsize never picks the libcall under this ABI (the cost function
+  exists). Tests: the new `shift-sob-loop.ll`, `shift-var.ll`,
+  `shift-minsize-libcall.ll`, `shift-sob-form.mir` (the first .mir
+  test: the pass on post-RA MIR); `rotate.ll` and the two
+  `shift-const-*.ll` regenerated; the old tests updated for the 65
+  functions whose code changes (each had a shift libcall before;
+  libcalls.ll pins the three libcall names by the no-loop RUN lines);
+  `pointers.ll` += gepvar; 114 MIR pins renumbered +3 (every Bcc_cg
+  opcode). The regression 1165 = 1109 + 55 + 1 (the PASS names
+  1105 -> 1109, exactly the four new tests), the extended run 5652
+  unchanged; 1 946 480 executed cases + 28 464 in the no-loop mode,
+  0 mismatches; the E3.10 miscompile reproduced on the preserved
+  E3.10 tools and gone; the hazard scan 0 with the SOB-loop
+  structure rules (fused and unfused); litfail 35/35; the user's
+  Debug build: 634/634 RUN lines, the known 6 byte diffs. Found on
+  the way: the design correction above (lessons 254-255), the
+  REG_SEQUENCE/EXTRACT_SUBREG rules of BuildMI (256), "llc has no
+  -mllvm" (257), the silent --old override of the simulator (262).
 
 Details and decisions -- `PDP11.md` sec. 20.
 

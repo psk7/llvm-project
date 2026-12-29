@@ -22,9 +22,10 @@
 // результата — EXTRACT_SUBREG.
 // Деление i16 со знаком (E3.9): узел DIVREM выбирает C++ (selectDivRem):
 // псевдо DIVMOD_rr/ir (результат — пара GR32Pair), слова результата —
-// EXTRACT_SUBREG. Сдвиги/вращения i16 на константу (E3.10, §8.1) выбирают
+// EXTRACT_SUBREG. Сдвиги/вращения i16 (E3.10/E3.11, §8.1) выбирают
 // ПАТТЕРНЫ: узлы SHLI/SRAI/SRLI/ROTLI/ROTRI → псевдо SHL16/SRA16/SRL16/
-// ROTL16/ROTR16 (раскрытия — PDP11InstrInfo / PDP11ISelLowering).
+// ROTL16/ROTR16, узлы SHLV/SRAV/SRLV/ROTLV/ROTRV → SHL16L/…16V, ROTL16V/
+// ROTR16V (раскрытия — PDP11InstrInfo / PDP11ISelLowering).
 //
 // Функции с EH-инструкциями (invoke/landingpad) получают честный отказ до
 // построения DAG (E2.7): обработка исключений вне объёма (PDP11.md §14.2),

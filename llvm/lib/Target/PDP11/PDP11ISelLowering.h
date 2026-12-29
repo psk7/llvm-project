@@ -53,7 +53,8 @@
 //     sxt; div src,Reven», E3.9), иначе LibCall; udiv/urem i16 — всегда
 //     LibCall (DIV знаковый); i32/i64 div/rem — генерик по Expand-типу;
 //     сдвиги/вращения i16 — Custom: константа — команды по таблице §8.1
-//     (E3.10; переменная величина и класс цикла — libcall до E3.11),
+//     (E3.10; переменная величина и класс цикла без EIS — цикл SOB / команды
+//     EIS, E3.11; опция -pdp11-shift-loops=false — libcall),
 //     udivrem,
 //     подсчёт битов — Custom → makeLibCall; soft-float f32/f64 —
 //     генерик (SoftenFloat) без целевого кода; умножение с переполнением
@@ -123,8 +124,11 @@ public:
   ///     sxt; div src,Reven»), иначе сюда не попадают (действие LibCall);
   ///   * SHL/SRA/SRL и (E3.10) ROTL/ROTR i16 — LowerShift: константа —
   ///     целевой узел SHLI/SRAI/SRLI/ROTLI/ROTRI → псевдо (раскрытия), 0 —
-  ///     сам операнд; переменная величина и класс цикла без EIS — libcall
-  ///     (E3.11), вращение класса цикла — generic-раскладка or(shl,srl);
+  ///     сам операнд; переменная величина и класс цикла без EIS (E3.11) —
+  ///     узел SHLV/SRAV/SRLV/ROTLV/ROTRV → псевдо с custom-вставкой
+  ///     (emitShiftLoop: цикл SOB либо команды ASH/ASHC при +eis); без
+  ///     циклов (-pdp11-shift-loops=false) — libcall / раскладка
+  ///     or(shl,srl) с масками mod 16;
   ///   * UMULO/SMULO (E3.8): сюда попадают только i32/i64 и i16 без +mul —
   ///     честный отказ (E3.14); i16 при +mul перехватывает PerformDAGCombine
   ///     до легализации;
@@ -219,20 +223,26 @@ public:
   bool spAccessDependsOnLibCall(SelectionDAG &DAG, SDNode *W, SDNode *N,
                                 StringRef CalleeName, const SDLoc &dl) const;
 
-  /// Сдвиги и вращения i16 (E3.10, §8.1) — вход LowerOperation:
+  /// Сдвиги и вращения i16 (E3.10/E3.11, §8.1) — вход LowerOperation:
   ///   * константа — целевой узел SHLI/SRAI/SRLI (псевдо SHL16/SRA16/SRL16 —
   ///     раскрытие ПОСЛЕ регаллокации, PDP11InstrInfo::
   ///     expandPostRAPseudo: только там неразделима цепочка по N «tst;
   ///     sxt» — sra #15, расширение знака i16) или ROTLI/ROTRI (псевдо
   ///     ROTL16/ROTR16 — custom-вставка: нужен временный регистр или
   ///     нечётный регистр ASHC);
-  ///   * переменная величина — libcall (сдвиг) / generic-раскладка
-  ///     or(shl,srl) (вращение); класс цикла без EIS — libcall до E3.11.
+  ///   * переменная величина и (без EIS) класс цикла 4..7, 12..14 — узел
+  ///     SHLV/SRAV/SRLV/ROTLV/ROTRV → псевдо SHL16L/…16V, ROTL16V/ROTR16V
+  ///     (custom-вставка emitShiftLoop: цикл SOB без EIS, команды ASH/ASHC
+  ///     при +eis); опция -pdp11-shift-loops=false — libcall (сдвиг) /
+  ///     generic-раскладка or(shl,srl) с масками mod 16 (вращение); в
+  ///     функции с minsize libcall выбирается, только если он короче цикла
+  ///     (PDP11Subtarget::preferShiftLibcallForSize).
   SDValue LowerShift(SDValue Op, SelectionDAG &DAG) const;
 
   /// Libcall'ы для операций без инструкций (E3.1, §11).
-  ///   * LowerShiftLibCall — сдвиг i16 с libcall'ом (переменная величина;
-  ///     класс цикла без EIS): один вызов __ashlhi3/__ashrhi3/__lshrhi3
+  ///   * LowerShiftLibCall — сдвиг i16 с libcall'ом (режим без циклов
+  ///     -pdp11-shift-loops=false: переменная величина; класс цикла без
+  ///     EIS): один вызов __ashlhi3/__ashrhi3/__lshrhi3
   ///     (для i32/i64 тот же вызов строится в ReplaceNodeResults — один
   ///     __ashlsi3/__ashldi3… вместо цепочки пословной раскладки);
   ///   * LowerDIVREM — SDIVREM/UDIVREM i16 (и одиночные SDIV/SREM i16 при
@@ -287,6 +297,13 @@ public:
   ///     4..15 — «ashc #amt,Rodd» (кроме rotr 15 = rotl 1); каждый шаг —
   ///     свежий vreg, копии двухадресных форм ставит TwoAddressInstruction
   ///     Pass (MOV не трогает C — цепочки живы).
+  ///   * SHL16L/SRA16L/SRL16L, SHL16V/SRA16V/SRL16V, ROTL16V/ROTR16V и
+  ///     ROTL16/ROTR16 константы класса цикла → emitShiftLoop (E3.11, §8.1):
+  ///     цикл «mov #amt,Rc / [bic #177760,Rc] / [tst Rc; beq exit]; loop:
+  ///     <тело>; dec Rc; tst Rc; bne loop» (PHI x, [t], счётчик; новая пара
+  ///     блоков loop/exit, возвращает exit) либо при +eis «ash/ashc Rc,R»;
+  ///     в SOB пару «dec; tst; bne» сливает после регаллокации проход
+  ///     PDP11FormSOB.
   MachineBasicBlock *EmitInstrWithCustomInserter(MachineInstr &MI,
                                                  MachineBasicBlock *BB) const override;
 

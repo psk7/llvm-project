@@ -10,12 +10,12 @@
 // Реализация TargetMachine PDP-11 (этап E2.1): регистрация цели
 // (LLVMInitializePDP11Target), DataLayout из PDP11.md §7.1, объектный
 // файл — базовый ELF, конфигурация CodeGen-проходов (legacy-пайплайн llc;
-// PDP11PassConfig: селектор — E2.3, BranchRelaxation в addPreEmitPass —
-// E2.5), функция-специфичная информация (createMachineFunctionInfo →
-// PDP11MachineFunctionInfo, E2.6). Новый CodeGen-пайплайн
-// (-enable-new-pm) — PDP11CodeGenPassBuilder.cpp (E2.3); addPreEmitPass2
-// обоих пайплайнов — раскрытие «сравнение + ветвь» (фикс дефекта E2.5,
-// PDP11ExpandBRCC.cpp).
+// PDP11PassConfig: селектор — E2.3, PDP11FormSOB + BranchRelaxation в
+// addPreEmitPass — E3.11/E2.5), функция-специфичная информация
+// (createMachineFunctionInfo → PDP11MachineFunctionInfo, E2.6). Новый
+// CodeGen-пайплайн (-enable-new-pm) — PDP11CodeGenPassBuilder.cpp (E2.3);
+// addPreEmitPass2 обоих пайплайнов — раскрытие «сравнение + ветвь» (фикс
+// дефекта E2.5, PDP11ExpandBRCC.cpp).
 //
 //===----------------------------------------------------------------------===//
 
@@ -45,6 +45,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializePDP11Target() {
   initializePDP11DAGToDAGISelLegacyPass(PR);
   initializePDP11AsmPrinterPass(PR);
   initializePDP11ExpandBRCCLegacyPass(PR);
+  initializePDP11FormSOBLegacyPass(PR);
 }
 
 /// Модель релокаций: только статическая; PIC — этап E7 (PDP11.md §14.3).
@@ -95,8 +96,8 @@ public:
   /// функций, критерий E2.1 в PDP11-STATE.md §4).
   bool addInstSelector() override;
 
-  /// Штатный BranchRelaxation (E2.5, §12): после RA, перед эмитом —
-  /// релаксация дальних Bcc/BR (канон RISCV/AVR).
+  /// PDP11FormSOB (E3.11, §8.1) и штатный BranchRelaxation (E2.5, §12):
+  /// после RA, перед эмитом — релаксация дальних Bcc/BR (канон RISCV/AVR).
   void addPreEmitPass() override;
 
   /// Раскрытие псевдо-терминаторов «сравнение + ветвь» (фикс дефекта
@@ -114,6 +115,9 @@ bool PDP11PassConfig::addInstSelector() {
 }
 
 void PDP11PassConfig::addPreEmitPass() {
+  // Команда SOB из «dec; tst; bne» цикла сдвига (E3.11, §8.1) — до
+  // релаксации: BranchRelaxation ведёт размеры блоков по уже слитой паре.
+  addPass(createPDP11FormSOBPass());
   // Штатная релаксация ветвей (E2.5, §12): Bcc/BR ±256 байт от PC+2;
   // дальние условные проход строит через reverseBranchCondition +
   // insertBranch, дальний безусловный — insertIndirectBranch (JMP_cg).

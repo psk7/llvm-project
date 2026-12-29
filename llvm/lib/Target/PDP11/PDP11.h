@@ -51,6 +51,19 @@ public:
 /// Тот же проход для legacy-пайплайна (PDP11PassConfig::addPreEmitPass2).
 FunctionPass *createPDP11ExpandBRCCPass();
 
+/// Формирование команды SOB из «dec Rc; tst Rc; bne L» цикла сдвига (E3.11,
+/// §8.1/§12) — после регаллокации, до BranchRelaxation (обоих пайплайнов:
+/// PDP11PassConfig::addPreEmitPass и PDP11CodeGenPassBuilder::
+/// addPreEmitPass, PDP11FormSOB.cpp). Вне диапазона SOB пара остаётся.
+class PDP11FormSOBPass : public PassInfoMixin<PDP11FormSOBPass> {
+public:
+  PreservedAnalyses run(MachineFunction &MF,
+                        MachineFunctionAnalysisManager &MFAM);
+};
+
+/// Тот же проход для legacy-пайплайна (до BranchRelaxationPassID).
+FunctionPass *createPDP11FormSOBPass();
+
 /// Регистрация метаданных legacy-прохода PDP11AsmPrinter: вызывается из
 /// LLVMInitializePDP11Target (PDP11TargetMachine.cpp); определение даёт
 /// макрос INITIALIZE_PASS в PDP11AsmPrinter.cpp.
@@ -63,10 +76,15 @@ void initializePDP11DAGToDAGISelLegacyPass(PassRegistry &);
 /// (LLVMInitializePDP11Target; имя -stop-after: pdp11-expand-brcc).
 void initializePDP11ExpandBRCCLegacyPass(PassRegistry &);
 
+/// Регистрация метаданных legacy-прохода формирования SOB
+/// (LLVMInitializePDP11Target; имя -stop-after: pdp11-form-sob).
+void initializePDP11FormSOBLegacyPass(PassRegistry &);
+
 // Релаксация ветвей (E2.5) идёт ШТАТНЫМ BranchRelaxation (addPreEmitPass,
 // образец RISCVTargetMachine.cpp), вызовы/кадр (E2.6) — хуками
-// TargetLowering/TargetFrameLowering. Единственный собственный проход —
-// PDP11ExpandBRCC (фикс дефекта E2.5, addPreEmitPass2).
+// TargetLowering/TargetFrameLowering. Собственные проходы — PDP11FormSOB
+// (E3.11, addPreEmitPass, до BranchRelaxation) и PDP11ExpandBRCC (фикс
+// дефекта E2.5, addPreEmitPass2).
 
 } // end namespace llvm
 

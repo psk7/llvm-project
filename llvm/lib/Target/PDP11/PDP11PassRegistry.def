@@ -19,4 +19,5 @@
 #endif
 MACHINE_FUNCTION_PASS("pdp11-isel", PDP11ISelDAGToDAGPass(*this, getOptLevel()))
 MACHINE_FUNCTION_PASS("pdp11-expand-brcc", PDP11ExpandBRCCPass())
+MACHINE_FUNCTION_PASS("pdp11-form-sob", PDP11FormSOBPass())
 #undef MACHINE_FUNCTION_PASS

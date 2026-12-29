@@ -1,4 +1,5 @@
-; Сдвиги i16 на константу (PDP11.md §8.1; шаг E3.10). Процессор по умолчанию
+; Сдвиги i16 на константу (PDP11.md §8.1; шаги E3.10/E3.11). Процессор
+; по умолчанию
 ; (generic = база PDP-11/40 без EIS).
 ;
 ; Что закреплено (таблица §8.1, столбец «Без EIS»):
@@ -7,16 +8,21 @@
 ;   * n = 9..11 — последовательность n = 8 + (n - 8) повторений;
 ;   * n = 15 — «ror R; ror R; bic #77777,R» / «tst R; sxt R» / «rol R; rol R;
 ;     bic #177776,R» (CLR между сдвигами через C запрещён — он сбрасывает C);
-;   * n = 4..7 и 12..14 — libcall (цикл SOB — E3.11); переменная величина —
-;     libcall (E3.11).
+;   * n = 4..7 и 12..14 — цикл SOB «mov #n,Rc; 1: шаг; sob Rc,1b» (E3.11;
+;     до регаллокации обратная ветвь — «dec Rc; tst Rc; bne 1b», проход
+;     PDP11FormSOB сливает её в sob; на -O0 копий между dec и ветвью нет
+;     только у коалесцера — CHECK показывает неслитую форму);
+;   * переменная величина — цикл SOB с проверкой нуля «mov Rc,n; tst Rc;
+;     beq 2f; 1: шаг; sob Rc,1b; 2:» (E3.11).
 ; Псевдо SHL16/SRA16/SRL16 раскрываются ПОСЛЕ регаллокации (на месте), поэтому
 ; цепочка «tst; sxt» (sra 15, расширение знака i16 -> i32) неразделима для всех
 ; общих проходов — в том числе под давлением регистров (sext_pressure).
 ; Свёртки DAGCombiner, приходящие в LowerShift как сдвиги: «x * 2^k»,
 ; «x u/ 2^k», «x u% 2^k» (and); знаковое «x / 2^k» остаётся делением
 ; (isIntDivCheap, E3.9).
-; Блоки CHECK/OPT — тела функций; MIR — псевдо после ISel (-O2, оба
-; конвейера). Симулятор: e310-sim.py.
+; Блоки CHECK/OPT — тела функций; MIR — после ISel (-O2, оба конвейера):
+; псевдо SHL16/…, цикл — уже раскрытая пара блоков (PHI, DEC_r, BRCC_r).
+; Симулятор: e311-sim.py.
 
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -o - %s | FileCheck %s --check-prefix=CHECK
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -enable-new-pm -o - %s | FileCheck %s --check-prefix=CHECK
@@ -31,7 +37,8 @@
 ; RUN: llvm-mc -triple=pdp11-unknown-none-elf -filetype=obj -o %t.o %t.s
 ; RUN: llvm-objdump -d -r %t.o | diff --strip-trailing-cr - %t.dis
 ; MIR сразу после ISel (-O2, оба пайплайна): псевдо SHL16/SRA16/SRL16
-; «dst = <сдвиг> src, #amt»; раскрытие — после регаллокации.
+; «dst = <сдвиг> src, #amt» (раскрытие — после регаллокации); класс цикла —
+; уже раскрытая пара блоков (PHI, DEC_r + BRCC_r).
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O2 -verify-machineinstrs -stop-after=finalize-isel -o - %s | FileCheck %s --check-prefix=MIR
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O2 -verify-machineinstrs -enable-new-pm -stop-after=finalize-isel -o - %s | FileCheck %s --check-prefix=MIR
 
@@ -131,46 +138,70 @@ define i16 @shl_c4(i16 %x) nounwind {
 ; CHECK-LABEL: shl_c4:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #4, @R1
-; CHECK-NEXT:    jsr PC, __ashlhi3
-; CHECK-NEXT:    tst (SP)+
+; CHECK-NEXT:    sub #6, SP
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov #4, R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT: .LBB3_1:
+; CHECK-NEXT:    mov 4(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    asl R1
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    dec R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB3_1
+; CHECK-NEXT:       ; %bb.2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #6, SP
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 
 ; OPT-LABEL: shl_c4:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #4, @R1
-; OPT-NEXT:    jsr PC, __ashlhi3
-; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    mov #4, R1
+; OPT-NEXT: .LBB3_1:
+; OPT-NEXT:    asl R0
+; OPT-NEXT:    sob R1, .LBB3_1
+; OPT-NEXT:       ; %bb.2:
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
 
 ; OBJ-LABEL: {{[0-9a-f]+}} <shl_c4>:
 ; OBJ: 66 10        mov R1, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: c9 15 04 00  mov #4, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __ashlhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
+; OBJ-NEXT: c6 e5 06 00  sub #6, SP
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: c0 15 04 00  mov #4, R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 36 10 04 00  mov R0, 4(SP)
+; OBJ-NEXT: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 81 1d 02 00  mov 2(SP), R1
+; OBJ-NEXT: c1 0c        asl R1
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: c0 0a        dec R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 04 00  mov R1, 4(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: f1 02        bne {{[0-7]+}} <shl_c4+0x14>
+; OBJ-NEXT: 80 1d 00 00  mov 0(SP), R0
+; OBJ-NEXT: c6 65 06 00  add #6, SP
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: shl_c4
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  MOV_im 1, [[V1]], 0, 4, implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__ashlhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V2]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_ir 4, implicit-def $psw
+; MIR:      [[V2:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V5:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V3]]:gr16alloc = ASL_r [[V2]], implicit-def $psw
+; MIR-NEXT:  [[V5]]:gr16alloc = DEC_r [[V4]], implicit-def $psw
+; MIR-NEXT:  BRCC_r 401, [[V5]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      $r0 = COPY [[V3]]
 ; MIR-NEXT:  RET implicit $r0
 
 
@@ -181,46 +212,70 @@ define i16 @shl_c7(i16 %x) nounwind {
 ; CHECK-LABEL: shl_c7:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #7, @R1
-; CHECK-NEXT:    jsr PC, __ashlhi3
-; CHECK-NEXT:    tst (SP)+
+; CHECK-NEXT:    sub #6, SP
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov #7, R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT: .LBB4_1:
+; CHECK-NEXT:    mov 4(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    asl R1
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    dec R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB4_1
+; CHECK-NEXT:       ; %bb.2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #6, SP
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 
 ; OPT-LABEL: shl_c7:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #7, @R1
-; OPT-NEXT:    jsr PC, __ashlhi3
-; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    mov #7, R1
+; OPT-NEXT: .LBB4_1:
+; OPT-NEXT:    asl R0
+; OPT-NEXT:    sob R1, .LBB4_1
+; OPT-NEXT:       ; %bb.2:
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
 
 ; OBJ-LABEL: {{[0-9a-f]+}} <shl_c7>:
 ; OBJ: 66 10        mov R1, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: c9 15 07 00  mov #7, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __ashlhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
+; OBJ-NEXT: c6 e5 06 00  sub #6, SP
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: c0 15 07 00  mov #7, R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 36 10 04 00  mov R0, 4(SP)
+; OBJ-NEXT: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 81 1d 02 00  mov 2(SP), R1
+; OBJ-NEXT: c1 0c        asl R1
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: c0 0a        dec R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 04 00  mov R1, 4(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: f1 02        bne {{[0-7]+}} <shl_c7+0x14>
+; OBJ-NEXT: 80 1d 00 00  mov 0(SP), R0
+; OBJ-NEXT: c6 65 06 00  add #6, SP
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: shl_c7
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  MOV_im 1, [[V1]], 0, 7, implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__ashlhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V2]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_ir 7, implicit-def $psw
+; MIR:      [[V2:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V5:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V3]]:gr16alloc = ASL_r [[V2]], implicit-def $psw
+; MIR-NEXT:  [[V5]]:gr16alloc = DEC_r [[V4]], implicit-def $psw
+; MIR-NEXT:  BRCC_r 401, [[V5]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      $r0 = COPY [[V3]]
 ; MIR-NEXT:  RET implicit $r0
 
 
@@ -361,46 +416,70 @@ define i16 @shl_c12(i16 %x) nounwind {
 ; CHECK-LABEL: shl_c12:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #14, @R1
-; CHECK-NEXT:    jsr PC, __ashlhi3
-; CHECK-NEXT:    tst (SP)+
+; CHECK-NEXT:    sub #6, SP
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov #14, R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT: .LBB9_1:
+; CHECK-NEXT:    mov 4(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    asl R1
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    dec R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB9_1
+; CHECK-NEXT:       ; %bb.2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #6, SP
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 
 ; OPT-LABEL: shl_c12:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #14, @R1
-; OPT-NEXT:    jsr PC, __ashlhi3
-; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    mov #14, R1
+; OPT-NEXT: .LBB9_1:
+; OPT-NEXT:    asl R0
+; OPT-NEXT:    sob R1, .LBB9_1
+; OPT-NEXT:       ; %bb.2:
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
 
 ; OBJ-LABEL: {{[0-9a-f]+}} <shl_c12>:
 ; OBJ: 66 10        mov R1, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: c9 15 0c 00  mov #14, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __ashlhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
+; OBJ-NEXT: c6 e5 06 00  sub #6, SP
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: c0 15 0c 00  mov #14, R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 36 10 04 00  mov R0, 4(SP)
+; OBJ-NEXT: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 81 1d 02 00  mov 2(SP), R1
+; OBJ-NEXT: c1 0c        asl R1
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: c0 0a        dec R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 04 00  mov R1, 4(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: f1 02        bne {{[0-7]+}} <shl_c12+0x14>
+; OBJ-NEXT: 80 1d 00 00  mov 0(SP), R0
+; OBJ-NEXT: c6 65 06 00  add #6, SP
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: shl_c12
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  MOV_im 1, [[V1]], 0, 12, implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__ashlhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V2]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_ir 12, implicit-def $psw
+; MIR:      [[V2:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V5:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V3]]:gr16alloc = ASL_r [[V2]], implicit-def $psw
+; MIR-NEXT:  [[V5]]:gr16alloc = DEC_r [[V4]], implicit-def $psw
+; MIR-NEXT:  BRCC_r 401, [[V5]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      $r0 = COPY [[V3]]
 ; MIR-NEXT:  RET implicit $r0
 
 
@@ -411,46 +490,70 @@ define i16 @shl_c14(i16 %x) nounwind {
 ; CHECK-LABEL: shl_c14:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #16, @R1
-; CHECK-NEXT:    jsr PC, __ashlhi3
-; CHECK-NEXT:    tst (SP)+
+; CHECK-NEXT:    sub #6, SP
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov #16, R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT: .LBB10_1:
+; CHECK-NEXT:    mov 4(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    asl R1
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    dec R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB10_1
+; CHECK-NEXT:       ; %bb.2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #6, SP
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 
 ; OPT-LABEL: shl_c14:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #16, @R1
-; OPT-NEXT:    jsr PC, __ashlhi3
-; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    mov #16, R1
+; OPT-NEXT: .LBB10_1:
+; OPT-NEXT:    asl R0
+; OPT-NEXT:    sob R1, .LBB10_1
+; OPT-NEXT:       ; %bb.2:
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
 
 ; OBJ-LABEL: {{[0-9a-f]+}} <shl_c14>:
 ; OBJ: 66 10        mov R1, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: c9 15 0e 00  mov #16, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __ashlhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
+; OBJ-NEXT: c6 e5 06 00  sub #6, SP
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: c0 15 0e 00  mov #16, R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 36 10 04 00  mov R0, 4(SP)
+; OBJ-NEXT: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 81 1d 02 00  mov 2(SP), R1
+; OBJ-NEXT: c1 0c        asl R1
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: c0 0a        dec R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 04 00  mov R1, 4(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: f1 02        bne {{[0-7]+}} <shl_c14+0x14>
+; OBJ-NEXT: 80 1d 00 00  mov 0(SP), R0
+; OBJ-NEXT: c6 65 06 00  add #6, SP
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: shl_c14
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  MOV_im 1, [[V1]], 0, 14, implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__ashlhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V2]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_ir 14, implicit-def $psw
+; MIR:      [[V2:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V5:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V3]]:gr16alloc = ASL_r [[V2]], implicit-def $psw
+; MIR-NEXT:  [[V5]]:gr16alloc = DEC_r [[V4]], implicit-def $psw
+; MIR-NEXT:  BRCC_r 401, [[V5]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      $r0 = COPY [[V3]]
 ; MIR-NEXT:  RET implicit $r0
 
 
@@ -577,46 +680,70 @@ define i16 @sra_c4(i16 %x) nounwind {
 ; CHECK-LABEL: sra_c4:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #4, @R1
-; CHECK-NEXT:    jsr PC, __ashrhi3
-; CHECK-NEXT:    tst (SP)+
+; CHECK-NEXT:    sub #6, SP
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov #4, R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT: .LBB15_1:
+; CHECK-NEXT:    mov 4(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    asr R1
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    dec R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB15_1
+; CHECK-NEXT:       ; %bb.2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #6, SP
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 
 ; OPT-LABEL: sra_c4:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #4, @R1
-; OPT-NEXT:    jsr PC, __ashrhi3
-; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    mov #4, R1
+; OPT-NEXT: .LBB15_1:
+; OPT-NEXT:    asr R0
+; OPT-NEXT:    sob R1, .LBB15_1
+; OPT-NEXT:       ; %bb.2:
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
 
 ; OBJ-LABEL: {{[0-9a-f]+}} <sra_c4>:
 ; OBJ: 66 10        mov R1, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: c9 15 04 00  mov #4, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __ashrhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
+; OBJ-NEXT: c6 e5 06 00  sub #6, SP
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: c0 15 04 00  mov #4, R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 36 10 04 00  mov R0, 4(SP)
+; OBJ-NEXT: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 81 1d 02 00  mov 2(SP), R1
+; OBJ-NEXT: 81 0c        asr R1
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: c0 0a        dec R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 04 00  mov R1, 4(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: f1 02        bne {{[0-7]+}} <sra_c4+0x14>
+; OBJ-NEXT: 80 1d 00 00  mov 0(SP), R0
+; OBJ-NEXT: c6 65 06 00  add #6, SP
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: sra_c4
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  MOV_im 1, [[V1]], 0, 4, implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__ashrhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V2]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_ir 4, implicit-def $psw
+; MIR:      [[V2:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V5:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V3]]:gr16alloc = ASR_r [[V2]], implicit-def $psw
+; MIR-NEXT:  [[V5]]:gr16alloc = DEC_r [[V4]], implicit-def $psw
+; MIR-NEXT:  BRCC_r 401, [[V5]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      $r0 = COPY [[V3]]
 ; MIR-NEXT:  RET implicit $r0
 
 
@@ -627,46 +754,70 @@ define i16 @sra_c7(i16 %x) nounwind {
 ; CHECK-LABEL: sra_c7:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #7, @R1
-; CHECK-NEXT:    jsr PC, __ashrhi3
-; CHECK-NEXT:    tst (SP)+
+; CHECK-NEXT:    sub #6, SP
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov #7, R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT: .LBB16_1:
+; CHECK-NEXT:    mov 4(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    asr R1
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    dec R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB16_1
+; CHECK-NEXT:       ; %bb.2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #6, SP
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 
 ; OPT-LABEL: sra_c7:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #7, @R1
-; OPT-NEXT:    jsr PC, __ashrhi3
-; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    mov #7, R1
+; OPT-NEXT: .LBB16_1:
+; OPT-NEXT:    asr R0
+; OPT-NEXT:    sob R1, .LBB16_1
+; OPT-NEXT:       ; %bb.2:
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
 
 ; OBJ-LABEL: {{[0-9a-f]+}} <sra_c7>:
 ; OBJ: 66 10        mov R1, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: c9 15 07 00  mov #7, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __ashrhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
+; OBJ-NEXT: c6 e5 06 00  sub #6, SP
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: c0 15 07 00  mov #7, R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 36 10 04 00  mov R0, 4(SP)
+; OBJ-NEXT: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 81 1d 02 00  mov 2(SP), R1
+; OBJ-NEXT: 81 0c        asr R1
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: c0 0a        dec R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 04 00  mov R1, 4(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: f1 02        bne {{[0-7]+}} <sra_c7+0x14>
+; OBJ-NEXT: 80 1d 00 00  mov 0(SP), R0
+; OBJ-NEXT: c6 65 06 00  add #6, SP
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: sra_c7
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  MOV_im 1, [[V1]], 0, 7, implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__ashrhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V2]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_ir 7, implicit-def $psw
+; MIR:      [[V2:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V5:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V3]]:gr16alloc = ASR_r [[V2]], implicit-def $psw
+; MIR-NEXT:  [[V5]]:gr16alloc = DEC_r [[V4]], implicit-def $psw
+; MIR-NEXT:  BRCC_r 401, [[V5]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      $r0 = COPY [[V3]]
 ; MIR-NEXT:  RET implicit $r0
 
 
@@ -773,46 +924,70 @@ define i16 @sra_c12(i16 %x) nounwind {
 ; CHECK-LABEL: sra_c12:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #14, @R1
-; CHECK-NEXT:    jsr PC, __ashrhi3
-; CHECK-NEXT:    tst (SP)+
+; CHECK-NEXT:    sub #6, SP
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov #14, R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT: .LBB20_1:
+; CHECK-NEXT:    mov 4(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    asr R1
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    dec R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB20_1
+; CHECK-NEXT:       ; %bb.2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #6, SP
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 
 ; OPT-LABEL: sra_c12:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #14, @R1
-; OPT-NEXT:    jsr PC, __ashrhi3
-; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    mov #14, R1
+; OPT-NEXT: .LBB20_1:
+; OPT-NEXT:    asr R0
+; OPT-NEXT:    sob R1, .LBB20_1
+; OPT-NEXT:       ; %bb.2:
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
 
 ; OBJ-LABEL: {{[0-9a-f]+}} <sra_c12>:
 ; OBJ: 66 10        mov R1, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: c9 15 0c 00  mov #14, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __ashrhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
+; OBJ-NEXT: c6 e5 06 00  sub #6, SP
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: c0 15 0c 00  mov #14, R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 36 10 04 00  mov R0, 4(SP)
+; OBJ-NEXT: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 81 1d 02 00  mov 2(SP), R1
+; OBJ-NEXT: 81 0c        asr R1
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: c0 0a        dec R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 04 00  mov R1, 4(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: f1 02        bne {{[0-7]+}} <sra_c12+0x14>
+; OBJ-NEXT: 80 1d 00 00  mov 0(SP), R0
+; OBJ-NEXT: c6 65 06 00  add #6, SP
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: sra_c12
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  MOV_im 1, [[V1]], 0, 12, implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__ashrhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V2]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_ir 12, implicit-def $psw
+; MIR:      [[V2:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V5:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V3]]:gr16alloc = ASR_r [[V2]], implicit-def $psw
+; MIR-NEXT:  [[V5]]:gr16alloc = DEC_r [[V4]], implicit-def $psw
+; MIR-NEXT:  BRCC_r 401, [[V5]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      $r0 = COPY [[V3]]
 ; MIR-NEXT:  RET implicit $r0
 
 
@@ -823,46 +998,70 @@ define i16 @sra_c14(i16 %x) nounwind {
 ; CHECK-LABEL: sra_c14:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #16, @R1
-; CHECK-NEXT:    jsr PC, __ashrhi3
-; CHECK-NEXT:    tst (SP)+
+; CHECK-NEXT:    sub #6, SP
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov #16, R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT: .LBB21_1:
+; CHECK-NEXT:    mov 4(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    asr R1
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    dec R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB21_1
+; CHECK-NEXT:       ; %bb.2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #6, SP
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 
 ; OPT-LABEL: sra_c14:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #16, @R1
-; OPT-NEXT:    jsr PC, __ashrhi3
-; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    mov #16, R1
+; OPT-NEXT: .LBB21_1:
+; OPT-NEXT:    asr R0
+; OPT-NEXT:    sob R1, .LBB21_1
+; OPT-NEXT:       ; %bb.2:
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
 
 ; OBJ-LABEL: {{[0-9a-f]+}} <sra_c14>:
 ; OBJ: 66 10        mov R1, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: c9 15 0e 00  mov #16, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __ashrhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
+; OBJ-NEXT: c6 e5 06 00  sub #6, SP
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: c0 15 0e 00  mov #16, R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 36 10 04 00  mov R0, 4(SP)
+; OBJ-NEXT: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 81 1d 02 00  mov 2(SP), R1
+; OBJ-NEXT: 81 0c        asr R1
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: c0 0a        dec R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 04 00  mov R1, 4(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: f1 02        bne {{[0-7]+}} <sra_c14+0x14>
+; OBJ-NEXT: 80 1d 00 00  mov 0(SP), R0
+; OBJ-NEXT: c6 65 06 00  add #6, SP
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: sra_c14
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  MOV_im 1, [[V1]], 0, 14, implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__ashrhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V2]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_ir 14, implicit-def $psw
+; MIR:      [[V2:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V5:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V3]]:gr16alloc = ASR_r [[V2]], implicit-def $psw
+; MIR-NEXT:  [[V5]]:gr16alloc = DEC_r [[V4]], implicit-def $psw
+; MIR-NEXT:  BRCC_r 401, [[V5]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      $r0 = COPY [[V3]]
 ; MIR-NEXT:  RET implicit $r0
 
 
@@ -1004,46 +1203,74 @@ define i16 @srl_c4(i16 %x) nounwind {
 ; CHECK-LABEL: srl_c4:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #4, @R1
-; CHECK-NEXT:    jsr PC, __lshrhi3
-; CHECK-NEXT:    tst (SP)+
+; CHECK-NEXT:    sub #6, SP
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov #4, R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT: .LBB26_1:
+; CHECK-NEXT:    mov 4(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    clc
+; CHECK-NEXT:    ror R1
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    dec R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB26_1
+; CHECK-NEXT:       ; %bb.2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #6, SP
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 
 ; OPT-LABEL: srl_c4:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #4, @R1
-; OPT-NEXT:    jsr PC, __lshrhi3
-; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    mov #4, R1
+; OPT-NEXT: .LBB26_1:
+; OPT-NEXT:    clc
+; OPT-NEXT:    ror R0
+; OPT-NEXT:    sob R1, .LBB26_1
+; OPT-NEXT:       ; %bb.2:
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
 
 ; OBJ-LABEL: {{[0-9a-f]+}} <srl_c4>:
 ; OBJ: 66 10        mov R1, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: c9 15 04 00  mov #4, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __lshrhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
+; OBJ-NEXT: c6 e5 06 00  sub #6, SP
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: c0 15 04 00  mov #4, R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 36 10 04 00  mov R0, 4(SP)
+; OBJ-NEXT: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 81 1d 02 00  mov 2(SP), R1
+; OBJ-NEXT: a1 00        clc
+; OBJ-NEXT: 01 0c        ror R1
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: c0 0a        dec R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 04 00  mov R1, 4(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: f0 02        bne {{[0-7]+}} <srl_c4+0x14>
+; OBJ-NEXT: 80 1d 00 00  mov 0(SP), R0
+; OBJ-NEXT: c6 65 06 00  add #6, SP
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: srl_c4
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  MOV_im 1, [[V1]], 0, 4, implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__lshrhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V2]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_ir 4, implicit-def $psw
+; MIR:      [[V2:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V5:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  CLC_cg implicit-def $psw
+; MIR-NEXT:  [[V3]]:gr16alloc = ROR_r [[V2]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  [[V5]]:gr16alloc = DEC_r [[V4]], implicit-def $psw
+; MIR-NEXT:  BRCC_r 401, [[V5]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      $r0 = COPY [[V3]]
 ; MIR-NEXT:  RET implicit $r0
 
 
@@ -1054,46 +1281,74 @@ define i16 @srl_c7(i16 %x) nounwind {
 ; CHECK-LABEL: srl_c7:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #7, @R1
-; CHECK-NEXT:    jsr PC, __lshrhi3
-; CHECK-NEXT:    tst (SP)+
+; CHECK-NEXT:    sub #6, SP
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov #7, R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT: .LBB27_1:
+; CHECK-NEXT:    mov 4(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    clc
+; CHECK-NEXT:    ror R1
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    dec R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB27_1
+; CHECK-NEXT:       ; %bb.2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #6, SP
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 
 ; OPT-LABEL: srl_c7:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #7, @R1
-; OPT-NEXT:    jsr PC, __lshrhi3
-; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    mov #7, R1
+; OPT-NEXT: .LBB27_1:
+; OPT-NEXT:    clc
+; OPT-NEXT:    ror R0
+; OPT-NEXT:    sob R1, .LBB27_1
+; OPT-NEXT:       ; %bb.2:
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
 
 ; OBJ-LABEL: {{[0-9a-f]+}} <srl_c7>:
 ; OBJ: 66 10        mov R1, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: c9 15 07 00  mov #7, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __lshrhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
+; OBJ-NEXT: c6 e5 06 00  sub #6, SP
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: c0 15 07 00  mov #7, R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 36 10 04 00  mov R0, 4(SP)
+; OBJ-NEXT: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 81 1d 02 00  mov 2(SP), R1
+; OBJ-NEXT: a1 00        clc
+; OBJ-NEXT: 01 0c        ror R1
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: c0 0a        dec R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 04 00  mov R1, 4(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: f0 02        bne {{[0-7]+}} <srl_c7+0x14>
+; OBJ-NEXT: 80 1d 00 00  mov 0(SP), R0
+; OBJ-NEXT: c6 65 06 00  add #6, SP
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: srl_c7
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  MOV_im 1, [[V1]], 0, 7, implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__lshrhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V2]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_ir 7, implicit-def $psw
+; MIR:      [[V2:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V5:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  CLC_cg implicit-def $psw
+; MIR-NEXT:  [[V3]]:gr16alloc = ROR_r [[V2]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  [[V5]]:gr16alloc = DEC_r [[V4]], implicit-def $psw
+; MIR-NEXT:  BRCC_r 401, [[V5]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      $r0 = COPY [[V3]]
 ; MIR-NEXT:  RET implicit $r0
 
 
@@ -1252,46 +1507,74 @@ define i16 @srl_c12(i16 %x) nounwind {
 ; CHECK-LABEL: srl_c12:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #14, @R1
-; CHECK-NEXT:    jsr PC, __lshrhi3
-; CHECK-NEXT:    tst (SP)+
+; CHECK-NEXT:    sub #6, SP
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov #14, R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT: .LBB32_1:
+; CHECK-NEXT:    mov 4(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    clc
+; CHECK-NEXT:    ror R1
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    dec R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB32_1
+; CHECK-NEXT:       ; %bb.2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #6, SP
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 
 ; OPT-LABEL: srl_c12:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #14, @R1
-; OPT-NEXT:    jsr PC, __lshrhi3
-; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    mov #14, R1
+; OPT-NEXT: .LBB32_1:
+; OPT-NEXT:    clc
+; OPT-NEXT:    ror R0
+; OPT-NEXT:    sob R1, .LBB32_1
+; OPT-NEXT:       ; %bb.2:
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
 
 ; OBJ-LABEL: {{[0-9a-f]+}} <srl_c12>:
 ; OBJ: 66 10        mov R1, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: c9 15 0c 00  mov #14, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __lshrhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
+; OBJ-NEXT: c6 e5 06 00  sub #6, SP
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: c0 15 0c 00  mov #14, R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 36 10 04 00  mov R0, 4(SP)
+; OBJ-NEXT: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 81 1d 02 00  mov 2(SP), R1
+; OBJ-NEXT: a1 00        clc
+; OBJ-NEXT: 01 0c        ror R1
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: c0 0a        dec R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 04 00  mov R1, 4(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: f0 02        bne {{[0-7]+}} <srl_c12+0x14>
+; OBJ-NEXT: 80 1d 00 00  mov 0(SP), R0
+; OBJ-NEXT: c6 65 06 00  add #6, SP
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: srl_c12
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  MOV_im 1, [[V1]], 0, 12, implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__lshrhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V2]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_ir 12, implicit-def $psw
+; MIR:      [[V2:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V5:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  CLC_cg implicit-def $psw
+; MIR-NEXT:  [[V3]]:gr16alloc = ROR_r [[V2]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  [[V5]]:gr16alloc = DEC_r [[V4]], implicit-def $psw
+; MIR-NEXT:  BRCC_r 401, [[V5]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      $r0 = COPY [[V3]]
 ; MIR-NEXT:  RET implicit $r0
 
 
@@ -1302,46 +1585,74 @@ define i16 @srl_c13(i16 %x) nounwind {
 ; CHECK-LABEL: srl_c13:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #15, @R1
-; CHECK-NEXT:    jsr PC, __lshrhi3
-; CHECK-NEXT:    tst (SP)+
+; CHECK-NEXT:    sub #6, SP
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov #15, R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT: .LBB33_1:
+; CHECK-NEXT:    mov 4(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    clc
+; CHECK-NEXT:    ror R1
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    dec R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB33_1
+; CHECK-NEXT:       ; %bb.2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #6, SP
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 
 ; OPT-LABEL: srl_c13:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #15, @R1
-; OPT-NEXT:    jsr PC, __lshrhi3
-; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    mov #15, R1
+; OPT-NEXT: .LBB33_1:
+; OPT-NEXT:    clc
+; OPT-NEXT:    ror R0
+; OPT-NEXT:    sob R1, .LBB33_1
+; OPT-NEXT:       ; %bb.2:
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
 
 ; OBJ-LABEL: {{[0-9a-f]+}} <srl_c13>:
 ; OBJ: 66 10        mov R1, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: c9 15 0d 00  mov #15, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __lshrhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
+; OBJ-NEXT: c6 e5 06 00  sub #6, SP
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: c0 15 0d 00  mov #15, R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 36 10 04 00  mov R0, 4(SP)
+; OBJ-NEXT: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 81 1d 02 00  mov 2(SP), R1
+; OBJ-NEXT: a1 00        clc
+; OBJ-NEXT: 01 0c        ror R1
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: c0 0a        dec R0
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 04 00  mov R1, 4(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: f0 02        bne {{[0-7]+}} <srl_c13+0x14>
+; OBJ-NEXT: 80 1d 00 00  mov 0(SP), R0
+; OBJ-NEXT: c6 65 06 00  add #6, SP
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: srl_c13
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  MOV_im 1, [[V1]], 0, 13, implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__lshrhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V2]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_ir 13, implicit-def $psw
+; MIR:      [[V2:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V5:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  CLC_cg implicit-def $psw
+; MIR-NEXT:  [[V3]]:gr16alloc = ROR_r [[V2]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  [[V5]]:gr16alloc = DEC_r [[V4]], implicit-def $psw
+; MIR-NEXT:  BRCC_r 401, [[V5]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      $r0 = COPY [[V3]]
 ; MIR-NEXT:  RET implicit $r0
 
 
@@ -1384,56 +1695,78 @@ define i16 @shl_v(i16 %x, i16 %n) nounwind {
 ; CHECK-LABEL: shl_v:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    mov R2, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov 10(SP), R2
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov R2, @R1
-; CHECK-NEXT:    jsr PC, __ashlhi3
-; CHECK-NEXT:    tst (SP)+
-; CHECK-NEXT:    mov (SP)+, R2
+; CHECK-NEXT:    sub #4, SP
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov 10(SP), R0
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    beq .LBB35_2
+; CHECK-NEXT: .LBB35_1:
+; CHECK-NEXT:    mov 2(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 0(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    asl R1
+; CHECK-NEXT:    dec R0
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB35_1
+; CHECK-NEXT: .LBB35_2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #4, SP
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 
 ; OPT-LABEL: shl_v:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    mov R2, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov 10(SP), R2
-; OPT-NEXT:    mov R2, @R1
-; OPT-NEXT:    jsr PC, __ashlhi3
-; OPT-NEXT:    tst (SP)+
-; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov 4(SP), R1
+; OPT-NEXT:    tst R1
+; OPT-NEXT:    beq .LBB35_2
+; OPT-NEXT: .LBB35_1:
+; OPT-NEXT:    asl R0
+; OPT-NEXT:    sob R1, .LBB35_1
+; OPT-NEXT: .LBB35_2:
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
 
 ; OBJ-LABEL: {{[0-9a-f]+}} <shl_v>:
 ; OBJ: 66 10        mov R1, -(SP)
-; OBJ-NEXT: a6 10        mov R2, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
-; OBJ-NEXT: 82 1d 08 00  mov 10(SP), R2
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: 89 10        mov R2, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __ashlhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
-; OBJ-NEXT: 82 15        mov (SP)+, R2
+; OBJ-NEXT: c6 e5 04 00  sub #4, SP
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 80 1d 08 00  mov 10(SP), R0
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: 0d 03        beq {{[0-7]+}} <shl_v+0x34>
+; OBJ-NEXT: 80 1d 02 00  mov 2(SP), R0
+; OBJ-NEXT: 81 1d 00 00  mov 0(SP), R1
+; OBJ-NEXT: c1 0c        asl R1
+; OBJ-NEXT: c0 0a        dec R0
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: f3 02        bne {{[0-7]+}} <shl_v+0x1a>
+; OBJ-NEXT: 80 1d 00 00  mov 0(SP), R0
+; OBJ-NEXT: c6 65 04 00  add #4, SP
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: shl_v
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
-; MIR-NEXT:  MOV_mr 1, [[V1]], 0, killed [[V2]], implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__ashlhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V3:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V3]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; MIR-NEXT:  BRCC_r 373, [[V1]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      [[V2:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V5:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V3]]:gr16alloc = ASL_r [[V2]], implicit-def $psw
+; MIR-NEXT:  [[V5]]:gr16alloc = DEC_r [[V4]], implicit-def $psw
+; MIR-NEXT:  BRCC_r 401, [[V5]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      [[V6:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3]], %bb.{{[0-9]+}}
+; MIR-NEXT:  $r0 = COPY [[V6]]
 ; MIR-NEXT:  RET implicit $r0
 
 
@@ -1444,56 +1777,78 @@ define i16 @sra_v(i16 %x, i16 %n) nounwind {
 ; CHECK-LABEL: sra_v:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    mov R2, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov 10(SP), R2
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov R2, @R1
-; CHECK-NEXT:    jsr PC, __ashrhi3
-; CHECK-NEXT:    tst (SP)+
-; CHECK-NEXT:    mov (SP)+, R2
+; CHECK-NEXT:    sub #4, SP
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov 10(SP), R0
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    beq .LBB36_2
+; CHECK-NEXT: .LBB36_1:
+; CHECK-NEXT:    mov 2(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 0(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    asr R1
+; CHECK-NEXT:    dec R0
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB36_1
+; CHECK-NEXT: .LBB36_2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #4, SP
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 
 ; OPT-LABEL: sra_v:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    mov R2, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov 10(SP), R2
-; OPT-NEXT:    mov R2, @R1
-; OPT-NEXT:    jsr PC, __ashrhi3
-; OPT-NEXT:    tst (SP)+
-; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov 4(SP), R1
+; OPT-NEXT:    tst R1
+; OPT-NEXT:    beq .LBB36_2
+; OPT-NEXT: .LBB36_1:
+; OPT-NEXT:    asr R0
+; OPT-NEXT:    sob R1, .LBB36_1
+; OPT-NEXT: .LBB36_2:
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
 
 ; OBJ-LABEL: {{[0-9a-f]+}} <sra_v>:
 ; OBJ: 66 10        mov R1, -(SP)
-; OBJ-NEXT: a6 10        mov R2, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
-; OBJ-NEXT: 82 1d 08 00  mov 10(SP), R2
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: 89 10        mov R2, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __ashrhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
-; OBJ-NEXT: 82 15        mov (SP)+, R2
+; OBJ-NEXT: c6 e5 04 00  sub #4, SP
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 80 1d 08 00  mov 10(SP), R0
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: 0d 03        beq {{[0-7]+}} <sra_v+0x34>
+; OBJ-NEXT: 80 1d 02 00  mov 2(SP), R0
+; OBJ-NEXT: 81 1d 00 00  mov 0(SP), R1
+; OBJ-NEXT: 81 0c        asr R1
+; OBJ-NEXT: c0 0a        dec R0
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: f3 02        bne {{[0-7]+}} <sra_v+0x1a>
+; OBJ-NEXT: 80 1d 00 00  mov 0(SP), R0
+; OBJ-NEXT: c6 65 04 00  add #4, SP
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: sra_v
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
-; MIR-NEXT:  MOV_mr 1, [[V1]], 0, killed [[V2]], implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__ashrhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V3:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V3]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; MIR-NEXT:  BRCC_r 373, [[V1]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      [[V2:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V5:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V3]]:gr16alloc = ASR_r [[V2]], implicit-def $psw
+; MIR-NEXT:  [[V5]]:gr16alloc = DEC_r [[V4]], implicit-def $psw
+; MIR-NEXT:  BRCC_r 401, [[V5]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      [[V6:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3]], %bb.{{[0-9]+}}
+; MIR-NEXT:  $r0 = COPY [[V6]]
 ; MIR-NEXT:  RET implicit $r0
 
 
@@ -1504,56 +1859,82 @@ define i16 @srl_v(i16 %x, i16 %n) nounwind {
 ; CHECK-LABEL: srl_v:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    mov R2, -(SP)
-; CHECK-NEXT:    tst -(SP)
-; CHECK-NEXT:    mov 10(SP), R2
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov R2, @R1
-; CHECK-NEXT:    jsr PC, __lshrhi3
-; CHECK-NEXT:    tst (SP)+
-; CHECK-NEXT:    mov (SP)+, R2
+; CHECK-NEXT:    sub #4, SP
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov 10(SP), R0
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    beq .LBB37_2
+; CHECK-NEXT: .LBB37_1:
+; CHECK-NEXT:    mov 2(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 0(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    clc
+; CHECK-NEXT:    ror R1
+; CHECK-NEXT:    dec R0
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB37_1
+; CHECK-NEXT: .LBB37_2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #4, SP
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 
 ; OPT-LABEL: srl_v:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    mov R2, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov 10(SP), R2
-; OPT-NEXT:    mov R2, @R1
-; OPT-NEXT:    jsr PC, __lshrhi3
-; OPT-NEXT:    tst (SP)+
-; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    mov 4(SP), R1
+; OPT-NEXT:    tst R1
+; OPT-NEXT:    beq .LBB37_2
+; OPT-NEXT: .LBB37_1:
+; OPT-NEXT:    clc
+; OPT-NEXT:    ror R0
+; OPT-NEXT:    sob R1, .LBB37_1
+; OPT-NEXT: .LBB37_2:
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
 
 ; OBJ-LABEL: {{[0-9a-f]+}} <srl_v>:
 ; OBJ: 66 10        mov R1, -(SP)
-; OBJ-NEXT: a6 10        mov R2, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
-; OBJ-NEXT: 82 1d 08 00  mov 10(SP), R2
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: 89 10        mov R2, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __lshrhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
-; OBJ-NEXT: 82 15        mov (SP)+, R2
+; OBJ-NEXT: c6 e5 04 00  sub #4, SP
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 80 1d 08 00  mov 10(SP), R0
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: 0e 03        beq {{[0-7]+}} <srl_v+0x36>
+; OBJ-NEXT: 80 1d 02 00  mov 2(SP), R0
+; OBJ-NEXT: 81 1d 00 00  mov 0(SP), R1
+; OBJ-NEXT: a1 00        clc
+; OBJ-NEXT: 01 0c        ror R1
+; OBJ-NEXT: c0 0a        dec R0
+; OBJ-NEXT: 76 10 00 00  mov R1, 0(SP)
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: 76 10 02 00  mov R1, 2(SP)
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: f2 02        bne {{[0-7]+}} <srl_v+0x1a>
+; OBJ-NEXT: 80 1d 00 00  mov 0(SP), R0
+; OBJ-NEXT: c6 65 04 00  add #4, SP
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: srl_v
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
-; MIR-NEXT:  MOV_mr 1, [[V1]], 0, killed [[V2]], implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__lshrhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V3:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V3]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; MIR-NEXT:  BRCC_r 373, [[V1]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      [[V2:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V5:%[0-9]+]], %bb.{{[0-9]+}}
+; MIR-NEXT:  CLC_cg implicit-def $psw
+; MIR-NEXT:  [[V3]]:gr16alloc = ROR_r [[V2]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  [[V5]]:gr16alloc = DEC_r [[V4]], implicit-def $psw
+; MIR-NEXT:  BRCC_r 401, [[V5]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR:      [[V6:%[0-9]+]]:gr16alloc = PHI [[V0]], %bb.{{[0-9]+}}, [[V3]], %bb.{{[0-9]+}}
+; MIR-NEXT:  $r0 = COPY [[V6]]
 ; MIR-NEXT:  RET implicit $r0
 
 
@@ -1956,7 +2337,7 @@ define i16 @sdiv_4(i16 %x) nounwind {
 ; OBJ-NEXT: e6 0b        tst -(SP)
 ; OBJ-NEXT: 81 11        mov SP, R1
 ; OBJ-NEXT: c9 15 04 00  mov #4, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
+; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-7]+}}
 ; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __divhi3
 ; OBJ-NEXT: d6 0b        tst (SP)+
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
@@ -2132,7 +2513,7 @@ define i64 @sext_64(i16 %x) nounwind {
 ; OBJ-NEXT: b0 10 02 00  mov R2, 2(R0)
 ; OBJ-NEXT: 48 10        mov R1, @R0
 ; OBJ-NEXT: f0 15 1f 00 04 00 mov #37, 4(R0)
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
+; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-7]+}}
 ; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __ashrsi3
 ; OBJ-NEXT: 02 10        mov R0, R2
 ; OBJ-NEXT: 80 1d 06 00  mov 6(SP), R0
@@ -2290,7 +2671,7 @@ define i32 @sext_pressure(i16 %a, i16 %b, i16 %c, i16 %d) nounwind {
 ; OBJ-NEXT: 03 78        xor R0, R3
 ; OBJ-NEXT: 84 11        mov SP, R4
 ; OBJ-NEXT: 8c 10        mov R2, @R4
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
+; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-7]+}}
 ; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __mulhi3
 ; OBJ-NEXT: 04 10        mov R0, R4
 ; OBJ-NEXT: 80 1d 02 00  mov 2(SP), R0
@@ -2728,7 +3109,7 @@ exit:
 ; OBJ-NEXT: 01 10        mov R0, R1
 ; OBJ-NEXT: 76 10 06 00  mov R1, 6(SP)
 ; OBJ-NEXT: 36 10 08 00  mov R0, 10(SP)
-; OBJ-NEXT: 00 01        br 2006 <shl_loop+0x26>
+; OBJ-NEXT: 00 01        br {{[0-7]+}} <shl_loop+0x26>
 ; OBJ-NEXT: 81 1d 04 00  mov 4(SP), R1
 ; OBJ-NEXT: 82 1d 08 00  mov 10(SP), R2
 ; OBJ-NEXT: 80 1d 06 00  mov 6(SP), R0
@@ -2741,8 +3122,8 @@ exit:
 ; OBJ-NEXT: f6 10 06 00  mov R3, 6(SP)
 ; OBJ-NEXT: b6 10 08 00  mov R2, 10(SP)
 ; OBJ-NEXT: 01 20        cmp R0, R1
-; OBJ-NEXT: eb 05        blt 2006 <shl_loop+0x26>
-; OBJ-NEXT: 00 01        br 2062 <shl_loop+0x52>
+; OBJ-NEXT: eb 05        blt {{[0-7]+}} <shl_loop+0x26>
+; OBJ-NEXT: 00 01        br {{[0-7]+}} <shl_loop+0x52>
 ; OBJ-NEXT: 80 1d 00 00  mov 0(SP), R0
 ; OBJ-NEXT: c6 65 0a 00  add #12, SP
 ; OBJ-NEXT: 83 15        mov (SP)+, R3
@@ -2759,7 +3140,7 @@ exit:
 ; MIR-NEXT:  [[V7:%[0-9]+]]:gr16alloc = SHL16 [[V5]], 1, implicit-def dead $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = XOR_rr [[V7]], [[V0]], implicit-def dead $psw
 ; MIR-NEXT:  [[V4]]:gr16alloc = ADD_ir [[V3]], 1, implicit-def dead $psw
-; MIR-NEXT:  BRCC_rr 394, [[V4]], [[V2]], %bb.{{[0-9]+}}, implicit-def dead $psw, implicit $psw
+; MIR-NEXT:  BRCC_rr 397, [[V4]], [[V2]], %bb.{{[0-9]+}}, implicit-def dead $psw, implicit $psw
 ; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
 ; MIR:      $r0 = COPY [[V6]]
 ; MIR-NEXT:  RET implicit $r0
@@ -2792,7 +3173,7 @@ define i16 @shl_call(i16 %x) nounwind {
 ; OBJ-LABEL: {{[0-9a-f]+}} <shl_call>:
 ; OBJ: c0 0c        asl R0
 ; OBJ-NEXT: c0 0c        asl R0
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
+; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-7]+}}
 ; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 callee
 ; OBJ-NEXT: c0 0b        tst R0
 ; OBJ-NEXT: c0 0d        sxt R0

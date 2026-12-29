@@ -13,7 +13,12 @@
 ;     i32/i64 mul/div/rem — генерик по Expand-типу;
 ;   * сдвиги: Custom → один вызов (__ashlhi3…, __ashlsi3…), кроме сдвига на
 ;     константу, кратную ширине слова — тот генерик раскладывает
-;     пересылками слов (так SelectionDAG извлекает слова i32/i64);
+;     пересылками слов (так SelectionDAG извлекает слова i32/i64); сдвиг i16
+;     переменной величины с E3.11 — цикл SOB (проверка нуля + sob; без
+;     слияния на -O0 — «dec; tst; bne»), поэтому имена __ashlhi3/__ashrhi3/
+;     __lshrhi3 закреплены здесь в режиме без циклов (опция
+;     -pdp11-shift-loops=false, префиксы NOLOOP/NLOOPOPT), а CHECK/OPT —
+;     цикл без вызова;
 ;   * подсчёт битов: ctpop/ctlz — __popcountsi2/__popcountdi2, __clzsi2/
 ;     __clzdi2 (результат int, старшие слова нулевые); cttz — по словам
 ;     через ctpop((x − 1) & ~x): «add #-1; bic» + __popcountsi2;
@@ -46,6 +51,11 @@
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -filetype=asm -o %t.s %s
 ; RUN: llvm-mc -triple=pdp11-unknown-none-elf -filetype=obj -o %t.o %t.s
 ; RUN: llvm-objdump -d -r %t.o | diff --strip-trailing-cr - %t.dis
+; Режим без циклов (E3.11): имена сдвиговых libcall'ов i16 (shl16/sra16/srl16).
+; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -pdp11-shift-loops=false -o - %s | FileCheck %s --check-prefix=NLOOPOPT
+; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -pdp11-shift-loops=false -enable-new-pm -o - %s | FileCheck %s --check-prefix=NLOOPOPT
+; RUN: llc -mtriple=pdp11-unknown-none-elf -O2 -verify-machineinstrs -pdp11-shift-loops=false -o - %s | FileCheck %s --check-prefix=NOLOOP
+; RUN: llc -mtriple=pdp11-unknown-none-elf -O2 -verify-machineinstrs -pdp11-shift-loops=false -enable-new-pm -o - %s | FileCheck %s --check-prefix=NOLOOP
 
 target datalayout = "e-m:e-p:16:16-i1:8-i8:8-i16:16-i32:16-i64:16-f32:16-f64:16-a:8-n16-S16"
 
@@ -226,27 +236,72 @@ define i64 @urem64(i64 %a, i64 %b) nounwind {
 }
 
 ; --- сдвиги i16: переменный счётчик ---
+; С E3.11 (§8.1) — цикл SOB: без вызова (CHECK/OPT); сами имена закреплены в
+; режиме без циклов (NOLOOP -O2, NLOOPOPT -O0; опция llc
+; -pdp11-shift-loops=false). На -O0 слияния «dec; tst; bne» в sob нет
+; (быстрый аллокатор без
+; коалесцера), поэтому CHECK ищет dec/bne, OPT — sob.
 define i16 @shl16(i16 %a, i16 %n) nounwind {
 ; CHECK-LABEL: shl16:
-; CHECK-COUNT-1: jsr PC, __ashlhi3
+; CHECK-NOT:  jsr PC,
+; CHECK:      dec R
+; CHECK:      tst R
+; CHECK-NEXT: bne .LBB
+; CHECK-NOT:  jsr PC,
 ; OPT-LABEL:  shl16:
-; OPT-COUNT-1: jsr PC, __ashlhi3
+; OPT-NOT:    jsr PC,
+; OPT:        tst R
+; OPT-NEXT:   beq .LBB
+; OPT:        asl R
+; OPT-NEXT:   sob R{{[0-5]}}, .LBB
+; OPT-NOT:    jsr PC,
+; NLOOPOPT-LABEL: shl16:
+; NLOOPOPT-COUNT-1: jsr PC, __ashlhi3
+; NOLOOP-LABEL:  shl16:
+; NOLOOP-COUNT-1: jsr PC, __ashlhi3
   %r = shl i16 %a, %n
   ret i16 %r
 }
 define i16 @sra16(i16 %a, i16 %n) nounwind {
 ; CHECK-LABEL: sra16:
-; CHECK-COUNT-1: jsr PC, __ashrhi3
+; CHECK-NOT:  jsr PC,
+; CHECK:      dec R
+; CHECK:      tst R
+; CHECK-NEXT: bne .LBB
+; CHECK-NOT:  jsr PC,
 ; OPT-LABEL:  sra16:
-; OPT-COUNT-1: jsr PC, __ashrhi3
+; OPT-NOT:    jsr PC,
+; OPT:        tst R
+; OPT-NEXT:   beq .LBB
+; OPT:        asr R
+; OPT-NEXT:   sob R{{[0-5]}}, .LBB
+; OPT-NOT:    jsr PC,
+; NLOOPOPT-LABEL: sra16:
+; NLOOPOPT-COUNT-1: jsr PC, __ashrhi3
+; NOLOOP-LABEL:  sra16:
+; NOLOOP-COUNT-1: jsr PC, __ashrhi3
   %r = ashr i16 %a, %n
   ret i16 %r
 }
 define i16 @srl16(i16 %a, i16 %n) nounwind {
 ; CHECK-LABEL: srl16:
-; CHECK-COUNT-1: jsr PC, __lshrhi3
+; CHECK-NOT:  jsr PC,
+; CHECK:      dec R
+; CHECK:      tst R
+; CHECK-NEXT: bne .LBB
+; CHECK-NOT:  jsr PC,
 ; OPT-LABEL:  srl16:
-; OPT-COUNT-1: jsr PC, __lshrhi3
+; OPT-NOT:    jsr PC,
+; OPT:        tst R
+; OPT-NEXT:   beq .LBB
+; OPT:        clc
+; OPT-NEXT:   ror R
+; OPT-NEXT:   sob R{{[0-5]}}, .LBB
+; OPT-NOT:    jsr PC,
+; NLOOPOPT-LABEL: srl16:
+; NLOOPOPT-COUNT-1: jsr PC, __lshrhi3
+; NOLOOP-LABEL:  srl16:
+; NOLOOP-COUNT-1: jsr PC, __lshrhi3
   %r = lshr i16 %a, %n
   ret i16 %r
 }

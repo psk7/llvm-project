@@ -20,48 +20,73 @@
 > names `PDP11-STATE.md` or the target `README.md` as the file to update, the
 > `-EN` file is meant.
 >
-> Checkpoint updated: **2026-12-26 -- E3.10 DONE: SHIFTS AND ROTATIONS
-> i16 BY A CONSTANT (the table of `PDP11.md` sec. 8.1) + THE OWNER OF THE
-> ROTATION CRASH (sec. 4.5; found at E3.9, pre-existing: "Cannot select:
-> i16 = rotl"). The shifts SHL/SRA/SRL i16 (Custom since E3.1) and, NEW,
-> the rotations ROTL/ROTR i16 are lowered by ONE entry -- LowerShift
-> (`PDP11ISelLowering.cpp`): a constant amount gives ONE target node
-> SHLI/SRAI/SRLI or ROTLI/ROTRI -> the pseudos SHL16/SRA16/SRL16
-> (expanded IN PLACE AFTER REGALLOC like the E3.9 DIVMOD -- only there the
-> N-chain "tst; sxt" of sra #15 is unbreakable) or ROTL16/ROTR16 (a
-> custom inserter: the right rotation needs a temp copy -- ROR is a
-> 17-bit shift through C; with +eis the amounts 4..15 take ASHC by an odd
-> register, except rotr 15 = rotl 1); the variable amounts and (without
-> EIS) the loop class 4..7, 12..14 stay libcalls, the rotations of the
-> loop class -- the generic decomposition or(shl,srl) (all until the SOB
-> loops of E3.11); the EIS ash class is 4..7 AND 9..14 (sec. 8.1: one
-> "ash #+-n"; srl -- a bic mask AFTER it). The forms: ASL_r/ASR_r/ROL_r/
-> ROR_r (ROL/ROR read C), CLRB_r, CLC_cg, ASH_ri, ASHC_ri (the canonical
-> ASL/ASR/ROL/ROR/CLRB/CLC/ASH/ASHC got their CodeGenToMC rows; every
-> Bcc_cg opcode shifted +7 -- 110 MIR pins of seven old tests renumbered,
-> e310-renum.py). On the way (generic, free): "x * 2^k" -- asl/ash;
-> sext i16 -> i32/i64 and the sign of the low word of a signed overflow
-> -- "tst; sxt". Tests: NEW shift-const-noeis.ll (61 functions),
-> shift-const-eis.ll (46), rotate.ll (48) -- CHECK/OPT/EIS/EIS0, OBJ (+
-> the double syntax check; rotate -- both CPUs), MIR after ISel; the OLD
-> tests are updated for the 33 functions whose code changes -- each of
-> them had a shift libcall before (libcalls, sext-zext,
-> mul-overflow/mul-eis/mul-pair, i8, cmp-branch, div-eis, select-call,
-> vla-call); the VLA tests keep their size libcalls (the
-> count of every test VLA became "(n udiv 3)|1" -- the E3.9b shape
-> "size = a libcall" survives: "n << 1" became the command asl). The
-> regression: 1161 = 1105 PASS + 55 Unsupported + 1 XFAIL (the PASS names
-> 1102 -> 1105, exactly the three new tests), the extended run 5652
-> unchanged; the simulator (the three new tests): 310 060 cases in each
-> of the four configurations -O0/-O2 x default/+eis, 0 mismatches; the
-> sweep 258 runs / 86 round-trips; the hazard scan 0 (the E3.10 rules),
-> the call-sequence scan 0; the user's Debug build: PHASE1 563/563 RUN
-> lines, PHASE2 154 of 160 byte-identical + the KNOWN 6 (call x2,
-> mul-eis x2, mul-noeis x2 at -O2 -- a subset of the E3.9b-known 8; the
-> two VLA diffs are gone with the D6 count). The code and the tests are
-> in the working tree, awaiting the user's commit "PDP11 E3.10" (the
-> base is d0f7f6b3cf6d "PDP11 E3.9b").
-> Done before: E3.9b COMMITTED d0f7f6b3cf6d ("PDP11 E3.9b", 2026-12-25;
+> Checkpoint updated: **2026-12-29 -- E3.11 DONE: THE SOB LOOPS -- the
+> shifts and the rotations i16 by a VARIABLE amount and by the constants of
+> the loop class (4..7, 12..14 without EIS; `PDP11.md` sec. 8.1) + THE EIS
+> FORMS WITH A REGISTER COUNT + THE OWNER OF AN E3.10 MISCOMPILE (found at
+> the E3.11 preparation, pre-existing since E3.10: llvm.fshl/fshr.i16(x, x,
+> n) with n >= 16 gave 0 instead of the rotation -- the amount of a funnel
+> shift is modulo the width (LangRef), the E3.10 decomposition did not mask
+> it). The variable amounts and the loop class -- ONE target node per
+> operation (PDP11ISD::SHLV/SRAV/SRLV/ROTLV/ROTRV) -> the pseudos
+> SHL16L/...16V, ROTL16V/ROTR16V with a custom inserter (emitShiftLoop):
+> without EIS a loop -- "mov #n,Rc" (a constant) / the amount itself (a
+> variable; the rotations take it mod 16 by "bic #177760,Rc"; the zero
+> check is the fused pseudo-terminator BRCC_r "tst; beq" -- the rule of the
+> E2.5 fix), the loop-carried value and the counter are PHIs in the body
+> (the loop is visible to the allocator), the back edge is built as
+> "dec Rc; tst Rc; bne L" (DEC_r + BRCC_r -- NOT SOB_cg directly: a
+> terminator that DEFINES a loop-carried value cannot be looped back
+> through the generic passes at -O0, PHIElimination copies before the
+> first terminator and the fast allocator stores after the def -- dead on
+> the back edge; ARM builds t2LoopEndDec at -O1+ only); the command SOB is
+> formed AFTER regalloc by the new own pass PDP11FormSOB (pdp11-form-sob,
+> addPreEmitPass before BranchRelaxation, both pipelines): "dec Rc; tst
+> Rc; bne L" of a self-loop -> "sob Rc,L" when the counter is untouched
+> otherwise and the body (<= 62 words) fits the SOB range (an explicit
+> BR_cg of the exit after the pair is allowed and stays); otherwise the
+> pair stays (the sec. 12 form; the -O0 code carries the allocator's
+> copies between dec and tst -- it stays unfused by design). With +eis the
+> variable amounts are commands: "ash Rc,R", "neg Rc; ash Rc,R", "ashc
+> Rc,Reven" over the pair (0:x) for srl, the rotations "ashc Rc,Rodd" with
+> no mask (the count is the low 6 bits signed -- the result depends on n
+> mod 16); the forms ASH_rr/ASHC_rr/ASHC_PAIR_rr and the CodeGen branch
+> SOB_cg (analyzeBranch: Cond = {SOB_cg, counter}, irreversible;
+> isBranchOffsetInRange EXACT: the offset from the START of the command in
+> [-124, +2]; the canonical SOB got its CodeGenToMC row and lost the
+> erroneous Defs = [PSW]; every Bcc_cg opcode shifted +3 -- 114 MIR pins
+> of seven old tests renumbered, e311-renum.py). The option
+> -pdp11-shift-loops=false (llc takes the hidden options directly -- no
+> -mllvm in LLVM 23): the shifts -- libcalls again, the rotations -- the
+> masked decomposition "and 15" (the fix); minsize: the cost function
+> PDP11Subtarget::preferShiftLibcallForSize exists, but under the current
+> ABI the libcall (6-7 words) is never shorter than the loop (4-6) -- the
+> loops stay (recorded; the user may veto). Tests: NEW shift-sob-loop.ll
+> (29 functions), shift-var.ll (14), shift-minsize-libcall.ll (9),
+> shift-sob-form.mir (the FIRST .mir test of the directory: the pass on
+> post-RA MIR, 11 functions -- the 62/63-word boundary, the dec before
+> the body, the exit BR_cg, the refusals); rotate.ll regenerated (48),
+> shift-const-noeis.ll / shift-const-eis.ll regenerated (the loop class
+> and the variable amounts), the OLD tests updated for the functions whose
+> code changes -- each had a shift libcall before (libcalls.ll
+> shl16/sra16/srl16: the loop now, the libcall names pinned by the
+> no-loop RUN lines NLOOPOPT/NOLOOP; i8.ll lshr8c; cpu-vm1g-mul.ll
+> vm1g_shl), pointers.ll += gepvar (the E3.10 asl: a positive scenario).
+> The regression: 1165 = 1109 PASS + 55 Unsupported + 1 XFAIL (the PASS
+> names 1105 -> 1109, exactly the four new tests), the extended run 5652
+> unchanged; the simulator: 1 946 480 cases (10 tests x -O0/-O2 x
+> default/+eis) + the no-loop mode 28 464, 0 mismatches; the E3.10
+> miscompile reproduced on the preserved E3.10 tools (rotl(1,17) -> 0:
+> 1413 + 1430 mismatches of 2026) and gone on the new ones; the sweep 276
+> runs / 92 round-trips; the hazard scan 0 (the E3.11 scanner: the SOB
+> loop structure, fused and unfused); the call-sequence scan 0; litfail 35
+> cases + every selected RUN line red on the E3.10 tools; the user's
+> Debug build: PHASE1 634/634 RUN lines, PHASE2 174 of 180 byte-identical
+> + the KNOWN 6 (call x2, mul-eis x2, mul-noeis x2 at -O2). The code and
+> the tests are in the working tree, awaiting the user's commit "PDP11
+> E3.11" (the base is 1a26c6aab4e2 "PDP11 E3.10").
+> Done before: E3.10 COMMITTED 1a26c6aab4e2 ("PDP11 E3.10", 2026-12-26;
+> results -- sec. 3.23), E3.9b COMMITTED d0f7f6b3cf6d ("PDP11 E3.9b", 2026-12-25;
 > results -- sec. 3.22), E3.9 COMMITTED fb953625a051 ("PDP11 E3.9", 2026-12-25;
 > results -- sec. 3.21), E3.8 COMMITTED 0323c0d10f9f ("PDP11 E3.8", 2026-12-25;
 > results -- sec. 3.20), E3.7 COMMITTED 354110a69028 ("PDP11 E3.7", 2026-12-24;
@@ -76,8 +101,8 @@
 > 0fb9d1062821 (multiword ADD/SUB i32/i64: ADD/ADC and SUB/SBC chains),
 > E3.2 -- a32153213dd8, E3.1 -- 47bbdb45fbf2, STAGE E2 -- 88a2c92d6110, the
 > English working documents -- 04572b6c8ae2; the next step -- only on the
-> user's explicit instruction (the plan: E3.11, the SOB loops: the
-> variable amounts and the loop class 4..7/12..14).**
+> user's explicit instruction (the plan: E3.12, the shifts i32/i64
+> over the pairs -- ASHC; the residual of sec. 3.24).**
 >
 > State: closed are E0 (architecture registration), E1 (MC layer) and E2
 > (minimal CodeGen: i16, calls, frame, load/store, branching -- both llc
@@ -119,16 +144,23 @@
 > sec. 8.1): the pseudos SHL16/SRA16/SRL16 expanded after regalloc, the
 > rotations by a custom inserter (ASL;ADC chains, a temp copy for the
 > right rotation, ASHC by an odd register at +eis); the variable amounts
-> and the loop class -- libcalls until E3.11; "tst; sxt" for sra #15 (the
-> N-chain, like the E3.9 division); the rotation crash of sec. 4.5 fixed.
-> CodeGen/PDP11 -- 48 tests, 563 RUN lines;
-> regression over the 9 standard paths -- 1161 tests, 0 failures; the
+> and the loop class -- E3.11; "tst; sxt" for sra #15 (the
+> N-chain, like the E3.9 division); the rotation crash of sec. 4.5 fixed;
+> E3.11 -- the SOB loops (the variable amounts and the loop class without
+> EIS: the custom inserter emitShiftLoop builds the loop with the fused
+> BRCC_r zero check and the "dec; tst; bne" back edge, the own pass
+> PDP11FormSOB forms the SOB command after regalloc; with +eis the
+> variable amounts are ASH/ASHC with a register count; the option
+> -pdp11-shift-loops=false; the E3.10 miscompile of the variable rotation
+> by n >= 16 fixed -- the rotation amount is mod 16);
+> CodeGen/PDP11 -- 52 tests (51 .ll + 1 .mir), 635 RUN lines;
+> regression over the 9 standard paths -- 1165 tests, 0 failures; the
 > extended run -- 5652, 0 failures. What has been built and how it is
 > arranged -- sec. 3 (E3.1 -- sec. 3.8, E3.2 -- sec. 3.9, E3.3 -- sec. 3.10,
 > the E2.5 fix -- sec. 3.11, the fix of defect (a) -- sec. 3.12, the fix of
 > defect (b) -- sec. 3.13, the fix of defect (c) -- sec. 3.15, E3.4 -- sec.
 > 3.16, E3.5 -- sec. 3.17, E3.6 -- sec. 3.18, E3.7 -- sec. 3.19, E3.8 -- sec.
-> 3.20, E3.9b -- sec. 3.22, E3.10 -- sec. 3.23);
+> 3.20, E3.9b -- sec. 3.22, E3.10 -- sec. 3.23, E3.11 -- sec. 3.24);
 > the E3 plan with steps and pitfalls -- sec. 4 (status and deviations -- at
 > the beginning of the corresponding step); API lessons -- since 2026-12-23
 > in the SEPARATE file `PDP11-LESSONS-EN.md` (the former sec. 5; items
@@ -136,7 +168,7 @@
 > 121-128 -- the fix of defect (a), 129-138 -- the fix of defect (b), 139-141
 > -- the preparation and the fix of defect (c), 142-150 -- E3.4, 151-159 -- E3.5,
 > 160-176 -- E3.6, 177-194 -- E3.7, 195-214 -- E3.8, 215-228 -- E3.9,
-> 229-238 -- E3.9b, 239-252 -- E3.10);
+> 229-238 -- E3.9b, 239-252 -- E3.10, 253-268 -- E3.11);
 > environment and scripts --
 > sec. 1 and sec. 6 (the control build was rebuilt on R: after the F:
 > crash, and repaired on 2026-12-23 after the TEMP cleanup of Windows). The
@@ -241,7 +273,10 @@ after the F: crash)
   FileCheck/not/split-file/count, llvm-{readobj,readelf,objdump,nm,size,objcopy,
   strip,ar,dwarfdump,symbolizer}, obj2yaml/yaml2obj
 
-**Mandatory regression for every step -- 9 standard paths** (at E3.10:
+**Mandatory regression for every step -- 9 standard paths** (at E3.11:
+1165 tests = 1109 PASS + 55 Unsupported + 1 XFAIL (E3.11 adds four
+CodeGen FILES +72 RUN lines -- 563 -> 635 RUN lines of CodeGen/PDP11: 634
+in the 51 .ll tests + 1 in the first .mir test); at E3.10:
 1161 tests = 1105 PASS + 55 Unsupported + 1 XFAIL (E3.10 adds three
 CodeGen FILES +47 RUN lines -- 516 -> 563 RUN lines of CodeGen/PDP11);
 at E3.9b: 1158 tests = 1102 PASS + 55 Unsupported + 1 XFAIL (E3.9b adds
@@ -270,7 +305,7 @@ fix: 1142 = 1086 + 55 + 1; at E3.3 it was 1141 =
 way; Unsupported/XFAIL
 are target-independent, the pre-existing ones;
 the list of Unsupported by name is in the log with `--show-unsupported`, the
-baseline is `R:\etc\temp\opencode\e310.log` (the previous one -- `e39b.log`;
+baseline is `R:\etc\temp\opencode\e311.log` (the previous one -- `e310.log`;
 name comparison --
 `e33-regcmp.ps1 -Base <baseline> -Now <log>` -- its "unsupported names"
 line works, its "pass lines" part is a no-op that ends with a harmless
@@ -279,11 +314,11 @@ line works, its "pass lines" part is a no-op that ends with a harmless
 summary; THE NAMES of the PASSING tests -- since E3.9b:
 `powershell -File R:\etc\temp\opencode\e39\e39-regv.ps1 -Tag <t> -Base
 <the -v base log of the previous step>` (a second run of the 9 paths with
-lit -v; the -sv logs carry no per-test lines -- lesson 191; the E3.10
-base is `R:\etc\temp\opencode\e39bv.log`, 1102 names): PASS names
-1102 -> 1105, differences = exactly the three new tests, "REGV: OK");
+lit -v; the -sv logs carry no per-test lines -- lesson 191; the E3.11
+base is `R:\etc\temp\opencode\e310v.log`, 1105 names): PASS names
+1105 -> 1109, differences = exactly the four new tests, "REGV: OK");
 the extended run -- `fixa-ext.ps1 -Tag <t>` (the paths:
-`e31-ext-paths.txt`; at E3.10, at E3.9b and at E3.9: 5652 = 5634 + 3 + 15,
+`e31-ext-paths.txt`; at E3.11, at E3.10, at E3.9b and at E3.9: 5652 = 5634 + 3 + 15,
 UNCHANGED);
 the 9-path run itself -- `powershell -File R:\etc\temp\opencode\e32-reg9.ps1 -Tag
 <log name> -Base <baseline>`):
@@ -315,7 +350,8 @@ unstable -- run it separately. `TargetParserTests` (TripleTest 29/29) -- only
 when Triple is edited. Before fixating a step -- a sweep of all positive
 CodeGen/PDP11 tests with the verifier at -O0/-O1/-O2 x both pipelines + the
 "double syntax check" at -O2:
-`powershell -File R:\etc\temp\opencode\e31-sweep.ps1` (at E3.10:
+`powershell -File R:\etc\temp\opencode\e31-sweep.ps1` (at E3.11:
+276/276 runs, 92/92 round-trips; at E3.10:
 258/258 runs, 86/86 round-trips; at E3.9b: 240/240 runs, 80/80 round-trips; at E3.9: 234/234 runs, 78/78 round-trips; at E3.7: 216/216
 runs, 72/72 round-trips; at E3.6: 198/198
 runs, 66/66 round-trips; at E3.5: 174/174 runs, 58/58 round-trips; at E3.4: 168/168
@@ -325,13 +361,21 @@ runs, 56/56 round-trips; at the fix of defect
 150/150 runs, 50/50 round-trip; at E3.3 -- 144/144 and 48/48), and the hazard
 scan (a flag-setting instruction between a compare and a Bcc in the asm of
 every positive test x -O0/-O1/-O2 x both pipelines; since the E2.5 fix it
-must stay at 0; since E3.10 the scanner is
-`R:\etc\temp\opencode\e310\e310-scan-hazard-all.ps1` -- the same rules
+must stay at 0; since E3.11 the scanner is
+`R:\etc\temp\opencode\e311\e311-scan-hazard-all.ps1` -- the same rules
 plus (4) every SXT right after its N producer (a mov into the odd register
 or a tst), (5) an ADC after add/sub/adc/sbc/asl skipping the C-neutral
 reloads, (6) a ROR after clc or another ror and a ROL after another rol
 (the first ror/rol of the two special #15 sequences reads a garbage C and
-is recognised by the pair): at E3.10 -- 258/258 runs, 0 hazards; the base
+is recognised by the pair), (7) the STRUCTURE of a fused SOB loop "sob
+Rc,L" (the label above, no label/branch/call inside the body, only the
+body instructions and mov, the counter written only by a reload) and
+(7b) the same for the UNFUSED -O0 form "dec Rc; ...; tst Rc; bne L" (the
+counter written only by a reload and the single dec; a backward bne
+without a dec of the tested register is an ordinary IR loop; the
+negative controls `e311\probe\hazardctl` and `hazardctl2` catch exactly
+the 5 + 5 deliberate breaks): at E3.11 -- 276/276 runs, 0 hazards; at
+E3.10 -- 258/258 runs, 0 hazards; the base
 scanner `e33-scan-hazard-all.ps1`: at E3.7, E3.6 and E3.5 -- 216/216,
 198/198 and 174/174
 runs, 0 hazards; at E3.4 and at the fix of defect (b) -- 168/168 and 162/162 runs, 0 hazards; at the fix of defect (a) -- 156/156
@@ -345,7 +389,9 @@ frame, S = another read of SP (llvm.stacksave) inside a frame, N = a
 frame opened before the outer frame's own copy) and the MIR after ISel
 (`e39b-scanseq.py`); since E3.9b it must stay at 0 (at E3.9b: 480 llc
 runs, 7272 functions, 280 frames, 2056 sequences, 0/0; at E3.10: 516 llc
-runs, 9132 functions, 268 frames, 2200 sequences, 0/0; the E3.9 tools:
+runs, 9132 functions, 268 frames, 2200 sequences, 0/0; at E3.11: 552 llc
+runs, 9768 functions, 268 frames, 1800 sequences, 0/0 (fewer call
+sequences: the shift libcalls became loops); the E3.9 tools:
 12 and 4 -- mul-eis.ll mul_vla, mul-pair.ll pair_vla).
 
 **RUN-line template for a CodeGen test** (mandatory since E2.7: both pipelines
@@ -2640,6 +2686,207 @@ user's commit "PDP11 E3.9").
   i32/i64 shifts -- E3.12; the mulh chains (MULHS/MULHU stay Expand) --
   the revisit moved to E4.
 
+### 3.24 Results of E3.11 -- the SOB loops: the shifts and the rotations i16 by a variable amount and by the constants of the loop class
+
+- **What is built.** The column "variable n" and the loop class of the
+  table of `PDP11.md` sec. 8.1: ONE target node per operation
+  (`PDP11ISD::SHLV/SRAV/SRLV/ROTLV/ROTRV`; the amount is a register or a
+  constant) selected into the pseudos SHL16L/SRA16L/SRL16L (a constant of
+  the loop class, 4..7 and 12..14 -- no zero check), SHL16V/SRA16V/
+  SRL16V and ROTL16V/ROTR16V (a variable amount), all with a custom
+  inserter -- `emitShiftLoop` (`PDP11ISelLowering.cpp`); the constant
+  loop class of the ROTATIONS goes through the E3.10 ROTL16/ROTR16 into
+  the same inserter.
+  - The loop without EIS: the counter "mov #n,Rc" (a constant) or the
+    amount itself (a variable: a copy only if the amount lives on; the
+    rotations take it mod 16 by "bic #177760,Rc" -- a bounded loop); the
+    zero check is the fused pseudo-terminator BRCC_r "tst Rc; beq exit"
+    (the E2.5 rule: a copy between a separate TST and BEQ would change
+    Z); the loop body = ONE step of the E3.10 table (asl / asr / clc;ror
+    / asl;adc / clc;ror t;ror x with the temp copy t -- NOT the spec's
+    "BCC 3f; BIS" form: a branch inside the body would split the block
+    and the pair ROR -> BCC is the E2.5 hazard class); the loop-carried
+    value x, the copy t and the counter c are PHIs at the top of the
+    body (the function is in SSA: a vreg with two defs is rejected by the
+    verifier); the back edge is "dec Rc; tst Rc; bne L" (DEC_r + the
+    pseudo-terminator BRCC_r), the result -- replaceRegWith(dst, x2) for
+    a constant (the body runs at least once) or a two-incoming PHI in
+    the exit block for a variable amount; the new blocks get the call
+    frame size of the insertion point (the rule of the fix of defect
+    (b)).
+  - **THE DESIGN CORRECTION (the preparation's D2/D6 assumed SOB_cg from
+    the inserter -- found by reading the generic code BEFORE the first
+    edit):** a terminator that DEFINES a loop-carried value cannot be
+    looped back through the generic passes: PHIElimination inserts the
+    PHI copy BEFORE the first terminator of the predecessor
+    (`findPHICopyInsertPoint` = `getFirstTerminator`, PHIEliminationUtils
+    .cpp:52) -- for "c = PHI [cnt, head], [c2, loop]; c2 = SOB_cg c" the
+    copy lands before the SOB, a use before its def; `isUnspillable
+    Terminator` (ARM t2LoopEndDec) only renames the def, and the fast
+    allocator then stores a def AFTER the defining instruction
+    (RegAllocFast.cpp:1124) -- for a branch that is the fallthrough
+    path only, the slot is never updated on the back edge: an infinite
+    loop. ARM forms such loops only at -O1+ (ARMTargetMachine.cpp:422).
+    The "dec; bne" pair alone is no better: the PHI copies land between
+    DEC and BNE and MOV sets N/Z (the E3.5 class; the preparation's MIR
+    experiment used DEC + BNE and was correct at -O0 only because the
+    counter's copy happened to be the last one). Hence: the back edge is
+    "dec; tst; bne" at every level -- the tst inside BRCC_r restores the
+    flags after any copies -- and the SOB command is formed after
+    regalloc.
+  - **The pass PDP11FormSOB** (NEW `PDP11FormSOB.cpp`; "pdp11-form-sob";
+    legacy `createPDP11FormSOBPass`, new PM `PDP11FormSOBPass`;
+    addPreEmitPass BEFORE BranchRelaxation in both pipelines): in every
+    block the pair "dec Rc; tst Rc; bne L" (DEC_r + BRCC_r BNE_cg) whose
+    target L is the block ITSELF -> "sob Rc,L" (the pseudo SOB_cg -> the
+    canonical SOB in `PDP11MCInstLower`), when (1) Rc is touched in the
+    block by nothing but the dec and the branch (no copies/reloads of the
+    counter -- on -O0 there are some, and the fusion is forbidden: a
+    reload at the top of the iteration would give the initial value
+    again), (2) nothing between the dec and the branch reads PSW (the
+    branch's own tst is its compare; SOB sets no flags), (3) the body
+    without the dec and the branch is <= 62 words (the SOB range: 0..63
+    words back from PC+2 = the offset from the START of the command >=
+    -124 bytes; computed like BranchRelaxation does); an explicit BR_cg
+    of the exit after the pair (the exit is not the layout successor)
+    is accepted and stays after the sob. Otherwise the pair stays -- the
+    sec. 12 form (on -O0 always: the fast allocator's copies). SOB_cg is
+    produced ONLY here and only in range; `isBranchOffsetInRange(SOB_cg)`
+    is exact and `reverseBranchCondition` is "irreversible" -- the
+    generic BranchRelaxation cannot repair it (its trampoline for an
+    irreversible branch goes FORWARD, BranchRelaxation.cpp:535-573; with
+    an inexact "always true" it would not converge), so the pass runs
+    before it and BranchRelaxation only ever sees in-range SOBs.
+  - With +eis (no loop, no mask): shl "ash Rc,R"; sra "neg Rc; ash
+    Rc,R"; srl -- the pair (0:x) "clr Reven; mov Rodd,x; neg Rc; ashc
+    Rc,Reven", the result is the low word (REG_SEQUENCE + ASHC_PAIR_rr +
+    a COPY of sub_lo); the rotations "mov Rodd,x; [neg Rc;] ashc Rc,Rodd;
+    mov Rodd,dst" -- the count is the low 6 bits signed and for an odd
+    register every step is a 16-bit rotate, so the result depends on n
+    mod 16 whatever the sign (self-tested with the amounts 16..65535).
+  - The option `-pdp11-shift-loops` (`cl::opt`, default true; llc of
+    LLVM 23 takes the hidden options DIRECTLY -- there is no -mllvm):
+    false -- the variable shifts are libcalls again (the E3.1 names),
+    the constants of the loop class -- libcalls, the rotations -- the
+    generic decomposition "or (shl x, n), (srl x, 16-n)" WITH THE MASKS
+    "and 15" (the EIS forms stay). minsize: `PDP11Subtarget::
+    preferShiftLibcallForSize(LoopWords, LibcallWords)` = "the libcall is
+    shorter" (the estimates: the libcall 7 words for a constant amount /
+    6 for a register, the loop = init + zero check + body + sob by
+    `shiftLoopWords`) -- implemented per the spec, but under the current
+    ABI (the second libcall argument goes through the stack) the libcall
+    is NEVER shorter: the loops stay under minsize; recorded, the user
+    may veto (the alternative "minsize -> the libcall for the variable
+    amounts" is a larger code).
+  - **THE E3.10 MISCOMPILE (found at the preparation by running the
+    SPEC of the new tests on the E3.10 tools with the widened amount
+    pool; pre-existing since E3.10):** llvm.fshl/fshr.i16(x, x, n) with
+    n >= 16 gave 0 instead of the rotation (rotl(1, 17) -> 0, expected
+    2): LangRef -- the shift amount of a funnel shift is modulo the
+    element size, DAGCombiner folds "fshl x, x, n -> rotl x, n" and
+    "rot x, c -> rot x, c % 16" without a mask, and the E3.10
+    `expandRotate` built "or (shl x, n), (srl x, 16-n)" UNMASKED -- both
+    shifts are poison for n >= 16 (the libcalls return 0); the amounts
+    0..15 were right (n = 16 right by accident), 1413..1907 of ~2026
+    cases wrong for 16..65535. Before E3.10 the same code crashed
+    ("Cannot select: i16 = rotl"). FIXED by E3.11: the variable rotation
+    is the loop (mod 16 by the bic) or the EIS form; in the no-loop mode
+    the decomposition masks both amounts (for n = 0 "x | x" = x needs no
+    select). The i8/i32/i64 rotations and the two-operand funnel shifts
+    are not affected (the generic expandFunnelShift masks).
+- **The actions.** The TD: 12 new opcodes (ASH_rr/ASHC_rr/ASHC_PAIR_rr,
+  the five SDNodes, the eight pseudos, SOB_cg); every Bcc_cg opcode
+  shifted +3 (BNE_cg 398 -> 401, BEQ_cg 370 -> 373, ...). The code: 14
+  source files by `e311-apply.py` (+687/-105) + the new
+  `PDP11FormSOB.cpp` (197 lines): `PDP11InstrInfo` -- SOB_cg as a
+  CodeGen branch (analyzeBranch: Cond = {SOB_cg, counter}, the target is
+  operand 2; insertBranch; reverseBranchCondition "irreversible";
+  isBranchOffsetInRange exact [-124, +2] for SOB and SOB_cg; the sizes
+  of the EIS forms and SOB_cg); `PDP11MCInstLower` -- SOB_cg -> the
+  canonical SOB, ASH_rr/ASHC_rr join the ASH_ri/ASHC_ri case, the pair
+  ASHC joins the MUL_PAIR/DIV group; the canonical SOB in
+  `PDP11InstrInfo.td` got `PDP11MCRel<"SOB", 1>` and lost the erroneous
+  "Defs = [PSW]" (a leftover of E1); `PDP11Subtarget` -- the libcall
+  word estimates + the cost function; `emitRotate` sends the loop class
+  (4..7, 12 without EIS) to the loop; the loop class in
+  `emitShiftSeq` is `llvm_unreachable` now.
+- **The deviations from the sketch (sec. 4.3).** (D1) "dec; tst; bne" +
+  the post-RA pass instead of SOB_cg from the inserter (THE DESIGN
+  CORRECTION above); (D2) the right rotation in the loop via the temp
+  copy t (the E3.10 step), not the spec's "BCC 3f; BIS #100000,R"; (D3)
+  the zero check is the fused BRCC_r (the spec's "MOV sets Z, no separate
+  TST" would be the E2.5 hazard as soon as a copy lands in between);
+  (D4) the rotations take the amount mod 16 (a bounded loop), the shifts
+  do not (n >= 16 is poison); (D5) the loops at -O0 too (the unfused
+  form -- bloated by the copies and spills of the fast allocator, 16
+  instructions for shl #4, correct); (D6) minsize never picks the
+  libcall under this ABI (the cost function exists, the test
+  shift-minsize-libcall.ll pins the loops; the libcall path through the
+  option); (D7) the test names: shift-var.ll (the spec's
+  shift-sob-var.ll), the pass test shift-sob-form.mir (the preparation
+  planned shift-sob-relax.mir for a relaxation pass).
+- **The tests.** NEW: shift-sob-loop.ll (29 functions: shl/sra/srl x
+  {4,5,6,7,12,13,14}, the live variants, a store, a call sequence, a
+  loop inside an IR loop, pressure, i8; CHECK/OPT -- the exact -O0/-O2
+  bodies, OBJ (the <fn+off> annotation pins the target of every sob),
+  the double syntax check, EIS/EIS0/OBJE, MIR in the CFG form), shift-var
+  .ll (14: the variable shifts, the amount/source live after, two shifts
+  with one amount, a store, call sequences, inside an IR loop, pressure,
+  i8; + EIS forms, MIR/MIRE), shift-minsize-libcall.ll (9 minsize
+  functions: CHECK/OPT -- the loops, NOLOOP/NOLOOPE -- the option: the
+  libcalls and the masked decomposition, EIS), shift-sob-form.mir (the
+  pass on post-RA MIR: 62 words fused / 63 not; the dec before the body
+  fused; the exit BR_cg; the refusals -- another register, the counter
+  read between dec and the branch, two defs of the counter, a flag
+  reader, a non-self target, BEQ, no dec). REGENERATED: rotate.ll (48;
+  the loop class and the variable amounts are loops now, the amounts
+  >= 16 in the simulator SPEC), shift-const-noeis.ll / shift-const-eis.ll
+  (the libcall amounts and the variable amounts). The OLD tests: 65
+  functions whose code changes (each had a shift libcall before; the
+  rehearsal `e311-after.py`: 312 changed triples = exactly the BEFORE
+  list) -- libcalls.ll shl16/sra16/srl16 BY HAND (CHECK/OPT pin the loop
+  -- "dec R", "tst R", "bne .LBB" at -O0, "sob R{{[0-5]}}, .LBB" at -O2;
+  FOUR new RUN lines with -pdp11-shift-loops=false, the prefixes
+  NLOOPOPT/NOLOOP pin the three libcall names -- the purpose of the test
+  survives through the option), i8.ll lshr8c and cpu-vm1g-mul.ll
+  vm1g_shl (e311-updold.py), pointers.ll += gepvar (the E3.10 "asl; add"
+  -- a positive scenario; the simulator SPEC "16,16"); the MIR pins of
+  seven old tests +3 (114 pins, e311-renum.py).
+- **The numbers.** The regression 1165 = 1109 + 55 + 1 (the names +4);
+  the extended run 5652 unchanged; the simulator: 1 946 480 cases (10
+  tests x -O0/-O2 x default/+eis: shift-sob-loop 58 490 x4, shift-var
+  28 802 x4, shift-minsize-libcall 18 282 x4, rotate 94 732 x4,
+  shift-const-noeis 122 934 x4, shift-const-eis 92 550 x4, pointers 2 036
+  x4, i8 62 695 x2, cpu-vm1g-mul 10 167 x2) + the no-loop mode 28 464 --
+  0 mismatches (the 20 the tool counts are artifacts identical on the
+  E3.10 tools: sum8 of i8.ll with n = 9 -- the widened "n" pool overruns
+  the 8-byte block; the +eis runs of the division files -- the first
+  pool value 0 is a division by zero); THE F9 CHECK: the E3.10 miscompile
+  reproduced on the preserved E3.10 tools (rotl_v/rotr_v with the
+  amounts 16,17,18,32: 1413 + 1430 mismatches of 2026) and gone on the
+  new ones (0 at -O0/-O2 x default/+eis); the self-test of the sequences
+  (48: 74 534 + 22 300 cases x -O0/-O2) 0 on the new tools; litfail: 35
+  cases, every deliberate fragment fails by its own directive; on the
+  E3.10 tools every selected RUN line is red (39 prefix checks; the
+  EIS/EIS0/OBJE of shift-sob-loop.ll are green there by design -- they
+  pin the E3.10 forms); the sweep 276/92/0; the hazards 276/0/0 (the
+  E3.11 scanner, the rules (1)..(7b); the negative controls 30 + 30);
+  the call-sequence scan 0/0 (552 llc runs, 9768 functions); the
+  user's Debug build: PHASE1 634/634, PHASE2 174 of 180 + the known 6
+  (call x2, mul-eis x2, mul-noeis x2 at -O2); the direct compiles of the
+  changed tests 156 of 160 identical -- the 4 others are the ORDER of
+  two independent moves at -O0 +eis (libcalls.ll sdivrem16, the E3.9
+  pair copies; no RUN line covers it, PHASE1 is green).
+- **The residual (recorded, not implemented).** On -O0 the loop stays
+  "dec; tst; bne" with the allocator's copies (16 instructions for shl
+  #4 -- the fast allocator without the coalescer; a SOB needs the
+  counter in one register); a rotation by a variable amount without EIS
+  costs two registers (the copy t) plus the counter; the shifts i32/i64
+  -- E3.12 (the loop bodies of pairs, the same pass forms their SOB);
+  the general HardwareLoops-like formation of SOB for ordinary counted
+  loops -- E9 (sec. 12); the minsize decision (D6) is the user's to
+  revisit.
+
 ---
 
 ## 4. E3 STAGE PLAN
@@ -3397,7 +3644,19 @@ according to the table of sec. 8.1.
   flag-setting (a test with pressure).
 
 #### E3.11 - SOB loops: shifts/rotations by n >= 4 and variable ones [L]
-**Follow-up work:** shifts without EIS that are not covered by repetitions, and
+**DONE 2026-12-29 (sec. 3.24; the base 1a26c6aab4e2). The deviations from
+the sketch: the back edge is built as "dec Rc; tst Rc; bne L" (DEC_r +
+the pseudo-terminator BRCC_r) and the SOB command is formed AFTER
+regalloc by the own pass PDP11FormSOB -- NOT SOB_cg from the inserter (a
+terminator that defines a loop-carried value cannot be looped back at
+-O0: PHIElimination copies before the first terminator, the fast allocator
+stores after the def -- sec. 3.24); the right rotation in the loop via the
+temp copy (not "BCC 3f; BIS"); the zero check is the fused BRCC_r; the
+rotations take the amount mod 16; the loops at -O0 too (unfused); minsize
+never picks the libcall under this ABI (the cost function exists). The
+E3.10 miscompile of the variable rotation by n >= 16 is fixed on the
+way. The pass test: shift-sob-form.mir.**
+**Follow-up work (the original sketch):** shifts without EIS that are not covered by repetitions, and
 the variable shift -- an `SOB` loop (spec sec. 8.1): the pseudos
 `Shl16/Sra16/Srl16` (+ `Rotl16/Rotr16`) with usesCustomInserter, the expansion
 `EmitShiftInstr` (an analogue of MSP430TargetLowering::EmitShiftInstr; instead
@@ -3570,7 +3829,11 @@ types") does not depend on it.
   Predicates -- AsmPrinter will check the feature by the STI.
 - **SOB:** only backwards and <= 63 words; BranchRelaxation for irreversible
   branches places the branch FORWARD -- do not let SOB get "out of range"
-  (E3.11).
+  (E3.11). RESOLVED by E3.11 (sec. 3.24): SOB_cg is produced only by
+  PDP11FormSOB and only in range (the body <= 62 words); outside the range
+  the "dec; tst; bne" pair stays; `isBranchOffsetInRange(SOB_cg)` is exact.
+  A new finding: the defining-terminator problem of a loop-carried counter
+  at -O0 (lesson 254).
 - **RuntimeLibcalls.td:** a change rebuilds almost everything; after it -- a
   full build of the user's build with the tools; "an implementation without a
   name" gives nullptr, not Unsupported (sec. 5 item 65) -- every new name only
@@ -4088,6 +4351,45 @@ into account in sec. 3.7 and sec. 5):
       `e310-fixstate.py` (the fixation of the state documents) +
       `e310-lessons.txt` / `e310-pdp11md-row.txt` (their texts) +
       `e310-fixacheck.cmd` + `e310-backup.ps1`.
+    - E3.11 (2026-12-28/29; the directory `R:\etc\temp\opencode\e311\`):
+      `e311-plan.md` (the preparation record: the facts F1-F15, the
+      decisions D1-D13, the design per file, the code sketches, the
+      recipe V0-V11, the pitfalls, the questions for the user) and
+      `e311-progress.md` (the operational journal: THE DESIGN CORRECTION
+      and the results V0-V11 are there); `e311-apply.py` -- THE SOURCE OF
+      TRUTH of the 14 source-file edits (+687/-105; the edits by LINE
+      NUMBERS of HEAD with ASCII signatures; the anchors write nothing
+      without --go) + the new file `PDP11FormSOB.cpp` written directly;
+      `e311-seq.py` -- THE TABLE of the sequences (the C++ mirrors it)
+      + `e311-mkselftest.py` (48 sequences on naked functions);
+      `e311-sim.py` (a layer over e310-sim.py: SOB, the pair ASHC, the
+      pools "n" 0..15 / "r"; the SPEC of the tests; --old / --bin /
+      --feat; the tool choice is applied AFTER the chain is loaded --
+      the e39b layer silently overrode it before, lesson 262) +
+      `e311-sim-noloop.py` (the option -pdp11-shift-loops=false goes to
+      llc only) + `e311-sim-pr.py` (the probe driver) + `e311-v6sim.py`
+      (the simulator on all the changed tests, both CPUs x -O0/-O2 ->
+      `e311-v6-sim.log`); `e311-matrix.py` (the per-function signature
+      matrix of `probe\probe1.ll`; `probe1-AFTER*.txt`); `e311-before.py`
+      / `e311-after.py` (the BEFORE/AFTER stands `e311\before\`,
+      `e311\after\`: 312 changed triples = exactly the BEFORE list; the
+      "regressions" it reports for E3.11 are the expected artifacts --
+      gepvar new, viaptr renumbered .LBB4 -> .LBB5, the new tests absent
+      from the BEFORE stand); `e311-mktest.py` (the three new tests +
+      rotate.ll + the two shift-const-* from `stage\*.src.ll`; the CFG
+      MIR form) + `e311-mkstage2.py` (the stage copies of the shift-const
+      tests) + `e311-updold.py` (i8.ll, cpu-vm1g-mul.ll) + `e311-mkmir.py`
+      (shift-sob-form.mir) + `e311-renum.py` (the Bcc_cg pins +3: 114
+      pins) + `e311-blocks.py` (prints check blocks: the helper for the
+      litfail cases); `e311-scan-hazard-all.ps1` (the E3.11 edition: the
+      rules (1)..(7b); -Dir for the controls `probe\hazardctl`,
+      `probe\hazardctl2`) + `e311-regall.ps1` (V8a-h; its log
+      `e311-regall.log`) + `e311-litfail.py [--old]` (35 cases) +
+      `e311-userdirect.py` (the direct compiles on the user's build);
+      `e311\ctl310\bin\` -- THE PRESERVED E3.10 TOOLS (llc, llvm-mc,
+      llvm-objdump): the --old side; `e311-fixstate.py` (the fixation)
+      + `e311-fixacheck.cmd` + `e311-backup.ps1`. LESSONS of the step:
+      253-268.
 - **Verification of the user's build** (Debug + assertions, clang64, shared
   libraries): `llc -version` -> pdp11; replay of the RUN lines with its
   binaries by the stand above; byte-for-byte agreement with the control
@@ -4114,7 +4416,14 @@ into account in sec. 3.7 and sec. 5):
   the build: 17 steps + 2 after a comment-only fix, 0 warnings, 0
   errors; "both refuse" 8, the same known 8 of E3.9 -- call x2, mul-eis
   x2, mul-noeis x2, mul-pair x2 at -O2; vla-call.ll (4 variants) and the
-  changed sel_vla are byte-identical between the builds), at E3.10 --
+  changed sel_vla are byte-identical between the builds), at E3.11 --
+  174 of 180 (RUN lines -- 634/634, 51 .ll tests; the build: 42 steps,
+  0 warnings, 0 errors -- after deleting the 24 Target\PDP11 .obj,
+  lesson 193; "both refuse" 8; the differences 6 -- the known 6; the
+  four new tests byte-identical; the direct compiles of the changed
+  tests 156 of 160 identical, the 4 others = the order of two
+  independent moves at -O0 +eis in libcalls.ll sdivrem16, outside
+  every RUN line), at E3.10 --
   160 of 168 (RUN lines -- 563/563, 48 tests; the build: 39 steps, 0
   warnings, 0 errors -- after deleting the 25 Target\PDP11 .obj,
   lesson 193; "both refuse" 8; the differences 6 -- call x2, mul-eis x2,

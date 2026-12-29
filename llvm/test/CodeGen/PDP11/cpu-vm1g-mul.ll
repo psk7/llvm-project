@@ -152,28 +152,40 @@ define i16 @vm1g_shl(i16 %a, i16 %n) nounwind {
 ; VM1G-LABEL: vm1g_shl:
 ; VM1G:       ; %bb.0:
 ; VM1G-NEXT:    mov R1, -(SP)
-; VM1G-NEXT:    mov R2, -(SP)
-; VM1G-NEXT:    tst -(SP)
-; VM1G-NEXT:    mov SP, R1
-; VM1G-NEXT:    mov 10(SP), R2
-; VM1G-NEXT:    mov R2, @R1
-; VM1G-NEXT:    jsr PC, __ashlhi3
-; VM1G-NEXT:    tst (SP)+
-; VM1G-NEXT:    mov (SP)+, R2
+; VM1G-NEXT:    mov 4(SP), R1
+; VM1G-NEXT:    tst R1
+; VM1G-NEXT:    beq .LBB4_2
+; VM1G-NEXT: .LBB4_1:
+; VM1G-NEXT:    asl R0
+; VM1G-NEXT:    sob R1, .LBB4_1
+; VM1G-NEXT: .LBB4_2:
 ; VM1G-NEXT:    mov (SP)+, R1
 ; VM1G-NEXT:    rts PC
 ;
 ; VM1G0-LABEL: vm1g_shl:
 ; VM1G0:       ; %bb.0:
 ; VM1G0-NEXT:    mov R1, -(SP)
-; VM1G0-NEXT:    mov R2, -(SP)
-; VM1G0-NEXT:    tst -(SP)
-; VM1G0-NEXT:    mov 10(SP), R2
-; VM1G0-NEXT:    mov SP, R1
-; VM1G0-NEXT:    mov R2, @R1
-; VM1G0-NEXT:    jsr PC, __ashlhi3
-; VM1G0-NEXT:    tst (SP)+
-; VM1G0-NEXT:    mov (SP)+, R2
+; VM1G0-NEXT:    sub #4, SP
+; VM1G0-NEXT:    mov R0, R1
+; VM1G0-NEXT:    mov 10(SP), R0
+; VM1G0-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; VM1G0-NEXT:    mov R0, R1
+; VM1G0-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; VM1G0-NEXT:    tst R0
+; VM1G0-NEXT:    beq .LBB4_2
+; VM1G0-NEXT: .LBB4_1:
+; VM1G0-NEXT:    mov 2(SP), R0                           ; 2-byte Folded Reload
+; VM1G0-NEXT:    mov 0(SP), R1                           ; 2-byte Folded Reload
+; VM1G0-NEXT:    asl R1
+; VM1G0-NEXT:    dec R0
+; VM1G0-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; VM1G0-NEXT:    mov R0, R1
+; VM1G0-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; VM1G0-NEXT:    tst R0
+; VM1G0-NEXT:    bne .LBB4_1
+; VM1G0-NEXT: .LBB4_2:
+; VM1G0-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; VM1G0-NEXT:    add #4, SP
 ; VM1G0-NEXT:    mov (SP)+, R1
 ; VM1G0-NEXT:    rts PC
   %p = shl i16 %a, %n

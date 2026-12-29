@@ -2098,3 +2098,174 @@
      not covered by the generator's style gate -- its prose lines and
      section separators must be <= 80 columns as in the old tests
      (78-80); check them before the first lit run.
+253. **The E3.10 miscompile: the amount of a rotation is modulo the width.
+     Never an unmasked variable shift inside a rotation expansion.** Found
+     at the E3.11 preparation by running the simulator SPEC of the NEW
+     tests on the OLD tools with the widened amount pool ("r": any 16-bit
+     value): llvm.fshl/fshr.i16(x, x, n) with n >= 16 gave 0 (rotl(1, 17)
+     -> 0, expected 2). The law: LangRef -- "the shift argument is treated
+     as an unsigned amount modulo the element size"; DAGCombiner folds
+     "fshl x, x, n -> rotl x, n" and "rot x, c -> rot x, c % 16" WITHOUT a
+     mask. The E3.10 expandRotate built "or (shl x, n), (srl x, 16-n)" --
+     both shifts are poison for n >= 16 (the libcalls return 0); the
+     amounts 0..15 were right, n = 16 right by accident (16 - 16 = 0), so
+     the E3.10 SPEC with its pool 0..8 saw nothing. Two rules: (1) the
+     SPEC of the step is run on the old tools not only to prove the
+     references but with the FULL argument domain of the new tests; (2) a
+     "Cannot select" crash turned into a value (E3.10) must be re-checked
+     over the whole domain, not only where the crash used to be. The
+     verification of the fix: the same probe on the preserved old tools
+     (1413 + 1430 mismatches of 2026) and on the new ones (0).
+254. **A terminator that DEFINES a loop-carried value cannot be looped
+     back through the generic passes at -O0.** The preparation planned
+     SOB_cg emitted by the custom inserter with the counter as a PHI
+     ("c = PHI [cnt, head], [c2, loop]; c2 = SOB_cg c"). Reading the
+     generic code BEFORE the first edit: PHIElimination inserts the PHI
+     copy BEFORE the first terminator of the predecessor
+     (`findPHICopyInsertPoint` = `getFirstTerminator`, PHIEliminationUtils
+     .cpp:52) -> the copy "c = c2" lands before the SOB -- a use before
+     its def (at -O0, without the coalescer, it stays; the fast allocator
+     reloads garbage). `TII->isUnspillableTerminator` (the ARM
+     t2LoopEndDec trick) only RENAMES the def; the fast allocator then
+     stores a def AFTER the defining instruction (RegAllocFast.cpp:1124)
+     -- for a branch that is the fallthrough path only; the slot is never
+     updated on the back edge: an infinite loop. ARM forms such loops only
+     at -O1+ (ARMTargetMachine.cpp:422: `getOptLevel() != None`). The
+     "dec; bne" pair alone is no better (see 255). THE FIX: the back edge
+     is "dec Rc; tst Rc; bne L" (DEC_r + the fused pseudo-terminator
+     BRCC_r) at every opt level, and the SOB command is formed after
+     regalloc by an own pass (PDP11FormSOB). The MIR experiment of the
+     preparation used DEC + BNE as a stand-in -- "the experiment's shape
+     must be the EXACT shape of the plan": a stand-in that is not a
+     terminator hides exactly the terminator-specific behaviour.
+255. **At -O0 the PHI copies land between DEC and BNE, and MOV sets N/Z.**
+     The -O0 output of the "dec; bne" experiment was correct only by the
+     coincidence of the copy order (the counter's copy happened to be the
+     last one before the branch, and it moved the counter itself). Any
+     loop whose latch reads flags after a DEC needs the compare fused
+     into the branch (the E2.5 rule again): BRCC_r "tst; bne" restores
+     the flags after any copies. A hazard scanner rule for the UNFUSED
+     form ("dec Rc; ...; tst Rc; bne L") is needed in addition to the
+     fused SOB rule -- and its own negative control (5 deliberate breaks
+     x 6 variants).
+256. **BuildMI of REG_SEQUENCE / EXTRACT_SUBREG: addReg(reg) + addImm
+     (subreg index); never a subreg on the register operand.** (a) A
+     subreg on the register operand of a REG_SEQUENCE ("addReg(r, 0,
+     sub_hi)") makes the PeepholeOptimizer's RegSequenceRewriter read a
+     REGISTER as the index -- the assert "isImm() && Wrong MachineOperand
+     accessor" (the verifier is not run at -O2 without the flag). (b) An
+     EXTRACT_SUBREG MachineInstr built by a custom inserter is NEVER
+     converted to COPY by the generic passes (only InstrEmitter.cpp:521
+     does it for DAG nodes): it survives to ExpandPostRAPseudos ->
+     "UNREACHABLE: Sub-register pseudos should have been eliminated". Use
+     "%dst = COPY %pair:sub_lo" (a COPY with a subreg source) and
+     REG_SEQUENCE with explicit imm indices. Also: `addReg(r, 0, sub)` does
+     not compile in LLVM 23 (the flags parameter is the enum class
+     RegState: RegState::NoFlags). Both found by the first build + probes
+     of the EIS srl form.
+257. **llc of LLVM 23 has no -mllvm: a hidden cl::opt is passed to llc
+     DIRECTLY.** "-mllvm -pdp11-shift-loops=false" -> "Unknown command
+     line argument '-mllvm'"; the canon is MSP430's
+     shift-amount-threshold-b.ll: "-msp430-no-legal-immediate=true". Every
+     RUN line and every comment of the step had to drop "-mllvm" (the
+     AsmParser's old comment still says "-mllvm" -- not this step's).
+     Check `llc --help-hidden | grep <option>` before writing the RUN
+     lines of an option test.
+258. **The CFG MIR form of a test generator must be rehearsed on tools
+     that produce the shape.** The E3.11 generator's CFG form (the block
+     headers, the successors, the PHIs) was rehearsed on the E3.10 tools
+     -- which produced NO loops; the real loops then broke four
+     assumptions: (1) the head of a loop with the zero check HAS a
+     "successors:" line (mask it {{.*}}); (2) the MIR printer separates
+     the block header (successors/liveins) from the instructions by a
+     WHITESPACE line -- not an empty one: CHECK-EMPTY does not match it,
+     the first instruction after it must take the plain prefix; (3) the
+     probabilities "(0x40000000)" of a loop header's successors must be
+     masked, not stripped; (4) a block boundary after an instruction also
+     breaks the -NEXT chain. A rehearsal is a rehearsal only of what the
+     old tools can produce.
+259. **FileCheck trivia that cost a retry each.** A prose "CHECK/OPT:" in
+     a test header IS an empty directive ("found empty check string with
+     prefix 'OPT:'") -- write "the blocks CHECK and OPT". A failing
+     COUNT directive is reported as the plain prefix ("NOLOOP: expected
+     string not found"), so the litfail case must want "NOLOOP", not
+     "NOLOOP-COUNT-1". "R[0-5]" outside {{...}} is a literal string: use
+     "R{{[0-5]}}". The first .mir test of a directory: the comments
+     OUTSIDE the YAML documents are '#' (a ';' line there is "Unexpected
+     token in Key Value"), the IR block's comment is ';'; the MIR parser
+     runs the MachineVerifier on the input (every block needs its
+     liveins; a BRCC_r to a block that is not a successor fails).
+260. **The hazard scanner on real asm: the printer appends a comment to a
+     label line.** ".LBB1_1:   ; =>This Inner Loop Header: Depth=1" --
+     an exact "$t -eq ($tgt + ':')" never matches; the fused SOB rule had
+     been exercised only on hand-written asm with plain labels (the
+     negative control) and reported 464 false hazards on the real tests.
+     A label match is a prefix regex. And in the unfused rule (7b) the
+     counter's `dec` must be located BEFORE the structure checks:
+     otherwise the breaks found before the dec were suppressed by the
+     "no dec -> not our loop" guard (the control caught 1 of 5 breaks).
+261. **A pass defect found by the scanner, not by the tests: an explicit
+     BR_cg after the pair.** When the exit of the loop is not the layout
+     successor, the block ends "bne L; br Exit" (v_shl_in_loop, an inner
+     loop inside an IR loop) -- the pass required the BRCC_r to be the
+     LAST instruction and left the pair unfused (correct code, two words
+     longer). The pass now accepts a trailing BR_cg (it stays after the
+     sob); the MIR test gained the case "exit_br". Lesson: a scanner rule
+     that reports "unfused where fused was expected" is a code-size
+     detector -- read every hit before silencing it.
+262. **The simulator's --old was silently overridden.** e311-sim.py
+     translated --old into --bin for the e310 -> e39b -> ... -> e37 chain;
+     e37-sim.py consumed --bin from sys.argv (and re-exported the
+     stripped argv); the e39b layer then looked for --bin in the already
+     stripped sys.argv, found nothing and set E37.BIN = the control build.
+     During the preparation the control build WAS the E3.10 code, so
+     every "--old" run was right by accident; after the first build of
+     E3.11 the same command ran the NEW tools (the F9 check suddenly
+     showed "0 mismatches on the E3.10 tools"). Rule: apply the tool
+     choice AFTER the chain is loaded, and PROVE which tools ran by
+     disassembling the object the simulator used (the "old" object showed
+     "bic; sob" -- the new code).
+263. **The simulator's argument pools are per test, and the artifacts
+     must be reproduced on the old tools before they are believed.** The
+     "n" pool widened to 0..15 for the new tests overruns the 8-byte
+     blocks of the E3.6 SPECs (i8.ll sum8 with n = 9: IndexError counted
+     as a mismatch); at +eis the division files' first pool value 0 is a
+     division by zero ("Unsupported", counted) -- the E3.10 tools show
+     the same 20 "mismatches": a tool artifact, not a regression. A
+     simulator "mismatch" count is a regression only if the OLD tools show
+     0 for the same command.
+264. **The asm printer prints immediates in OCTAL.** "mov #20, R0" in the
+     no-loop rotation is 16 decimal -- the "and 15" of (16 - n) is right;
+     a miscompile was suspected from the listing and disproved by the
+     simulator in 28 464 cases. Read the octal before suspecting the
+     compiler (the octal convention is as old as the target: "Octal
+     immediates exactly as the assembler/printer spells them").
+265. **`git archive` on Windows converts LF to CRLF (autocrlf).** The
+     sync check "the patcher on a fresh HEAD copy == the tree" compared
+     bytes and reported 20 of 21 files different; EOL-insensitively all 21
+     are identical. The tree keeps ITS OWN EOL per file (CRLF for
+     PDP11ISelLowering.cpp, LF for the rest); a fresh copy made by git is
+     not EOL-faithful -- compare the normalized text, or check out with
+     `-c core.autocrlf=false`.
+266. **The rehearsal's "regressions" list must be read, not counted.**
+     e311-after.py reported 40 "regressions" after V5: gepvar (a NEW
+     function of pointers.ll, 8 variants), viaptr (the same body -- only
+     .LBB4 -> .LBB5, because gepvar precedes it: the body comparison is
+     textual and the labels carry the function number), and the three new
+     tests "missing" from the BEFORE stand (24). Every entry had a
+     reason; the count alone would have stopped the step for nothing.
+267. **The --old half of litfail: a new test's blocks that pin the
+     PREVIOUS step's forms are green on the old tools by design.** The
+     EIS/EIS0/OBJE blocks of shift-sob-loop.ll pin "ash #4" (E3.10) --
+     they cannot be red on the E3.10 tools; only the blocks whose code
+     the step changes are in the "must be red" list (39 prefix checks of
+     9 files). pointers.ll gepvar is the E3.10 "asl" -- not in the list
+     at all.
+268. **The Debug build orders two independent moves differently at -O0
+     +eis (libcalls.ll sdivrem16: "mov R3,R1; mov R2,R0" against "mov
+     R2,R0; mov R3,R1").** The same class as the known 6 diffs of PHASE2
+     (a build-dependent ordering of independent copies); no RUN line of
+     the file runs at +eis, PHASE1 is 634/634, and the direct compiles
+     are 156 of 160 identical. Record it; do not pin the order of
+     independent moves in a test that is run at +eis on another build
+     (CHECK-DAG where it matters).

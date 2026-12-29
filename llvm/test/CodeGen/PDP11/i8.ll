@@ -419,26 +419,40 @@ define i8 @lshr8c(i8 %x) nounwind {
 ; CHECK-LABEL: lshr8c:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    tst -(SP)
+; CHECK-NEXT:    sub #6, SP
 ; CHECK-NEXT:    mov R0, R1
-; CHECK-NEXT:    mov R1, R0
-; CHECK-NEXT:    bic #177437, R0
-; CHECK-NEXT:    mov SP, R1
-; CHECK-NEXT:    mov #5, @R1
-; CHECK-NEXT:    jsr PC, __lshrhi3
-; CHECK-NEXT:    tst (SP)+
+; CHECK-NEXT:    bic #177437, R1
+; CHECK-NEXT:    mov #5, R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT: .LBB13_1:
+; CHECK-NEXT:    mov 4(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    mov 2(SP), R1                           ; 2-byte Folded Reload
+; CHECK-NEXT:    clc
+; CHECK-NEXT:    ror R1
+; CHECK-NEXT:    mov R1, 0(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    dec R0
+; CHECK-NEXT:    mov R1, 2(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    mov R1, 4(SP)                           ; 2-byte Folded Spill
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    bne .LBB13_1
+; CHECK-NEXT:       ; %bb.2:
+; CHECK-NEXT:    mov 0(SP), R0                           ; 2-byte Folded Reload
+; CHECK-NEXT:    add #6, SP
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 ;
 ; OPT-LABEL: lshr8c:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    tst -(SP)
-; OPT-NEXT:    mov SP, R1
-; OPT-NEXT:    mov #5, @R1
 ; OPT-NEXT:    bic #177437, R0
-; OPT-NEXT:    jsr PC, __lshrhi3
-; OPT-NEXT:    tst (SP)+
+; OPT-NEXT:    mov #5, R1
+; OPT-NEXT: .LBB13_1:
+; OPT-NEXT:    clc
+; OPT-NEXT:    ror R0
+; OPT-NEXT:    sob R1, .LBB13_1
+; OPT-NEXT:       ; %bb.2:
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
   %r = lshr i8 %x, 5
@@ -1143,7 +1157,7 @@ define i32 @zx8_32(i16 %x) nounwind {
 
 ; Байты (round-trip; из реального objdump): подготовка операндов — знак
 ; «movb R1, R0» = 40 90, «movb R2, R2» = 82 90; маска «bic #177400, R2» =
-; c2 45 00 ff (суженная маска lshr: c0 45 1f ff = bic #177437).
+; c2 45 00 ff (суженная маска lshr: c1 45 1f ff = bic #177437, R1).
 ; OBJ: <sd8>:
 ; OBJ: 40 90         movb R1, R0
 ; OBJ-NEXT: 82 1d 08 00   mov 10(SP), R2
@@ -1156,7 +1170,7 @@ define i32 @zx8_32(i16 %x) nounwind {
 ; OBJ: f7 09 00 00   jsr PC, {{[0-9a-f]+}}
 ; OBJ-NEXT: R_PDP11_PC16 __udivhi3
 ; OBJ: <lshr8c>:
-; OBJ: c0 45 1f ff   bic #177437, R0
+; OBJ: c1 45 1f ff   bic #177437, R1
 ; OBJ: <call8>:
 ; OBJ: f7 09 00 00   jsr PC, {{[0-9a-f]+}}
 ; OBJ-NEXT: R_PDP11_PC16 callee8

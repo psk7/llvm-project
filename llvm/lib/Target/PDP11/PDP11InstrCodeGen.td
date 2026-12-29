@@ -35,6 +35,10 @@
 // ROTLI/ROTRI, псевдо SHL16/SRA16/SRL16 — раскрытие после регаллокации —
 // и ROTL16/ROTR16 — custom-вставка; формы ASL_r/ASR_r/ROL_r/ROR_r/CLRB_r/
 // CLC_cg, ASH_ri/ASHC_ri).
+// E3.11 (циклы SOB и переменные величины сдвигов/вращений, §8.1: узлы
+// SHLV/SRAV/SRLV/ROTLV/ROTRV, псевдо SHL16L/…16V, ROTL16V/ROTR16V —
+// custom-вставка «dec; tst; bne»; форма SOB_cg — проход PDP11FormSOB после
+// регаллокации; формы ASH_rr/ASHC_rr/ASHC_PAIR_rr с регистровым счётчиком).
 // Фикс дефекта E2.5: «сравнение + ветвь» — ОДИН псевдо-терминатор
 // (BRCC_rr/BRCC_ir/BRCC_r/BRBIT_rr/BRBIT_ir) до последнего прохода перед
 // эмитом; операнды сравнения — в узлах BR_CC/SELECT_CC (узла CMP нет).
@@ -51,7 +55,8 @@
 // компилирует; узлы объявлены: Wrapper (E2.1), RET_GLUE (E2.3),
 // BR_CC/SELECT_CC (E2.5), CALL (E2.6), ADD32/SUB32/ADD64/SUB64 (E3.3),
 // BR_CC_WIDE2/BR_CC_WIDE4 (E3.4), SELECT_CC_WIDE* (E3.5), MUL (E3.7),
-// MUL_LOHI (E3.8), DIVREM (E3.9), SHLI/SRAI/SRLI/ROTLI/ROTRI (E3.10).
+// MUL_LOHI (E3.8), DIVREM (E3.9), SHLI/SRAI/SRLI/ROTLI/ROTRI (E3.10),
+// SHLV/SRAV/SRLV/ROTLV/ROTRV (E3.11).
 //
 //===----------------------------------------------------------------------===//
 
@@ -850,7 +855,7 @@ def SXT_r : PDP11CG<(outs GR16Alloc:$dst), (ins), "#SXT_r", []>,
 //
 // Сдвиги SHL/SRA/SRL и вращения ROTL/ROTR i16 — Custom-действия: LowerShift
 // (PDP11ISelLowering.cpp) выбирает по таблице §8.1; переменная величина и
-// (без EIS) величины 4..7, 12..14 — libcall до циклов SOB (E3.11).
+// (без EIS) величины 4..7, 12..14 — цикл SOB (E3.11, блок ниже).
 //
 // Псевдо SHL16/SRA16/SRL16: «dst = <сдвиг> src, #amt». Раскрываются ПОСЛЕ
 // регаллокации (PDP11InstrInfo::expandPostRAPseudo), на месте физического
@@ -926,6 +931,117 @@ def ASH_ri : PDP11CG<(outs GR16Alloc:$dst),
 def ASHC_ri : PDP11CG<(outs GR16Odd:$dst),
                        (ins GR16Alloc:$src1, i16imm:$amt), "#ASHC_ri", []>,
               PDP11MCRel<"ASHC"> {
+  let Constraints = "$src1 = $dst";
+}
+}
+
+//===----------------------------------------------------------------------===//
+// Циклы SOB и переменные величины (E3.11, §8.1): узлы SHLV/SRAV/SRLV и
+// ROTLV/ROTRV → псевдо SHL16L/…16V, ROTL16V/ROTR16V (custom-вставка);
+// форма SOB_cg; формы с регистровым счётчиком ASH_rr, ASHC_rr, ASHC_PAIR_rr.
+//===----------------------------------------------------------------------===//
+//
+// Переменная величина и (без EIS) константы класса цикла 4..7, 12..14 —
+// ОДИН узел на операцию (величина — регистр или константа), два псевдо:
+//   * SHL16L/SRA16L/SRL16L — «dst = <сдвиг> src, #amt»: константа класса
+//     цикла без EIS (amt = 4..7, 12..14), проверки нуля нет;
+//   * SHL16V/SRA16V/SRL16V — «dst = <сдвиг> src, amt»: переменная величина;
+//   * ROTL16V/ROTR16V — переменное вращение (константа класса цикла идёт
+//     через ROTL16/ROTR16 — та же вставка).
+// Все раскрывает PDP11TargetLowering::EmitInstrWithCustomInserter
+// (emitShiftLoop): без EIS — цикл «mov #amt,Rc / [bic #177760,Rc] / [tst
+// Rc; beq 2f]; 1: <тело>; dec Rc; tst Rc; bne 1b; [2:]» (счётчик и
+// сдвигаемое значение — vreg с PHI в теле цикла: цикл виден регаллокатору),
+// с EIS — «ash Rc,R» / «neg Rc; ash Rc,R» / «ashc Rc,Reven» над парой (0:x),
+// вращение — «ashc Rc,Rodd». Цикл требует НОВЫХ блоков, поэтому раскрытие
+// до регаллокации (в отличие от SHL16/SRA16/SRL16 — блок выше): цепочки по
+// C в теле («clc; ror», «asl; adc») копиями MOV не рвутся; PHI-копии
+// PHIElimination ставит в конец предшественника — ДО первого терминатора
+// (на -O0 они остаются командами MOV между dec и ветвью: MOV ставит N/Z,
+// поэтому ветвь — псевдо-терминатор BRCC_r «tst; bne», правило E2.5).
+//
+// SOB_cg — «sob Rc,метка» (077RNN): вычитает 1 из счётчика (связка
+// «$src = $dst») и переходит назад, если тот не стал нулём; флагов НЕ ставит.
+// Условная ветвь (isBranch, isTerminator, без isBarrier). analyzeBranch:
+// Cond = {SOB_cg, регистр-счётчик}; reverseBranchCondition → необратим.
+// Диапазон — 0..63 слова назад от PC+2. Строит её ТОЛЬКО проход PDP11FormSOB
+// (после регаллокации, до BranchRelaxation): «dec Rc; tst Rc; bne L» →
+// «sob Rc,L», если L — начало того же блока и тело умещается (≤ 62 слова);
+// иначе пара остаётся (форма §12). Вне диапазона SOB_cg не возникает: ветвь
+// с необратимым условием штатный BranchRelaxation не чинит (его трамплин
+// ставится ВПЕРЁД), поэтому isBranchOffsetInRange(SOB_cg) проверяет диапазон
+// точно.
+//
+// Формы с регистровым счётчиком (EIS; строят только раскрытия):
+//   * ASH_rr — «ash Rc,R»: счётчик — регистр (2 слова);
+//   * ASHC_rr — «ashc Rc,Rodd»: 16-битное вращение одного регистра;
+//   * ASHC_PAIR_rr — «ashc Rc,Reven»: сдвиг пары (Reven:Rodd) — логический
+//     сдвиг вправо пары (0:x), младшее слово — результат.
+def SDT_PDP11ShiftVar : SDTypeProfile<1, 2, [SDTCisSameAs<0, 1>]>;
+def PDP11shlv  : SDNode<"PDP11ISD::SHLV",  SDT_PDP11ShiftVar>;
+def PDP11srav  : SDNode<"PDP11ISD::SRAV",  SDT_PDP11ShiftVar>;
+def PDP11srlv  : SDNode<"PDP11ISD::SRLV",  SDT_PDP11ShiftVar>;
+def PDP11rotlv : SDNode<"PDP11ISD::ROTLV", SDT_PDP11ShiftVar>;
+def PDP11rotrv : SDNode<"PDP11ISD::ROTRV", SDT_PDP11ShiftVar>;
+
+// Псевдо с величиной-константой (класс цикла без EIS) и с величиной-регистром
+// (переменная); паттерны — по виду второй операнды узла.
+class PDP11ShiftLoopImm<string mc, SDPatternOperator node>
+  : PDP11CG<(outs GR16Alloc:$dst), (ins GR16Alloc:$src, i16imm:$amt),
+            !strconcat("#", mc),
+            [(set GR16Alloc:$dst,
+                  (node GR16Alloc:$src, (i16 imm:$amt)))]> {
+  let usesCustomInserter = 1;
+  let Defs = [PSW];
+}
+
+class PDP11ShiftLoopReg<string mc, SDPatternOperator node>
+  : PDP11CG<(outs GR16Alloc:$dst),
+            (ins GR16Alloc:$src, GR16Alloc:$amt),
+            !strconcat("#", mc),
+            [(set GR16Alloc:$dst,
+                  (node GR16Alloc:$src, GR16Alloc:$amt))]> {
+  let usesCustomInserter = 1;
+  let Defs = [PSW];
+}
+
+def SHL16L : PDP11ShiftLoopImm<"SHL16L", PDP11shlv>;
+def SRA16L : PDP11ShiftLoopImm<"SRA16L", PDP11srav>;
+def SRL16L : PDP11ShiftLoopImm<"SRL16L", PDP11srlv>;
+
+def SHL16V  : PDP11ShiftLoopReg<"SHL16V",  PDP11shlv>;
+def SRA16V  : PDP11ShiftLoopReg<"SRA16V",  PDP11srav>;
+def SRL16V  : PDP11ShiftLoopReg<"SRL16V",  PDP11srlv>;
+def ROTL16V : PDP11ShiftLoopReg<"ROTL16V", PDP11rotlv>;
+def ROTR16V : PDP11ShiftLoopReg<"ROTR16V", PDP11rotrv>;
+
+// Ветвь цикла: «sob Rc,метка» — счётчик убывает на 1, переход при ненулевом
+// счётчике (связка «$src = $dst»: счётчик и читается, и пишется).
+let isBranch = 1, isTerminator = 1 in
+def SOB_cg : PDP11CG<(outs GR16Alloc:$dst),
+                      (ins GR16Alloc:$src, cgbrtarget:$target),
+                      "#SOB_cg", []>,
+             PDP11MCRel<"SOB"> {
+  let Constraints = "$src = $dst";
+}
+
+let Predicates = [HasEIS], Defs = [PSW] in {
+def ASH_rr : PDP11CG<(outs GR16Alloc:$dst),
+                      (ins GR16Alloc:$src1, GR16Alloc:$cnt),
+                      "#ASH_rr", []>,
+             PDP11MCRel<"ASH"> {
+  let Constraints = "$src1 = $dst";
+}
+def ASHC_rr : PDP11CG<(outs GR16Odd:$dst),
+                       (ins GR16Alloc:$src1, GR16Alloc:$cnt),
+                       "#ASHC_rr", []>,
+              PDP11MCRel<"ASHC"> {
+  let Constraints = "$src1 = $dst";
+}
+def ASHC_PAIR_rr : PDP11CG<(outs GR32Pair:$dst),
+                            (ins GR32Pair:$src1, GR16Alloc:$cnt),
+                            "#ASHC_PAIR_rr", []>,
+                   PDP11MCRel<"ASHC"> {
   let Constraints = "$src1 = $dst";
 }
 }
@@ -1082,8 +1198,8 @@ def BR_cg : PDP11CG<(outs), (ins cgbrtarget:$target), "#BR_cg",
 // порождает не их, а псевдо-терминаторы BRCC_* «сравнение + ветвь»
 // (ниже): паттернов у Bcc_cg нет, формы строит их раскрытие
 // (PDP11ExpandBRCC). Bcc_cg (и канонические BR/Bcc/SOB) остаются в
-// analyzeBranch с Cond = {опкод} — путь для MC-потребителей и будущей
-// селекции SOB (решение E2.3 в журнале §20).
+// analyzeBranch с Cond = {опкод} — путь для MC-потребителей (решение E2.3
+// в журнале §20); SOB_cg (E3.11) — с Cond = {опкод, счётчик}.
 class PDP11BccCG<string mc>
   : PDP11CG<(outs), (ins cgbrtarget:$target),
             !strconcat("#", mc, "_cg"), []> {
@@ -1569,9 +1685,9 @@ def : Pat<(i16 (PDP11Wrapper tblockaddress:$src)), (MOV_ir tblockaddress:$src)>;
 
 //===----------------------------------------------------------------------===//
 // Далее по плану (PDP11-STATE.md §4):
-//   E3.8–E3.14 — полное произведение и деление командами (§8.3, E3.8/E3.9),
-//          SOB-циклы сдвигов/вращений (§8.1, E3.11), сдвиги i32/i64
-//          (E3.12), байтовые RMW-формы
+//   E3.8–E3.14 — полное произведение и деление командами (§8.3, E3.8/E3.9;
+//          сделано), SOB-циклы сдвигов/вращений (§8.1, E3.11; сделано),
+//          сдвиги i32/i64 (E3.12), байтовые RMW-формы
 //          в памяти и «CLR R; BISB mem,R» (§7.5 — кандидаты E4),
 //          RMW/память как операнд арифметики (§9), фолды (INC/DEC/CLR),
 //          быстрые случаи setcc §7.6 (SXT / CLR;CMP;ADC); отрицание i32/i64

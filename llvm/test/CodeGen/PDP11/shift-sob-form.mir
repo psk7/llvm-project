@@ -1,0 +1,508 @@
+# Проход pdp11-form-sob (E3.11, PDP11.md §8.1/§12): после регаллокации
+# обратная ветвь цикла сдвига «dec Rc; tst Rc; bne L» (DEC_r + псевдо-
+# терминатор BRCC_r) сливается в команду «sob Rc,L» — псевдо SOB_cg. Вход —
+# пост-RA MIR (физические регистры), выход — MIR после прохода.
+#
+# Условия слияния: L — начало того же блока; Rc в блоке не трогается ничем,
+# кроме dec и ветви; между dec и ветвью нет читателей флагов; тело (без dec
+# и ветви) ≤ 62 слова (диапазон SOB: 0..63 слова назад от PC+2, смещение от
+# начала команды ≥ −124 байт). Иначе пара остаётся — форма §12.
+#
+# RUN: llc -mtriple=pdp11-unknown-none-elf -O2 -run-pass=pdp11-form-sob -o - %s | FileCheck %s
+
+--- |
+  ; имена машинных функций должны существовать в IR
+  define i16 @fit(i16 %x) { ret i16 %x }
+  define i16 @over(i16 %x) { ret i16 %x }
+  define i16 @dec_early(i16 %x) { ret i16 %x }
+  define i16 @otherreg(i16 %x) { ret i16 %x }
+  define i16 @counter_read(i16 %x) { ret i16 %x }
+  define i16 @two_defs(i16 %x) { ret i16 %x }
+  define i16 @flag_reader(i16 %x) { ret i16 %x }
+  define i16 @not_self(i16 %x) { ret i16 %x }
+  define i16 @beq_cc(i16 %x) { ret i16 %x }
+  define i16 @no_dec(i16 %x) { ret i16 %x }
+  define i16 @exit_br(i16 %x) { ret i16 %x }
+...
+# Тело ровно 62 слова (61 mov + asl): смещение sob от начала блока −124 —
+# в диапазоне. Слито.
+name:            fit
+legalized:       true
+regBankSelected: true
+selected:        true
+tracksRegLiveness: true
+noPhis:          true
+isSSA:           false
+noVRegs:         true
+body:             |
+  bb.0:
+    successors: %bb.1
+    liveins: $r0, $r1
+    $r2 = MOV_ir 4, implicit-def $psw
+
+  bb.1:
+    successors: %bb.1, %bb.2
+    liveins: $r0, $r1, $r2
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r0 = ASL_r $r0, implicit-def $psw
+    $r1 = DEC_r $r1, implicit-def $psw
+    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+
+  bb.2:
+    liveins: $r0
+    RET implicit $r0
+...
+# CHECK-LABEL: name: fit
+# CHECK:      bb.1:
+# CHECK-NEXT: successors: %bb.1{{\([^)]*\)}}, %bb.2{{\([^)]*\)}}
+# CHECK-NOT:  DEC_r
+# CHECK-NOT:  BRCC_r
+# CHECK:      SOB_cg $r1, %bb.1
+# CHECK-NOT:  DEC_r
+# CHECK-NOT:  BRCC_r
+
+# Тело 63 слова (62 mov + asl): смещение −126 — вне диапазона SOB. Пара
+# остаётся (форма §12).
+name:            over
+legalized:       true
+regBankSelected: true
+selected:        true
+tracksRegLiveness: true
+noPhis:          true
+isSSA:           false
+noVRegs:         true
+body:             |
+  bb.0:
+    successors: %bb.1
+    liveins: $r0, $r1
+    $r2 = MOV_ir 4, implicit-def $psw
+
+  bb.1:
+    successors: %bb.1, %bb.2
+    liveins: $r0, $r1, $r2
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r2 = MOV_rr $r2, implicit-def $psw
+    $r0 = ASL_r $r0, implicit-def $psw
+    $r1 = DEC_r $r1, implicit-def $psw
+    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+
+  bb.2:
+    liveins: $r0
+    RET implicit $r0
+...
+# CHECK-LABEL: name: over
+# CHECK:      $r1 = DEC_r $r1, implicit-def $psw
+# CHECK-NEXT: BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+# CHECK-NOT:  SOB_cg
+
+# dec стоит ДО тела цикла: между dec и ветвью нет ни касаний счётчика, ни
+# читателей флагов (asl флаги не читает) — sob уходит в конец блока.
+name:            dec_early
+legalized:       true
+regBankSelected: true
+selected:        true
+tracksRegLiveness: true
+noPhis:          true
+isSSA:           false
+noVRegs:         true
+body:             |
+  bb.0:
+    successors: %bb.1
+    liveins: $r0, $r1
+    $r1 = MOV_ir 4, implicit-def $psw
+
+  bb.1:
+    successors: %bb.1, %bb.2
+    liveins: $r0, $r1
+    $r1 = DEC_r $r1, implicit-def $psw
+    $r0 = ASL_r $r0, implicit-def $psw
+    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+
+  bb.2:
+    liveins: $r0
+    RET implicit $r0
+...
+# CHECK-LABEL: name: dec_early
+# CHECK:      $r0 = ASL_r $r0, implicit-def $psw
+# CHECK-NEXT: SOB_cg $r1, %bb.1
+# CHECK-NOT:  DEC_r
+# CHECK-NOT:  BRCC_r
+
+# Другой регистр у dec: счётчик ветви (R1) в блоке не определён — не слито.
+name:            otherreg
+legalized:       true
+regBankSelected: true
+selected:        true
+tracksRegLiveness: true
+noPhis:          true
+isSSA:           false
+noVRegs:         true
+body:             |
+  bb.0:
+    successors: %bb.1
+    liveins: $r0, $r1, $r2
+    $r2 = MOV_ir 4, implicit-def $psw
+
+  bb.1:
+    successors: %bb.1, %bb.2
+    liveins: $r0, $r1, $r2
+    $r2 = DEC_r $r2, implicit-def $psw
+    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+
+  bb.2:
+    liveins: $r0
+    RET implicit $r0
+...
+# CHECK-LABEL: name: otherreg
+# CHECK:      $r2 = DEC_r $r2, implicit-def $psw
+# CHECK-NEXT: BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+# CHECK-NOT:  SOB_cg
+
+# Между dec и ветвью счётчик читается (копия): на -O0 такая копия уносила бы
+# уменьшенное значение, а перезагрузка в начале итерации вернула бы
+# исходное — слияние запрещено.
+name:            counter_read
+legalized:       true
+regBankSelected: true
+selected:        true
+tracksRegLiveness: true
+noPhis:          true
+isSSA:           false
+noVRegs:         true
+body:             |
+  bb.0:
+    successors: %bb.1
+    liveins: $r0, $r1
+    $r2 = MOV_ir 4, implicit-def $psw
+
+  bb.1:
+    successors: %bb.1, %bb.2
+    liveins: $r0, $r1
+    $r1 = DEC_r $r1, implicit-def $psw
+    $r3 = MOV_rr $r1, implicit-def $psw
+    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+
+  bb.2:
+    liveins: $r0
+    RET implicit $r0
+...
+# CHECK-LABEL: name: counter_read
+# CHECK:      $r1 = DEC_r $r1, implicit-def $psw
+# CHECK-NEXT: $r3 = MOV_rr $r1, implicit-def $psw
+# CHECK-NEXT: BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+# CHECK-NOT:  SOB_cg
+
+# Два определения счётчика в блоке (копия — как перезагрузка на -O0).
+name:            two_defs
+legalized:       true
+regBankSelected: true
+selected:        true
+tracksRegLiveness: true
+noPhis:          true
+isSSA:           false
+noVRegs:         true
+body:             |
+  bb.0:
+    successors: %bb.1
+    liveins: $r0, $r2
+
+  bb.1:
+    successors: %bb.1, %bb.2
+    liveins: $r0, $r2
+    $r1 = MOV_rr $r2, implicit-def $psw
+    $r0 = ASL_r $r0, implicit-def $psw
+    $r1 = DEC_r $r1, implicit-def $psw
+    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+
+  bb.2:
+    liveins: $r0
+    RET implicit $r0
+...
+# CHECK-LABEL: name: two_defs
+# CHECK:      $r1 = DEC_r $r1, implicit-def $psw
+# CHECK-NEXT: BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+# CHECK-NOT:  SOB_cg
+
+# Между dec и ветвью читатель флагов (adc читает C от dec): dec убирать
+# нельзя (sob флагов не ставит).
+name:            flag_reader
+legalized:       true
+regBankSelected: true
+selected:        true
+tracksRegLiveness: true
+noPhis:          true
+isSSA:           false
+noVRegs:         true
+body:             |
+  bb.0:
+    successors: %bb.1
+    liveins: $r0, $r1
+    $r2 = MOV_ir 4, implicit-def $psw
+
+  bb.1:
+    successors: %bb.1, %bb.2
+    liveins: $r0, $r1
+    $r1 = DEC_r $r1, implicit-def $psw
+    $r0 = ADC_r $r0, implicit $psw, implicit-def $psw
+    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+
+  bb.2:
+    liveins: $r0
+    RET implicit $r0
+...
+# CHECK-LABEL: name: flag_reader
+# CHECK:      $r1 = DEC_r $r1, implicit-def $psw
+# CHECK-NEXT: $r0 = ADC_r $r0, implicit $psw, implicit-def $psw
+# CHECK-NEXT: BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+# CHECK-NOT:  SOB_cg
+
+# Цель ветви — другой блок (не self-loop): sob не строится.
+name:            not_self
+legalized:       true
+regBankSelected: true
+selected:        true
+tracksRegLiveness: true
+noPhis:          true
+isSSA:           false
+noVRegs:         true
+body:             |
+  bb.0:
+    successors: %bb.2
+    liveins: $r0, $r1
+    $r1 = MOV_ir 4, implicit-def $psw
+    BR_cg %bb.2
+
+  bb.1:
+    successors: %bb.2
+    liveins: $r0
+    $r0 = ASL_r $r0, implicit-def $psw
+
+  bb.2:
+    successors: %bb.1, %bb.3
+    liveins: $r0, $r1
+    $r1 = DEC_r $r1, implicit-def $psw
+    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+
+  bb.3:
+    liveins: $r0
+    RET implicit $r0
+...
+# CHECK-LABEL: name: not_self
+# CHECK:      $r1 = DEC_r $r1, implicit-def $psw
+# CHECK-NEXT: BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+# CHECK-NOT:  SOB_cg
+
+# Условие ветви — не BNE (BEQ_cg = 373): пара не такого вида.
+name:            beq_cc
+legalized:       true
+regBankSelected: true
+selected:        true
+tracksRegLiveness: true
+noPhis:          true
+isSSA:           false
+noVRegs:         true
+body:             |
+  bb.0:
+    successors: %bb.1
+    liveins: $r0, $r1
+    $r2 = MOV_ir 4, implicit-def $psw
+
+  bb.1:
+    successors: %bb.1, %bb.2
+    liveins: $r0, $r1
+    $r1 = DEC_r $r1, implicit-def $psw
+    BRCC_r 373, $r1, %bb.1, implicit-def $psw, implicit $psw
+
+  bb.2:
+    liveins: $r0
+    RET implicit $r0
+...
+# CHECK-LABEL: name: beq_cc
+# CHECK:      $r1 = DEC_r $r1, implicit-def $psw
+# CHECK-NEXT: BRCC_r 373, $r1, %bb.1, implicit-def $psw, implicit $psw
+# CHECK-NOT:  SOB_cg
+
+# Ветвь без dec (счётчик определён вне блока): не слито.
+name:            no_dec
+legalized:       true
+regBankSelected: true
+selected:        true
+tracksRegLiveness: true
+noPhis:          true
+isSSA:           false
+noVRegs:         true
+body:             |
+  bb.0:
+    successors: %bb.1
+    liveins: $r0, $r1
+    $r2 = MOV_ir 4, implicit-def $psw
+
+  bb.1:
+    successors: %bb.1, %bb.2
+    liveins: $r0, $r1
+    $r0 = ASL_r $r0, implicit-def $psw
+    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+
+  bb.2:
+    liveins: $r0
+    RET implicit $r0
+...
+# CHECK-LABEL: name: no_dec
+# CHECK:      BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+# CHECK-NOT:  SOB_cg
+
+# Выход цикла — не следующий по укладке блок: за парой стоит явный BR_cg;
+# слито, BR_cg остаётся после sob («sob; br Exit»).
+name:            exit_br
+legalized:       true
+regBankSelected: true
+selected:        true
+tracksRegLiveness: true
+noPhis:          true
+isSSA:           false
+noVRegs:         true
+body:             |
+  bb.0:
+    successors: %bb.2
+    liveins: $r0, $r1
+    $r1 = MOV_ir 4, implicit-def $psw
+    BR_cg %bb.2
+
+  bb.1:
+    liveins: $r0
+    RET implicit $r0
+
+  bb.2:
+    successors: %bb.2, %bb.1
+    liveins: $r0, $r1
+    $r0 = ASL_r $r0, implicit-def $psw
+    $r1 = DEC_r $r1, implicit-def $psw
+    BRCC_r 401, $r1, %bb.2, implicit-def $psw, implicit $psw
+    BR_cg %bb.1
+...
+# CHECK-LABEL: name: exit_br
+# CHECK:      SOB_cg $r1, %bb.2
+# CHECK-NEXT: BR_cg %bb.1
+# CHECK-NOT:  DEC_r
+# CHECK-NOT:  BRCC_r
+

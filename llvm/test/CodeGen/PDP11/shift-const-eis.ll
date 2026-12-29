@@ -1,5 +1,6 @@
 ; Сдвиги i16 на константу при +eis (PDP11.md §8.1, столбец «С EIS»; шаг
-; E3.10). ASH 072RSS (EIS) — арифметический сдвиг регистра на ±(младшие 6 бит
+; E3.10; переменная величина — E3.11).
+; ASH 072RSS (EIS) — арифметический сдвиг регистра на ±(младшие 6 бит
 ; источника), 2 слова с непосредственным счётчиком.
 ;
 ; Что закреплено:
@@ -8,13 +9,16 @@
 ;     теряла бы бит 15, который при n < 16 входит в результат);
 ;   * n = 1..3, 8, 15 — те же последовательности, что без EIS (короче или
 ;     равны по размеру: §8.1 «по размеру выгоднее, чем ASH»);
-;   * переменная величина — libcall до E3.11.
+;   * переменная величина (E3.11) — «ash Rc,R» / «neg Rc; ash Rc,R» / для
+;     srl «ashc Rc,Reven» над парой (0:x) (формы ASH_rr / ASHC_rr /
+;     ASHC_PAIR_rr; результат — младшее слово пары).
 ; Эквивалентность: -mcpu=vm1g (MUL без EIS) == процессор по умолчанию —
-; сумма кода побайтно (RUN-строки с diff). Симулятор: e310-sim.py --feat
+; сумма кода побайтно (RUN-строки с diff). Симулятор: e311-sim.py --feat
 ; "-mattr=+eis".
 
 ; EIS (+eis, ASH): величины 4..7 и 9..14 — «ash #±n»; 1..3, 8, 15 — как без
-; EIS (§8.1: единый порядок, без частных более коротких случаев).
+; EIS (§8.1: единый порядок, без частных более коротких случаев); переменная
+; величина — «ash Rc,R» / «neg Rc; ash Rc,R» / «ashc Rc,Reven» (E3.11).
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -mattr=+eis -O2 -verify-machineinstrs -o - %s | FileCheck %s --check-prefix=EIS
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -mattr=+eis -O2 -verify-machineinstrs -enable-new-pm -o - %s | FileCheck %s --check-prefix=EIS
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -mattr=+eis -O0 -verify-machineinstrs -o - %s | FileCheck %s --check-prefix=EIS0
@@ -1257,56 +1261,31 @@ define i16 @shl_v(i16 %x, i16 %n) nounwind {
 ; EIS-LABEL: shl_v:
 ; EIS:       ; %bb.0:
 ; EIS-NEXT:    mov R1, -(SP)
-; EIS-NEXT:    mov R2, -(SP)
-; EIS-NEXT:    tst -(SP)
-; EIS-NEXT:    mov SP, R1
-; EIS-NEXT:    mov 10(SP), R2
-; EIS-NEXT:    mov R2, @R1
-; EIS-NEXT:    jsr PC, __ashlhi3
-; EIS-NEXT:    tst (SP)+
-; EIS-NEXT:    mov (SP)+, R2
+; EIS-NEXT:    mov 4(SP), R1
+; EIS-NEXT:    ash R1, R0
 ; EIS-NEXT:    mov (SP)+, R1
 ; EIS-NEXT:    rts PC
 
 ; EIS0-LABEL: shl_v:
 ; EIS0:       ; %bb.0:
 ; EIS0-NEXT:    mov R1, -(SP)
-; EIS0-NEXT:    mov R2, -(SP)
-; EIS0-NEXT:    tst -(SP)
-; EIS0-NEXT:    mov 10(SP), R2
-; EIS0-NEXT:    mov SP, R1
-; EIS0-NEXT:    mov R2, @R1
-; EIS0-NEXT:    jsr PC, __ashlhi3
-; EIS0-NEXT:    tst (SP)+
-; EIS0-NEXT:    mov (SP)+, R2
+; EIS0-NEXT:    mov 4(SP), R1
+; EIS0-NEXT:    ash R1, R0
 ; EIS0-NEXT:    mov (SP)+, R1
 ; EIS0-NEXT:    rts PC
 
 ; OBJ-LABEL: {{[0-9a-f]+}} <shl_v>:
 ; OBJ: 66 10        mov R1, -(SP)
-; OBJ-NEXT: a6 10        mov R2, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
-; OBJ-NEXT: 82 1d 08 00  mov 10(SP), R2
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: 89 10        mov R2, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __ashlhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
-; OBJ-NEXT: 82 15        mov (SP)+, R2
+; OBJ-NEXT: 81 1d 04 00  mov 4(SP), R1
+; OBJ-NEXT: 01 74        ash R1, R0
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: shl_v
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
-; MIR-NEXT:  MOV_mr 1, [[V1]], 0, killed [[V2]], implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__ashlhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V3:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V3]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = ASH_rr [[V0]], [[V1]], implicit-def $psw
+; MIR-NEXT:  $r0 = COPY [[V2]]
 ; MIR-NEXT:  RET implicit $r0
 
 
@@ -1318,12 +1297,12 @@ define i16 @srl_v(i16 %x, i16 %n) nounwind {
 ; EIS:       ; %bb.0:
 ; EIS-NEXT:    mov R1, -(SP)
 ; EIS-NEXT:    mov R2, -(SP)
-; EIS-NEXT:    tst -(SP)
-; EIS-NEXT:    mov SP, R1
-; EIS-NEXT:    mov 10(SP), R2
-; EIS-NEXT:    mov R2, @R1
-; EIS-NEXT:    jsr PC, __lshrhi3
-; EIS-NEXT:    tst (SP)+
+; EIS-NEXT:    mov R0, R1
+; EIS-NEXT:    mov 6(SP), R2
+; EIS-NEXT:    clr R0
+; EIS-NEXT:    neg R2
+; EIS-NEXT:    ashc R2, R0
+; EIS-NEXT:    mov R1, R0
 ; EIS-NEXT:    mov (SP)+, R2
 ; EIS-NEXT:    mov (SP)+, R1
 ; EIS-NEXT:    rts PC
@@ -1332,12 +1311,16 @@ define i16 @srl_v(i16 %x, i16 %n) nounwind {
 ; EIS0:       ; %bb.0:
 ; EIS0-NEXT:    mov R1, -(SP)
 ; EIS0-NEXT:    mov R2, -(SP)
-; EIS0-NEXT:    tst -(SP)
+; EIS0-NEXT:    mov R3, -(SP)
+; EIS0-NEXT:    mov R0, R3
 ; EIS0-NEXT:    mov 10(SP), R2
-; EIS0-NEXT:    mov SP, R1
-; EIS0-NEXT:    mov R2, @R1
-; EIS0-NEXT:    jsr PC, __lshrhi3
-; EIS0-NEXT:    tst (SP)+
+; EIS0-NEXT:    clr R0
+; EIS0-NEXT:       ; kill: def $r0 killed $r0 def $r0_r1
+; EIS0-NEXT:    mov R3, R1
+; EIS0-NEXT:    neg R2
+; EIS0-NEXT:    ashc R2, R0
+; EIS0-NEXT:    mov R1, R0
+; EIS0-NEXT:    mov (SP)+, R3
 ; EIS0-NEXT:    mov (SP)+, R2
 ; EIS0-NEXT:    mov (SP)+, R1
 ; EIS0-NEXT:    rts PC
@@ -1345,28 +1328,28 @@ define i16 @srl_v(i16 %x, i16 %n) nounwind {
 ; OBJ-LABEL: {{[0-9a-f]+}} <srl_v>:
 ; OBJ: 66 10        mov R1, -(SP)
 ; OBJ-NEXT: a6 10        mov R2, -(SP)
-; OBJ-NEXT: e6 0b        tst -(SP)
+; OBJ-NEXT: e6 10        mov R3, -(SP)
+; OBJ-NEXT: 03 10        mov R0, R3
 ; OBJ-NEXT: 82 1d 08 00  mov 10(SP), R2
-; OBJ-NEXT: 81 11        mov SP, R1
-; OBJ-NEXT: 89 10        mov R2, @R1
-; OBJ-NEXT: f7 09 00 00  jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: {{[0-9a-f]+}}:  R_PDP11_PC16 __lshrhi3
-; OBJ-NEXT: d6 0b        tst (SP)+
+; OBJ-NEXT: 00 0a        clr R0
+; OBJ-NEXT: c1 10        mov R3, R1
+; OBJ-NEXT: 02 0b        neg R2
+; OBJ-NEXT: 02 76        ashc R2, R0
+; OBJ-NEXT: 40 10        mov R1, R0
+; OBJ-NEXT: 83 15        mov (SP)+, R3
 ; OBJ-NEXT: 82 15        mov (SP)+, R2
 ; OBJ-NEXT: 81 15        mov (SP)+, R1
 ; OBJ-NEXT: 87 00        rts PC
 
 ; MIR-LABEL: name: srl_v
 ; MIR:      [[V0:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  ADJCALLSTACKDOWN 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = COPY $r6
-; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
-; MIR-NEXT:  MOV_mr 1, [[V1]], 0, killed [[V2]], implicit-def dead $psw :: (store (s16))
-; MIR-NEXT:  $r0 = COPY [[V0]]
-; MIR-NEXT:  CALL &__lshrhi3, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
-; MIR-NEXT:  ADJCALLSTACKUP 2, 0, implicit-def dead $r6, implicit-def dead $psw, implicit $r6
-; MIR-NEXT:  [[V3:%[0-9]+]]:gr16alloc = COPY $r0
-; MIR-NEXT:  $r0 = COPY [[V3]]
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = CLR_r implicit-def $psw
+; MIR-NEXT:  [[V3:%[0-9]+]]:gr32pair = REG_SEQUENCE [[V2]], %subreg.sub_hi, [[V0]], %subreg.sub_lo
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = NEG_r [[V1]], implicit-def $psw
+; MIR-NEXT:  [[V5:%[0-9]+]]:gr32pair = ASHC_PAIR_rr [[V3]], [[V4]], implicit-def $psw
+; MIR-NEXT:  [[V6:%[0-9]+]]:gr16alloc = COPY [[V5]].sub_lo
+; MIR-NEXT:  $r0 = COPY [[V6]]
 ; MIR-NEXT:  RET implicit $r0
 
 

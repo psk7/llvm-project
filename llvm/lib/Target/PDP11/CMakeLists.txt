@@ -50,6 +50,7 @@ add_llvm_target(PDP11CodeGen
   PDP11AsmPrinter.cpp
   PDP11CodeGenPassBuilder.cpp
   PDP11ExpandBRCC.cpp
+  PDP11FormSOB.cpp
   PDP11FrameLowering.cpp
   PDP11InstrInfo.cpp
   PDP11ISelDAGToDAG.cpp

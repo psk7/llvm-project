@@ -26,7 +26,7 @@
 //   * форма «регистр + общий операнд» (формат F3; E3.7): MUL_rr/MUL_ir →
 //     «mul <источник>,Rodd» — ведущий регистр (один MCOperand, биты 8-6)
 //     + GenOp источника (биты 5-0); общий хелпер AppendF3 (XOR_rr; сдвиги
-//     ASH_ri/ASHC_ri — E3.10);
+//     ASH_ri/ASHC_ri — E3.10; ASH_rr/ASHC_rr/ASHC_PAIR_rr — E3.11);
 //   * деление (E3.9): DIV_rr/DIV_ir → «div <источник>,Reven» — как полное
 //     произведение (чётный регистр пары-приёмника + GenOp источника);
 //     SXT_r → «sxt R» (однооперандная, приёмник — операнд 0). Формы строит
@@ -34,6 +34,9 @@
 //   * полное произведение (E3.8): MUL_PAIR_rr/MUL_PAIR_ir → «mul <источник>,
 //     Reven» — ведущий регистр ЧЁТНЫЙ регистр пары-приёмника (sub_hi пары
 //     GR32Pair), остальное — как у MUL_rr/MUL_ir.
+//   * ветвь цикла сдвига (E3.11): SOB_cg → канонический SOB «sob Rc,метка» —
+//     счётчик (операнд 0, связанный def; после регаллокации это тот же
+//     физический регистр, что $src) и символ блока-цели (операнд 2).
 //
 // Символьный операнд #sym уходит НЕ-PCRel релокацией (канон E1: fixup
 // 16 бит на секцию) — см. журнал §20 о выборе режима 27 против 67.
@@ -267,7 +270,8 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
   // операнд 0, какой смысл он ни имеет: у XOR это ИСТОЧНИК («xor Rsrc,Rdst»),
   // у MUL — ПРИЁМНИК («mul src,Rdst»). E3.7: хелпер введён для форм
   // умножения MUL_rr/MUL_ir (XOR_rr переведён на него); DIV_rr/DIV_ir (E3.9)
-  // и ASH_ri/ASHC_ri (E3.10) идут теми же строками, что MUL_PAIR.
+// и ASH_ri/ASHC_ri (E3.10), ASH_rr/ASHC_rr/ASHC_PAIR_rr (E3.11) идут теми
+// же строками, что MUL_PAIR.
   auto AppendF3 = [&OutMI, &AppendGenOpReg, &AppendGenOpImmOrSym](
                       const MachineOperand &RegMO, bool SrcIsImm,
                       const MachineOperand &SrcMO) {
@@ -324,7 +328,17 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
       AppendGenOp(PDP11::AM_Rel, MCRegister(PDP11::R7), LowerExt(Callee));
     }
     return;
-  }  default:
+  }
+  // Ветвь цикла SOB_cg (E3.11) -> канонический SOB: счётчик (операнд 0 —
+  // связанный def, после регаллокации тот же физический регистр, что $src),
+  // затем символ блока-цели (операнд 2).
+  case PDP11::SOB_cg:
+    OutMI.addOperand(
+        MCOperand::createReg(MI->getOperand(0).getReg().asMCReg()));
+    OutMI.addOperand(MCOperand::createExpr(MCSymbolRefExpr::create(
+        MI->getOperand(2).getMBB()->getSymbol(), Ctx)));
+    return;
+  default:
     if (isPDP11BccCgOpcode(MIOpc)) {
       OutMI.addOperand(MCOperand::createExpr(
           MCSymbolRefExpr::create(MI->getOperand(0).getMBB()->getSymbol(),
@@ -470,14 +484,18 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
   // Деление (E3.9): «div <источник>,Reven» — то же, что полное
   // произведение: чётный регистр пары-приёмника + GenOp источника
   // (регистр у DIV_rr, #imm у DIV_ir); формы строит раскрытие DIVMOD.
+  // Логический сдвиг вправо на переменную величину (E3.11): «ashc Rc,Reven»
+  // — пара (0:x), чётный регистр пары-приёмника + счётчик-регистр; форму
+  // строит emitShiftLoop.
   case PDP11::DIV_rr:
-  case PDP11::DIV_ir: {
+  case PDP11::DIV_ir:
+  case PDP11::ASHC_PAIR_rr: {
     Register PairReg = MI->getOperand(0).getReg();
     const TargetRegisterInfo &TRI =
         *MI->getParent()->getParent()->getSubtarget().getRegisterInfo();
     assert(PairReg.isPhysical() &&
            TRI.getSubReg(PairReg.asMCReg(), PDP11::sub_hi) &&
-           "PDP11: MUL_PAIR/DIV — приёмник уже физическая пара");
+           "PDP11: MUL_PAIR/DIV/ASHC_PAIR — приёмник уже физическая пара");
     MachineOperand EvenMO = MachineOperand::CreateReg(
         TRI.getSubReg(PairReg.asMCReg(), PDP11::sub_hi), false);
     AppendF3(EvenMO,
@@ -485,13 +503,16 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
              MI->getOperand(MI->getNumExplicitOperands() - 1));
     return;
   }
-  // Сдвиги EIS (E3.10, §8.1): «ash #amt,R» / «ashc #amt,Rodd» — ведущий
+  // Сдвиги EIS (E3.10, §8.1; E3.11 — счётчик-регистр): «ash #amt,R» /
+  // «ashc #amt,Rodd» / «ash Rc,R» / «ashc Rc,Rodd» — ведущий
   // регистр-ПРИЁМНИК (def-операнд 0; связанный $src1 — тот же регистр, в
-  // MC не переносится), источник #amt — ПОСЛЕДНИЙ операнд MI.
+  // MC не переносится), источник #amt / Rc — ПОСЛЕДНИЙ операнд MI.
   case PDP11::ASH_ri:
   case PDP11::ASHC_ri:
+  case PDP11::ASH_rr:
+  case PDP11::ASHC_rr:
     AppendF3(MI->getOperand(0),
-             /*SrcIsImm=*/true,
+             /*SrcIsImm=*/MIOpc == PDP11::ASH_ri || MIOpc == PDP11::ASHC_ri,
              MI->getOperand(MI->getNumExplicitOperands() - 1));
     return;
   case PDP11::MOV_ir:

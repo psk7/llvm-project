@@ -9,9 +9,9 @@
 // Новый CodeGen-пайплайн PDP-11 (llc -enable-new-pm), этап E2.3 — образец
 // MSP430CodeGenPassBuilder.cpp. Состав пока минимальный: селектор
 // (PDP11ISelDAGToDAGPass) и AsmPrinter; addIRPasses — базовые (atomics —
-// по §7.4 этап E4: RMW-паттерны); BranchRelaxation — включён (E2.5, тот же
-// проход, что и в legacy); addPreEmitPass2 — PDP11ExpandBRCC (фикс дефекта
-// E2.5).
+// по §7.4 этап E4: RMW-паттерны); addPreEmitPass — PDP11FormSOB (E3.11) и
+// BranchRelaxation (E2.5, тот же проход, что и в legacy); addPreEmitPass2 —
+// PDP11ExpandBRCC (фикс дефекта E2.5).
 //
 //===----------------------------------------------------------------------===//
 
@@ -60,6 +60,9 @@ Error PDP11CodeGenPassBuilder::addInstSelector(
 
 void PDP11CodeGenPassBuilder::addPreEmitPass(
     PassManagerWrapper &PMW) const {
+  // Команда SOB из «dec; tst; bne» цикла сдвига (E3.11, §8.1) — до
+  // релаксации, как в legacy-пайплайне (PDP11PassConfig::addPreEmitPass).
+  addMachineFunctionPass(PDP11FormSOBPass(), PMW);
   // Штатная релаксация ветвей (E2.5, §12) — тот же проход, что и в
   // legacy-пайплайне (PDP11PassConfig::addPreEmitPass); канон —
   // AMDGPUCodeGenPassBuilder (BranchRelaxation.h).

@@ -28,12 +28,18 @@
 //   * сдвиги i16 на константу (E3.10, §8.1: псевдо SHL16/SRA16/SRL16) —
 //     раскрываются там же по таблице §8.1, целиком на месте приёмника
 //     (цепочки по флагам N/C: «tst; sxt», «clc; ror», «asl; adc»).
+//   * циклы SOB сдвигов (E3.11, §8.1): SOB_cg «sob Rc,метка» — CodeGen-ветвь
+//     (isBranch/isTerminator, счётчик — связка def+use, флагов не трогает);
+//     строит её только проход PDP11FormSOB (PDP11FormSOB.cpp) после
+//     регаллокации из «dec Rc; tst Rc; bne» и только в диапазоне SOB;
+//     analyzeBranch: Cond = {SOB_cg, регистр}, условие необратимо.
 //
 // Ветви (§12) анализируются по опкодам. РЕШЕНИЕ E2.3 (зафиксировано в
 // PDP11.md §20): машинные ветви — CodeGen-only опкоды (BR_cg/Bcc_cg с
 // операндом-меткой MBB; селекция безусловных — с E2.3, условных — E2.5);
 // канонические BR/Bcc/SOB также распознаются (MachineInstr-канонических
-// ветвей до селекции SOB на E3 не бывает — путь оставлен для будущего).
+// ветвей не бывает — путь оставлен для MC-потребителей; SOB селектируется
+// своей CodeGen-формой SOB_cg — E3.11).
 // Флаги isBranch/isTerminator на канонические defs по-прежнему НЕ
 // ставятся: они описывают MC-форму; CodeGen-формы несут флаги сами.
 //
@@ -269,13 +275,15 @@ void PDP11InstrInfo::loadRegFromStackSlot(
 // sxt» / «rol; rol; bic #177776»; при +eis 4..7 и 9..14 — «ash #±n»
 // (srl — затем «bic #<старшие n бит>»: маска ПОСЛЕ ash, бит 15 — часть
 // результата). Без EIS класс цикла (4..7, 12..14) — libcall в DAG
-// (SOB-циклы — E3.11). Все инструкции — на месте приёмника: def+use
+// (E3.11: класс цикла без EIS — цикл SOB, псевдо SHL16L/… в DAG). Все
+// инструкции — на месте приёмника: def+use
 // одного ФИЗИЧЕСКОГО регистра (ties ставит addOperand по дескриптору);
 // «tst; sxt» (sra #15) читает источник и пишет приёмник БЕЗ копии —
 // цепочка по N неразделима только здесь, после регаллокации.
 namespace {
 
-// Класс последовательности раскрытия (класс цикла без EIS — libcall в DAG).
+// Класс последовательности раскрытия (класс цикла без EIS — цикл SOB в DAG,
+// E3.11).
 enum ShiftSeqKind {
   kShiftClr,       // n >= 16: poison — «clr dst»
   kShiftAsh,       // 4..7, 12..14 (EIS): «ash #±n» (+ маска для srl)
@@ -365,9 +373,9 @@ void emitShiftSeq(const PDP11InstrInfo &TII, MachineBasicBlock &MBB,
   const bool IsSRA = Opc == PDP11::SRA16;
   assert(Opc == PDP11::SHL16 || Opc == PDP11::SRA16 || Opc == PDP11::SRL16);
   // Класс цикла (4..7, 12..14) — только с EIS: без него DAG lowering
-  // оставляет libcall до E3.11 (LowerShift); сюда не доходит.
+  // отправляет его в цикл SOB (LowerShift, E3.11); сюда не доходит.
   if (!EIS && ((N >= 4 && N <= 7) || (N >= 12 && N <= 14)))
-    report_fatal_error("PDP11: класс цикла сдвига без EIS (libcall — E3.11)");
+    llvm_unreachable("PDP11: класс цикла сдвига без EIS — цикл SOB в DAG");
   // «sra #15» — расширение знака: «tst src; sxt dst»; tst читает источник,
   // копия не нужна. НИКАКИХ копий между tst и sxt — поэтому раскрытие
   // после регаллокации.
@@ -748,6 +756,12 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case PDP11::ROR_r:
   case PDP11::CLRB_r:
   case PDP11::CLC_cg:
+  // EIS-формы с регистровым счётчиком (E3.11): «ash Rc,R», «ashc Rc,Rodd»,
+  // «ashc Rc,Reven» — слово, без доп. слов; SOB_cg «sob Rc,метка» — слово.
+  case PDP11::ASH_rr:
+  case PDP11::ASHC_rr:
+  case PDP11::ASHC_PAIR_rr:
+  case PDP11::SOB_cg:
   // SXT_r — «sxt R» (E3.9): однооперандная.
   case PDP11::SXT_r:
   case PDP11::CMP_rr:
@@ -949,13 +963,13 @@ unsigned getOppositeBccCgOpcode(unsigned Opc) {
 }
 
 /// Ветви, участвующие в анализе (§12): CodeGen-формы (BR_cg/Bcc_cg/
-/// JMP_cg и псевдо-терминаторы BRCC_* — селекция E2.3/E2.5, фикс E2.5) и
-/// канонические (путь оставлен для SOB-селекции E3 и MC-потребителей;
-/// см. решение E2.3 в журнале §20).
+/// JMP_cg и псевдо-терминаторы BRCC_* — селекция E2.3/E2.5, фикс E2.5;
+/// SOB_cg — ветвь цикла сдвига, E3.11) и канонические (путь для
+/// MC-потребителей; см. решение E2.3 в журнале §20).
 bool isPDP11BranchOpcode(unsigned Opc) {
   return Opc == PDP11::BR_cg || Opc == PDP11::JMP_cg || isBccCgOpcode(Opc) ||
          isFusedBrccOpcode(Opc) || Opc == PDP11::BR || isBccOpcode(Opc) ||
-         Opc == PDP11::SOB;
+         Opc == PDP11::SOB || Opc == PDP11::SOB_cg;
 }
 
 /// Равенство условий ветви по ЗНАЧЕНИЯМ операндов (регистр/imm/метка;
@@ -971,15 +985,17 @@ bool isSameBranchCond(ArrayRef<MachineOperand> CondA,
 }
 
 /// Условие ветви для analyzeBranch/insertBranch: Bcc/Bcc_cg — {опкод};
-/// SOB — {опкод, регистр-счётчик}; псевдо-терминатор «сравнение + ветвь»
-/// — {Bcc, форма сравнения, операнды сравнения} (операнды MI: $cc — опкод
-/// Bcc_cg, операнды сравнения, метка). Cond[0] — всегда опкод Bcc.
+/// SOB/SOB_cg — {опкод, регистр-счётчик}; псевдо-терминатор «сравнение +
+/// ветвь» — {Bcc, форма сравнения, операнды сравнения} (операнды MI: $cc —
+/// опкод Bcc_cg, операнды сравнения, метка). Cond[0] — всегда опкод Bcc.
 void getBranchCond(const MachineInstr &MI,
                    SmallVectorImpl<MachineOperand> &Cond) {
   unsigned Opc = MI.getOpcode();
-  if (Opc == PDP11::SOB) {
+  if (Opc == PDP11::SOB || Opc == PDP11::SOB_cg) {
     Cond.push_back(MachineOperand::CreateImm(Opc));
-    Cond.push_back(MI.getOperand(0)); // регистр-счётчик
+    // регистр-счётчик: операнд 0 у канонического SOB, $src (операнд 1) у
+    // SOB_cg — операнд 0 там связанный def
+    Cond.push_back(MI.getOperand(Opc == PDP11::SOB_cg ? 1 : 0));
     return;
   }
   if (isBccOpcode(Opc) || isBccCgOpcode(Opc)) {
@@ -996,12 +1012,20 @@ void getBranchCond(const MachineInstr &MI,
 }
 
 /// Операнд-цель ветви: последний явный у псевдо-терминатора «сравнение +
-/// ветвь», операнд 1 у SOB (операнд 0 — регистр-счётчик), иначе операнд 0
+/// ветвь», операнд 1 у SOB (операнд 0 — регистр-счётчик), операнд 2 у
+/// SOB_cg (0 — связанный def счётчика, 1 — $src), иначе операнд 0
 /// (BR_cg/Bcc_cg/JMP_cg, канонические BR/Bcc).
 const MachineOperand &getBranchTargetOperand(const MachineInstr &MI) {
   if (isFusedBrccOpcode(MI.getOpcode()))
     return MI.getOperand(MI.getNumExplicitOperands() - 1);
-  return (MI.getOpcode() == PDP11::SOB) ? MI.getOperand(1) : MI.getOperand(0);
+  switch (MI.getOpcode()) {
+  case PDP11::SOB:
+    return MI.getOperand(1);
+  case PDP11::SOB_cg:
+    return MI.getOperand(2);
+  default:
+    return MI.getOperand(0);
+  }
 }
 
 } // end anonymous namespace
@@ -1012,8 +1036,8 @@ bool PDP11InstrInfo::reverseBranchCondition(
          "Условие PDP-11: imm опкод Bcc/Bcc_cg/SOB [+ reg для SOB]");
 
   unsigned Opc = static_cast<unsigned>(Cond[0].getImm());
-  if (Opc == PDP11::SOB)
-    return true; // SOB необратим (§12) — BranchRelaxation заменит на DEC+BNE
+  if (Opc == PDP11::SOB || Opc == PDP11::SOB_cg)
+    return true; // SOB необратим (§12); SOB_cg вне диапазона не бывает
 
   // Инверсия — в ПРОСТРАНСТВЕ опкода условия (§12, решение E2.3):
   // машинные ветви — CodeGen-формы; канонический путь оставлен для
@@ -1160,8 +1184,15 @@ unsigned PDP11InstrInfo::insertBranch(MachineBasicBlock &MBB,
   MachineInstr *CondMI = nullptr;
 
   // SOB: условие {опкод, регистр-счётчик} (флаги регистра сохраняются
-  // копией операнда).
-  if (static_cast<unsigned>(Cond[0].getImm()) == PDP11::SOB) {
+  // копией операнда). SOB_cg: три операнда явно — дескриптор несёт def
+  // (связка «$src = $dst»: счётчик и читается, и пишется).
+  if (static_cast<unsigned>(Cond[0].getImm()) == PDP11::SOB_cg) {
+    assert(Cond.size() == 2 && "SOB: условие = {опкод, регистр}");
+    CondMI = BuildMI(MBB, MBB.end(), DL, get(PDP11::SOB_cg))
+                 .addReg(Cond[1].getReg(), RegState::Define)
+                 .addReg(Cond[1].getReg(), getKillRegState(Cond[1].isKill()))
+                 .addMBB(TBB);
+  } else if (static_cast<unsigned>(Cond[0].getImm()) == PDP11::SOB) {
     assert(Cond.size() == 2 && "SOB: условие = {опкод, регистр}");
     CondMI =
         BuildMI(MBB, MBB.end(), DL, get(PDP11::SOB)).add(Cond[1]).addMBB(TBB);
@@ -1215,12 +1246,16 @@ bool PDP11InstrInfo::isBranchOffsetInRange(unsigned BranchOpc,
                                            int64_t BrOffset) const {
   // Дальний безусловный (вставка fixupUnconditionalBranch) и будущие
   // канонические потребители: rel 67 — слово со знаком, хватает на
-  // любую функцию ≤64К; SOB (E3) — 0..63 слова НАЗАД от PC+2: вне
-  // диапазона пусть проход релаксирует (DEC+BNE, §12).
+  // любую функцию ≤64К.
   if (BranchOpc == PDP11::JMP_cg || BranchOpc == PDP11::JMP)
     return true;
-  if (BranchOpc == PDP11::SOB)
-    return false;
+  // SOB/SOB_cg — 0..63 слова НАЗАД от PC+2 (§1.3): NN = (P + 2 − S)/2,
+  // S − P ∈ [−124, +2] (S — цель, P — начало команды; BrOffset проход
+  // меряет от начала). Условие SOB необратимо, штатная релаксация его не
+  // чинит — поэтому диапазон проверяется ТОЧНО, а SOB_cg строит только
+  // PDP11FormSOB и только в диапазоне (вне его остаётся «dec; tst; bne»).
+  if (BranchOpc == PDP11::SOB || BranchOpc == PDP11::SOB_cg)
+    return BrOffset >= -124 && BrOffset <= 2;
 
   // Псевдо-терминатор «сравнение + ветвь» (фикс E2.5): BrOffset проход
   // меряет от НАЧАЛА псевдо, а Bcc — в его конце: вычесть размер

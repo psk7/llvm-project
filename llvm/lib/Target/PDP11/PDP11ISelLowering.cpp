@@ -97,8 +97,11 @@
 // SHL16/SRA16/SRL16 (раскрытие ПОСЛЕ регаллокации, как DIVMOD — только там
 // неразделима цепочка по N: «tst; sxt») или ROTL16/ROTR16 (custom-вставка:
 // нужен временный регистр / нечётный регистр ASHC); переменная величина и
-// класс цикла без EIS — libcall (E3.11), вращение класса цикла —
-// generic-раскладка or(shl,srl). Сдвиги i32/i64 — libcall (E3.12).
+// класс цикла без EIS (E3.11) — узлы SHLV/SRAV/SRLV/ROTLV/ROTRV → псевдо с
+// custom-вставкой emitShiftLoop: цикл SOB (без EIS) либо команды ASH/ASHC
+// с регистровым счётчиком (+eis); вращение класса цикла без EIS — тот же
+// цикл (ROTL16/ROTR16). Режим без циклов (-pdp11-shift-loops=false) —
+// libcall / маскированная раскладка. Сдвиги i32/i64 — libcall (E3.12).
 //
 //===----------------------------------------------------------------------===//
 
@@ -118,6 +121,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/RuntimeLibcalls.h"
 #include "llvm/IR/Type.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/KnownBits.h"
 
@@ -159,6 +163,48 @@ static bool hasEIS(const SelectionDAG &DAG) {
   return static_cast<const PDP11Subtarget &>(
              DAG.getMachineFunction().getSubtarget())
       .hasEIS();
+}
+
+// Опция -pdp11-shift-loops (E3.11, §8.1): true (по умолчанию) — сдвиги и
+// вращения i16 переменной величины и константы класса цикла (4..7, 12..14
+// без EIS) — цикл SOB / команды EIS; false — libcall'ы, вращения —
+// generic-раскладка or(shl,srl) с масками (EIS-формы опция не трогает).
+static cl::opt<bool> ShiftLoops(
+    "pdp11-shift-loops",
+    cl::desc("PDP-11: SOB loops for the i16 shifts/rotations by a variable "
+             "amount and by the constants of the loop class"),
+    cl::init(true), cl::Hidden);
+
+// Число слов цикла SOB без сохранения счётчика (CSR): инициализация (2 —
+// константа «mov #n,Rc»; 1 — регистр: копия, если величина жива после
+// цикла; +2 у вращения — «bic #177760,Rc») + проверка нуля (0 / 2: «tst;
+// beq») + тело (1: asl/asr; 2: srl/rotl; 3: rotr) + обратная ветвь (1:
+// sob; на -O0 без слияния 3: dec; tst; bne).
+static unsigned shiftLoopWords(unsigned Opc, bool ConstAmt) {
+  const unsigned Body = Opc == ISD::SHL || Opc == ISD::SRA   ? 1
+                        : Opc == ISD::SRL || Opc == ISD::ROTL ? 2
+                                                              : 3;
+  const unsigned Init =
+      ConstAmt ? 2 : (Opc == ISD::ROTL || Opc == ISD::ROTR ? 3 : 1);
+  return Init + (ConstAmt ? 0 : 2) + Body + 1;
+}
+
+// Цикл SOB или libcall: опция -pdp11-shift-loops; в функции с minsize
+// libcall выбирается, только если он короче цикла (§8.1 п.1; оценки —
+// PDP11Subtarget).
+static bool useShiftLoop(const SelectionDAG &DAG, unsigned Opc,
+                         bool ConstAmt) {
+  if (!ShiftLoops)
+    return false;
+  const Function &F = DAG.getMachineFunction().getFunction();
+  if (!F.hasMinSize())
+    return true;
+  const PDP11Subtarget &STI =
+      DAG.getMachineFunction().getSubtarget<PDP11Subtarget>();
+  return !STI.preferShiftLibcallForSize(
+      shiftLoopWords(Opc, ConstAmt),
+      ConstAmt ? PDP11Subtarget::ShiftLibcallWordsConst
+               : PDP11Subtarget::ShiftLibcallWordsReg);
 }
 
 // Сравнение i32/i64 как ЗНАЧЕНИЕ реализовано (E3.5: lowerWideSetcc /
@@ -336,9 +382,11 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
   setTargetDAGCombine({ISD::SREM});
   // Сдвиги: у скалярных SHL/SRA/SRL нет generic-libcall'а (действие
   // LibCall оставляет узел нелегальным, Expand — assert), поэтому Custom:
-  // i16 — LowerShift (E3.10, §8.1): константа — команды (узел SHLI/SRAI/
-  // SRLI → псевдо SHL16/SRA16/SRL16), переменная величина — makeLibCall
-  // (__ashlhi3…); i32/i64 (ReplaceNodeResults) — один вызов __ashlsi3/
+  // i16 — LowerShift (E3.10/E3.11, §8.1): константа — команды (узел SHLI/
+  // SRAI/SRLI → псевдо SHL16/SRA16/SRL16), переменная величина и класс
+  // цикла без EIS — цикл SOB / команды EIS (узлы …V → псевдо с
+  // custom-вставкой), без циклов — makeLibCall (__ashlhi3…); i32/i64
+  // (ReplaceNodeResults) — один вызов __ashlsi3/
   // __ashldi3… вместо цепочки пословной раскладки (команды — E3.12).
   // Вращения ROTL/ROTR i16 — тоже Custom (E3.10): Legal-по-умолчанию без
   // паттерна давало «Cannot select: i16 = rotl» (владелец §4.5); величина
@@ -2708,6 +2756,251 @@ static MachineBasicBlock *emitWideSelectChain(MachineInstr &MI,
   return mergeMBB;
 }
 
+// Цикл SOB и EIS-формы с регистровым счётчиком (E3.11, §8.1): псевдо
+// SHL16L/SRA16L/SRL16L (константа класса цикла без EIS: 4..7, 12..14),
+// SHL16V/SRA16V/SRL16V и ROTL16V/ROTR16V (переменная величина), а также
+// ROTL16/ROTR16 с константой класса цикла (4..7, 12 без EIS). Функция в
+// SSA: каждое звено тела — свежий vreg (копии двухадресных форм поставит
+// TwoAddressInstructionPass: MOV не трогает C, цепочки по C живы).
+//
+//   head:   %cnt = MOV_ir #n              (константа; проверки нуля нет)
+//           %cnt = величина — без команды  (переменная величина)
+//           [%m = BIC_ir %cnt, #177760 — вращение: величина mod 16]
+//           BRCC_r <BEQ_cg>, %cnt, exit   (переменная: SOB с нулём —
+//                                          65536 итераций; «tst; beq» одним
+//                                          псевдо-терминатором — правило
+//                                          E2.5)
+//   loop:   %x = PHI %src, head, %x2, loop      (все PHI — в начале блока)
+//           [%t = PHI %src, head, %t2, loop]    (вращение вправо: копия t)
+//           %c = PHI %cnt, head, %c2, loop      (счётчик — тоже переносимое
+//                                              значение: %c2 определено в
+//                                              теле, без PHI не SSA)
+//           тело: asl / asr / clc; ror / asl; adc / clc; ror t; ror x
+//           %x2 = …; [%t2 = …]
+//           %c2 = DEC_r %c;  BRCC_r <BNE_cg>, %c2, loop
+//   exit:   без проверки нуля: replaceRegWith(dst, x2);
+//           с проверкой: %dst = PHI %src, head, %x2, loop
+//
+// Обратная ветвь — «dec; tst; bne» (DEC_r + псевдо-терминатор BRCC_r), а не
+// SOB_cg напрямую. Копии PHIElimination встают ДО первого терминатора, т. е.
+// между dec и ветвью; на -O0 нет коалесцера, они остаются командами MOV, а
+// MOV ставит N/Z — «tst» внутри BRCC_r восстанавливает флаги. В команду SOB
+// пару «dec Rc; tst Rc; bne L» сливает проход PDP11FormSOB ПОСЛЕ
+// регаллокации (копий между ними уже нет, регистр один), если тело
+// умещается в диапазон SOB; иначе остаётся форма §12. SOB_cg прямо из
+// вставки невозможен: значение, определённое ТЕРМИНАТОРОМ и переносимое
+// через цикл, PHIElimination копирует до терминатора (использование до
+// определения), а быстрый аллокатор -O0 ставит запись слота ПОСЛЕ ветви —
+// на пути back edge она мертва: бесконечный цикл.
+//
+// +eis, переменная величина (без цикла, без маски): shl «ash Rc,R»; sra
+// «neg Rc; ash Rc,R»; srl — пара (0:x): «clr Reven; mov Rodd,x; neg Rc;
+// ashc Rc,Reven», результат — младшее слово; вращения «mov Rodd,x; [neg
+// Rc;] ashc Rc,Rodd; mov Rodd,dst» (счётчик — младшие 6 бит со знаком, для
+// нечётного R каждый шаг — 16-битное вращение: итог зависит от n mod 16).
+static MachineBasicBlock *emitShiftLoop(MachineInstr &MI,
+                                        MachineBasicBlock *BB) {
+  MachineFunction &MF = *BB->getParent();
+  MachineRegisterInfo &MRI = MF.getRegInfo();
+  const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
+  const bool EIS = MF.getSubtarget<PDP11Subtarget>().hasEIS();
+  const unsigned Opc = MI.getOpcode();
+  bool IsSHL = false, IsSRA = false, IsRot = false, Right = false;
+  bool ConstAmt = false;
+  switch (Opc) {
+  case PDP11::SHL16L: ConstAmt = true; IsSHL = true; break;
+  case PDP11::SRA16L: ConstAmt = true; IsSRA = true; break;
+  case PDP11::SRL16L: ConstAmt = true; break;
+  case PDP11::SHL16V: IsSHL = true; break;
+  case PDP11::SRA16V: IsSRA = true; break;
+  case PDP11::SRL16V: break;
+  case PDP11::ROTL16: ConstAmt = true; IsRot = true; IsSHL = true; break;
+  case PDP11::ROTR16: ConstAmt = true; IsRot = true; Right = true; break;
+  case PDP11::ROTL16V: IsRot = true; IsSHL = true; break;
+  case PDP11::ROTR16V: IsRot = true; Right = true; break;
+  default:
+    llvm_unreachable("PDP11: emitShiftLoop — неожиданный псевдо");
+  }
+  const DebugLoc dl = MI.getDebugLoc();
+  const Register Dst = MI.getOperand(0).getReg();
+  const Register Src = MI.getOperand(1).getReg();
+  const MachineOperand &Amt = MI.getOperand(2);
+  auto V = [&]() {
+    return MRI.createVirtualRegister(&PDP11::GR16AllocRegClass);
+  };
+
+  // +eis, переменная величина: команды на месте (копии связок «$src1 = $dst»
+  // поставит TwoAddressInstructionPass, уберёт коалесцер -O1+).
+  if (EIS && !ConstAmt) {
+    const Register AmtReg = Amt.getReg();
+    if (IsRot) {
+      // «ashc Rc,Rodd» — нечётный регистр; rotr — счётчик отрицается.
+      Register Cnt = AmtReg;
+      if (Right) {
+        Cnt = V();
+        BuildMI(*BB, MI, dl, TII.get(PDP11::NEG_r), Cnt).addReg(AmtReg);
+      }
+      Register Odd = MRI.createVirtualRegister(&PDP11::GR16OddRegClass);
+      BuildMI(*BB, MI, dl, TII.get(PDP11::ASHC_rr), Odd)
+          .addReg(Src)
+          .addReg(Cnt);
+      BuildMI(*BB, MI, dl, TII.get(PDP11::MOV_rr), Dst).addReg(Odd);
+    } else if (IsSHL || IsSRA) {
+      // «ash Rc,R»; sra — «neg Rc; ash Rc,R» (счётчик знаковый).
+      Register Cnt = AmtReg;
+      if (IsSRA) {
+        Cnt = V();
+        BuildMI(*BB, MI, dl, TII.get(PDP11::NEG_r), Cnt).addReg(AmtReg);
+      }
+      BuildMI(*BB, MI, dl, TII.get(PDP11::ASH_rr), Dst)
+          .addReg(Src)
+          .addReg(Cnt);
+    } else {
+      // srl: пара (0:x), «ashc Rc,Reven» со счётчиком −n; результат —
+      // младшее слово пары (sub_lo = нечётный регистр).
+      Register Zero = V();
+      BuildMI(*BB, MI, dl, TII.get(PDP11::CLR_r), Zero);
+      Register Pair = MRI.createVirtualRegister(&PDP11::GR32PairRegClass);
+      BuildMI(*BB, MI, dl, TII.get(TargetOpcode::REG_SEQUENCE), Pair)
+          .addReg(Zero)
+          .addImm(PDP11::sub_hi)
+          .addReg(Src)
+          .addImm(PDP11::sub_lo);
+      Register Cnt = V();
+      BuildMI(*BB, MI, dl, TII.get(PDP11::NEG_r), Cnt).addReg(AmtReg);
+      Register Out = MRI.createVirtualRegister(&PDP11::GR32PairRegClass);
+      BuildMI(*BB, MI, dl, TII.get(PDP11::ASHC_PAIR_rr), Out)
+          .addReg(Pair)
+          .addReg(Cnt);
+      // Результат — младшее слово пары: COPY с подрегистром (EXTRACT_SUBREG
+      // MachineInstr остался бы до ExpandPostRAPseudos: его превращает в
+      // COPY только InstrEmitter для DAG-узлов).
+      BuildMI(*BB, MI, dl, TII.get(TargetOpcode::COPY), Dst)
+          .addReg(Out, RegState::NoFlags, PDP11::sub_lo);
+    }
+    MI.eraseFromParent();
+    return BB;
+  }
+
+  // Цикл: новые блоки loop (тело) и exit (хвост блока после псевдо). Оба
+  // входят с уже выделенным кадром вызова — иначе MachineVerifier после
+  // ISel падает на цикле внутри последовательности вызова (дефект (b),
+  // PDP11-STATE-EN.md sec. 3.13; канон X86/RISCV/AVR).
+  const BasicBlock *LLVM_BB = BB->getBasicBlock();
+  MachineFunction::iterator I = ++BB->getIterator();
+  MachineBasicBlock *LoopBB = MF.CreateMachineBasicBlock(LLVM_BB);
+  MachineBasicBlock *RemBB = MF.CreateMachineBasicBlock(LLVM_BB);
+  unsigned CallFrameSize = TII.getCallFrameSizeAt(MI);
+  LoopBB->setCallFrameSize(CallFrameSize);
+  RemBB->setCallFrameSize(CallFrameSize);
+  // Layout: head → loop → exit.
+  MF.insert(I, LoopBB);
+  MF.insert(I, RemBB);
+  RemBB->splice(RemBB->begin(), BB,
+                std::next(MachineBasicBlock::iterator(MI)), BB->end());
+  RemBB->transferSuccessorsAndUpdatePHIs(BB);
+  BB->addSuccessor(LoopBB);           // fallthrough в тело
+  LoopBB->addSuccessor(LoopBB);       // «bne loop» назад
+  LoopBB->addSuccessor(RemBB);        // выход — fallthrough
+  if (!ConstAmt)
+    BB->addSuccessor(RemBB);          // «tst; beq exit»
+
+  // Счётчик: константа — «mov #n,Rc»; переменная — сама величина (копию
+  // поставит PHIElimination/коалесцер: величина может быть жива после
+  // цикла, а dec/sob её уничтожает); вращение — «bic #177760,Rc» (mod 16:
+  // цикл не длиннее 15 итераций; результат после n итераций тот же).
+  Register Cnt = V();
+  if (ConstAmt) {
+    BuildMI(*BB, MI, dl, TII.get(PDP11::MOV_ir), Cnt).addImm(Amt.getImm());
+  } else if (IsRot) {
+    BuildMI(*BB, MI, dl, TII.get(PDP11::BIC_ir), Cnt)
+        .addReg(Amt.getReg())
+        .addImm(0177760);
+  } else {
+    Cnt = Amt.getReg();
+  }
+  // Проверка нуля — псевдо-терминатор «tst Rc; beq exit» (правило E2.5).
+  if (!ConstAmt)
+    BuildMI(*BB, MI, dl, TII.get(PDP11::BRCC_r))
+        .addImm(PDP11::BEQ_cg)
+        .addReg(Cnt)
+        .addMBB(RemBB);
+
+  // PHI — в начале тела (правило MachineVerifier): переносимые значения x,
+  // [t], счётчик c; пока по одному входу (из head).
+  Register X = V(), X2 = 0, T = 0, T2 = 0, C = V(), C2 = V();
+  MachineInstrBuilder PhiX =
+      BuildMI(*LoopBB, LoopBB->end(), dl, TII.get(TargetOpcode::PHI), X)
+          .addReg(Src)
+          .addMBB(BB);
+  MachineInstrBuilder PhiT;
+  if (Right) {
+    T = V();
+    PhiT = BuildMI(*LoopBB, LoopBB->end(), dl, TII.get(TargetOpcode::PHI), T)
+               .addReg(Src)
+               .addMBB(BB);
+  }
+  MachineInstrBuilder PhiC =
+      BuildMI(*LoopBB, LoopBB->end(), dl, TII.get(TargetOpcode::PHI), C)
+          .addReg(Cnt)
+          .addMBB(BB);
+
+  // Тело — один шаг таблицы E3.10.
+  if (IsRot && Right) {
+    // «clc; ror t; ror x»: t идёт «впереди» x простым сдвигом, его бит 0
+    // через C встаёт в бит 15 x.
+    BuildMI(*LoopBB, LoopBB->end(), dl, TII.get(PDP11::CLC_cg));
+    T2 = V();
+    BuildMI(*LoopBB, LoopBB->end(), dl, TII.get(PDP11::ROR_r), T2).addReg(T);
+    X2 = V();
+    BuildMI(*LoopBB, LoopBB->end(), dl, TII.get(PDP11::ROR_r), X2).addReg(X);
+  } else if (IsRot) {
+    // «asl; adc».
+    Register A = V();
+    BuildMI(*LoopBB, LoopBB->end(), dl, TII.get(PDP11::ASL_r), A).addReg(X);
+    X2 = V();
+    BuildMI(*LoopBB, LoopBB->end(), dl, TII.get(PDP11::ADC_r), X2).addReg(A);
+  } else if (IsSHL) {
+    X2 = V();
+    BuildMI(*LoopBB, LoopBB->end(), dl, TII.get(PDP11::ASL_r), X2).addReg(X);
+  } else if (IsSRA) {
+    X2 = V();
+    BuildMI(*LoopBB, LoopBB->end(), dl, TII.get(PDP11::ASR_r), X2).addReg(X);
+  } else {
+    // «clc; ror».
+    BuildMI(*LoopBB, LoopBB->end(), dl, TII.get(PDP11::CLC_cg));
+    X2 = V();
+    BuildMI(*LoopBB, LoopBB->end(), dl, TII.get(PDP11::ROR_r), X2).addReg(X);
+  }
+
+  // Обратная ветвь: «dec Rc; tst Rc; bne loop» (PDP11FormSOB сольёт в SOB).
+  BuildMI(*LoopBB, LoopBB->end(), dl, TII.get(PDP11::DEC_r), C2).addReg(C);
+  BuildMI(*LoopBB, LoopBB->end(), dl, TII.get(PDP11::BRCC_r))
+      .addImm(PDP11::BNE_cg)
+      .addReg(C2)
+      .addMBB(LoopBB);
+
+  // Вторые входы PHI — из тела цикла.
+  PhiX.addReg(X2).addMBB(LoopBB);
+  if (Right)
+    PhiT.addReg(T2).addMBB(LoopBB);
+  PhiC.addReg(C2).addMBB(LoopBB);
+
+  // Результат: без проверки нуля тело выполняется хотя бы раз — все
+  // использования dst заменяются на x2; с проверкой — PHI в exit (источник
+  // из head, когда величина была нулём).
+  if (ConstAmt)
+    MRI.replaceRegWith(Dst, X2);
+  else
+    BuildMI(*RemBB, RemBB->begin(), dl, TII.get(TargetOpcode::PHI), Dst)
+        .addReg(Src)
+        .addMBB(BB)
+        .addReg(X2)
+        .addMBB(LoopBB);
+  MI.eraseFromParent();
+  return RemBB;
+}
+
 // Вращение i16 (E3.10, §8.1): псевдо ROTL16/ROTR16 «dst = rot src, #amt»
 // — цепочка шагов (каждый — СВЕЖИЙ vreg: функция в SSA; копии двухадресных
 // форм ASL_r/ADC_r/ROL_r/ROR_r поставит TwoAddressInstructionPass — копия
@@ -2716,7 +3009,8 @@ static MachineBasicBlock *emitWideSelectChain(MachineInstr &MI,
 // текущий бит 0 — его даёт ROR копии t («mov t,x; clc; ror t; ror x»; t
 // двигается «впереди», простым сдвигом). При +eis и величине 4..15 — ASHC
 // по нечётному регистру (§1.4 п.5: 16-битное вращение одного регистра),
-// счётчик −n для rotr; rotr 15 = rotl 1 (2 слова против 3).
+// счётчик −n для rotr; rotr 15 = rotl 1 (2 слова против 3). Класс цикла
+// без EIS (4..7, 12) — цикл SOB: emitShiftLoop (E3.11).
 static MachineBasicBlock *emitRotate(MachineInstr &MI,
                                      MachineBasicBlock *BB) {
   MachineFunction &MF = *BB->getParent();
@@ -2745,7 +3039,10 @@ static MachineBasicBlock *emitRotate(MachineInstr &MI,
   }
   // Направление и длина: 1..3 — шаги в своём направлении; 8 — только
   // «swab»; 9..11 — «swab» + (n−8) шагов; 13..15 — противоположное на
-  // 16−n (класс цикла 4..7, 12 без EIS сюда не попадает — раскладка в DAG).
+  // 16−n. Класс цикла 4..7, 12 без EIS — цикл SOB (E3.11); без циклов
+  // (опция) те же величины идут шагами — раскладка не строится.
+  if (!EIS && ShiftLoops && ((N >= 4 && N <= 7) || N == 12))
+    return emitShiftLoop(MI, BB);
   const bool Opposite = N >= 13;
   const bool Swab = N >= 8 && N <= 11;
   const unsigned K = Opposite ? 16 - N : (Swab ? N - 8 : N);
@@ -2796,6 +3093,17 @@ MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
   case PDP11::ROTL16:
   case PDP11::ROTR16:
     return emitRotate(MI, BB);
+  // Циклы SOB и EIS-формы с регистровым счётчиком (E3.11): emitShiftLoop
+  // (возвращает exit-блок).
+  case PDP11::SHL16L:
+  case PDP11::SRA16L:
+  case PDP11::SRL16L:
+  case PDP11::SHL16V:
+  case PDP11::SRA16V:
+  case PDP11::SRL16V:
+  case PDP11::ROTL16V:
+  case PDP11::ROTR16V:
+    return emitShiftLoop(MI, BB);
   case PDP11::AND_rr: {
     // %dst = AND_rr %src1, %src2  →  x & y = x & ~(~y):
     //   %t = COM_r %src2 ; %dst = BIC_rr %src1, %t    (dst = x & ~t = x & y)
@@ -2997,27 +3305,36 @@ MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
 }
 
 //===----------------------------------------------------------------------===//
-// Сдвиги и вращения i16 (E3.10, §8.1)
+// Сдвиги и вращения i16 (E3.10/E3.11, §8.1)
 //===----------------------------------------------------------------------===//
 
-// Вращение — generic-раскладка (класс цикла без EIS: сдвиг 4..7, 12;
-// переменная величина — до E3.11): rotl(x,n) = or (shl x,n), (srl x,16-n),
-// rotr — зеркально. Узлы SHL/SRL затем легализуются сами (команды E3.10
-// либо libcall'ы). После легализации DAGCombiner НЕ сворачивает «or
-// (shl),(srl)» обратно во вращение: его hasOperation — легален-только.
+// Вращение — generic-раскладка (режим без циклов -pdp11-shift-loops=false:
+// переменная величина и класс цикла 4..7, 12 без EIS): rotl(x,n) =
+// or (shl x, n), (srl x, 16−n), rotr — зеркально. Узлы SHL/SRL затем
+// легализуются сами (команды E3.10 либо libcall'ы); после легализации
+// DAGCombiner НЕ сворачивает «or (shl),(srl)» обратно во вращение: его
+// hasOperation — легален-только. Величина вращения — по модулю ширины
+// (LangRef: llvm.fshl/fshr; DAGCombiner сворачивает rot x,c → rot x,c%16):
+// обе величины маскируются «and 15», иначе при n ≥ 16 оба сдвига — poison
+// (дефект E3.10: результат 0). Для n = 0 «x | x» = x — select не нужен.
 static SDValue expandRotate(SDValue Op, SDValue X, SDValue Amt,
                             SelectionDAG &DAG) {
   SDLoc dl(Op);
   const bool Left = Op.getOpcode() == ISD::ROTL;
-  SDValue Rest;
-  if (const auto *C = dyn_cast<ConstantSDNode>(Amt))
-    Rest = DAG.getConstant(16 - C->getZExtValue(), dl, MVT::i16);
-  else
-    Rest = DAG.getNode(ISD::SUB, dl, MVT::i16,
-                       DAG.getConstant(16, dl, MVT::i16), Amt);
-  SDValue A = DAG.getNode(Left ? ISD::SHL : ISD::SRL, dl, MVT::i16, X, Amt);
-  SDValue B = DAG.getNode(Left ? ISD::SRL : ISD::SHL, dl, MVT::i16, X, Rest);
-  return DAG.getNode(ISD::OR, dl, MVT::i16, A, B);
+  SDValue A = Amt, Rest;
+  if (const auto *C = dyn_cast<ConstantSDNode>(Amt)) {
+    Rest = DAG.getConstant((16 - C->getZExtValue() % 16) % 16, dl, MVT::i16);
+  } else {
+    SDValue Fifteen = DAG.getConstant(15, dl, MVT::i16);
+    A = DAG.getNode(ISD::AND, dl, MVT::i16, Amt, Fifteen);
+    Rest = DAG.getNode(ISD::AND, dl, MVT::i16,
+                       DAG.getNode(ISD::SUB, dl, MVT::i16,
+                                   DAG.getConstant(16, dl, MVT::i16), A),
+                       Fifteen);
+  }
+  SDValue L = DAG.getNode(Left ? ISD::SHL : ISD::SRL, dl, MVT::i16, X, A);
+  SDValue R = DAG.getNode(Left ? ISD::SRL : ISD::SHL, dl, MVT::i16, X, Rest);
+  return DAG.getNode(ISD::OR, dl, MVT::i16, L, R);
 }
 
 // Таблица §8.1 (последовательности — PDP11InstrInfo::expandPostRAPseudo и
@@ -3028,7 +3345,8 @@ static SDValue expandRotate(SDValue Op, SDValue X, SDValue Amt,
 //     + (n−8) повторов; 15 — «ror; ror; bic #77777» / «tst; sxt» /
 //     «rol; rol; bic #177776»; при +eis 4..7 и 9..14 — «ash #±n» (srl —
 //     «ash #-n; bic #<старшие n бит>», маска ПОСЛЕ ash: бит 15 — часть
-//     результата); без EIS 4..7, 12..14 — libcall (SOB-циклы — E3.11);
+//     результата); без EIS 4..7, 12..14 — цикл SOB «mov #n,Rc; 1: шаг;
+//     dec Rc; tst Rc; bne 1b» (→ sob, PDP11FormSOB; E3.11);
 //   * вращение на константу (по модулю 16): влево 1..3 — («asl; adc»)×n,
 //     вправо 1..3 — «mov t,x; (clc; ror t; ror x)×n» (ROR — 17-битный сдвиг
 //     ЧЕРЕЗ C: перед каждым шагом C = текущий бит 0 — его даёт ROR копии),
@@ -3044,15 +3362,27 @@ SDValue PDP11TargetLowering::LowerShift(SDValue Op, SelectionDAG &DAG) const {
   SDValue Amt = Op.getOperand(1);
   SDLoc dl(Op);
   const auto *C = dyn_cast<ConstantSDNode>(Amt);
-  if (!C)               // переменная: libcall (сдвиг) / раскладка (rot)
-    return IsRot ? expandRotate(Op, X, Amt, DAG)
-                 : LowerShiftLibCall(Op, DAG);
+  if (!C) {
+    // Переменная величина: ОДИН целевой узел → псевдо с custom-вставкой
+    // (цикл SOB без EIS / команды при +eis — emitShiftLoop); без циклов —
+    // libcall / маскированная раскладка (величина вращения — по модулю 16)
+    if (!ShiftLoops)
+      return IsRot ? expandRotate(Op, X, Amt, DAG) : LowerShiftLibCall(Op, DAG);
+    const unsigned V = IsRot ? (Opc == ISD::ROTL ? PDP11ISD::ROTLV
+                                                 : PDP11ISD::ROTRV)
+                     : Opc == ISD::SHL   ? PDP11ISD::SHLV
+                     : Opc == ISD::SRA   ? PDP11ISD::SRAV
+                                         : PDP11ISD::SRLV;
+    return DAG.getNode(V, dl, MVT::i16, X, Amt);
+  }
   uint64_t N = C->getZExtValue();
   if (IsRot) {
     N %= 16;            // величина вращения — по модулю ширины
     if (N == 0)
       return X;
-    if (!hasEIS(DAG) && ((N >= 4 && N <= 7) || N == 12))
+    // Класс цикла 4..7, 12 без EIS: цикл построит вставка того же псевдо
+    // ROTL16/ROTR16 (без циклов — маскированная раскладка).
+    if (!hasEIS(DAG) && ((N >= 4 && N <= 7) || N == 12) && !ShiftLoops)
       return expandRotate(Op, X, DAG.getConstant(N, dl, MVT::i16), DAG);
     // Обычная (не целевая) константа: паттерн «(i16 imm:$amt)» матчит
     // ISD::Constant, селектор сам конвертирует её в imm-операнд псевдо
@@ -3065,25 +3395,35 @@ SDValue PDP11TargetLowering::LowerShift(SDValue Op, SelectionDAG &DAG) const {
     return X;
   if (N >= 16)          // poison: любой верный код (раскрытие — «clr»)
     N = 16;
-  if (!hasEIS(DAG) && ((N >= 4 && N <= 7) || (N >= 12 && N <= 14)))
-    return LowerShiftLibCall(Op, DAG);   // SOB-циклы — E3.11
-  const unsigned Node = Opc == ISD::SHL   ? PDP11ISD::SHLI
-                        : Opc == ISD::SRA ? PDP11ISD::SRAI
-                                          : PDP11ISD::SRLI;
-  // Обычная константа — как выше: паттерн матчит ISD::Constant.
+  const bool LoopClass = (N >= 4 && N <= 7) || (N >= 12 && N <= 14);
+  if (!hasEIS(DAG) && LoopClass && !useShiftLoop(DAG, Opc, true))
+    return LowerShiftLibCall(Op, DAG);   // только -pdp11-shift-loops=false
+  // Класс цикла без EIS — узел SHLV/SRAV/SRLV с величиной-константой
+  // (паттерн «(i16 imm)» выбирает псевдо SHL16L/…, цикл — emitShiftLoop);
+  // иначе — узел SHLI/SRAI/SRLI (псевдо SHL16/…, раскрытие после
+  // регаллокации). Обычная константа — как выше: паттерн матчит
+  // ISD::Constant.
+  const unsigned Node = !hasEIS(DAG) && LoopClass
+                            ? (Opc == ISD::SHL   ? PDP11ISD::SHLV
+                               : Opc == ISD::SRA ? PDP11ISD::SRAV
+                                                 : PDP11ISD::SRLV)
+                            : (Opc == ISD::SHL   ? PDP11ISD::SHLI
+                               : Opc == ISD::SRA ? PDP11ISD::SRAI
+                                                 : PDP11ISD::SRLI);
   return DAG.getNode(Node, dl, MVT::i16, X,
-                    DAG.getConstant(N, dl, MVT::i16));
+                     DAG.getConstant(N, dl, MVT::i16));
 }
 
 //===----------------------------------------------------------------------===//
 // Libcall'ы для операций без инструкций (E3.1, §11)
 //===----------------------------------------------------------------------===//
 
-// Сдвиг i16 (переменная величина; класс цикла без EIS): один вызов
+// Сдвиг i16 с libcall'ом — режим без циклов (-pdp11-shift-loops=false;
+// переменная величина и класс цикла без EIS): один вызов
 // __ashlhi3/__ashrhi3/__lshrhi3 (значение и счётчик — слова, результат —
 // R0). Возвращается только значение вызова: цепочка начинается от входного
 // узла функции и упорядочивается легализатором (как у generic-libcall'ов
-// ExpandLibCall). Циклы SOB — E3.11.
+// ExpandLibCall).
 SDValue PDP11TargetLowering::LowerShiftLibCall(SDValue Op,
                                                 SelectionDAG &DAG) const {
   RTLIB::Libcall LC;
