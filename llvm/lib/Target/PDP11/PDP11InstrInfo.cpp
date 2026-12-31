@@ -33,6 +33,8 @@
 //     строит её только проход PDP11FormSOB (PDP11FormSOB.cpp) после
 //     регаллокации из «dec Rc; tst Rc; bne» и только в диапазоне SOB;
 //     analyzeBranch: Cond = {SOB_cg, регистр}, условие необратимо.
+//   * сдвиги i32/i64 (E3.12, §8.2): форма ASHC_PAIR_ri «ashc #amt,Reven» —
+//     4 байта (доп. слово счётчика); строят только раскрытия.
 //
 // Ветви (§12) анализируются по опкодам. РЕШЕНИЕ E2.3 (зафиксировано в
 // PDP11.md §20): машинные ветви — CodeGen-only опкоды (BR_cg/Bcc_cg с
@@ -794,6 +796,8 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   // счётчика.
   case PDP11::ASH_ri:
   case PDP11::ASHC_ri:
+  // ASHC_PAIR_ri — «ashc #amt,Reven» (E3.12): доп. слово счётчика.
+  case PDP11::ASHC_PAIR_ri:
   // Подстройка SP пролога/эпилога (E2.4, §7.3): «SUB/ADD #n,SP» —
   // доп. слово у непосредственного источника.
   case PDP11::SUBSP_i:

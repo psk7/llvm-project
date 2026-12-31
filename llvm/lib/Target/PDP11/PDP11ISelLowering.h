@@ -76,6 +76,10 @@
 //   * многословные ADD/SUB i32/i64 (E3.3, §7.4): ReplaceNodeResults строит
 //     узлы ADD32/SUB32/ADD64/SUB64 (слова lo…hi) → псевдо; цепочки
 //     ADD/ADC и SUB/SBC собирает EmitInstrWithCustomInserter.
+//   * сдвиги i32/i64 (E3.12, §8.2): ReplaceNodeResults строит узлы SHL32/
+//     SRA32/SRL32, SHL64/SRA64/SRL64 (слова lo…hi; пересылка слов на 16·q —
+//     материал DAG, M = 1 — таблица i16) → псевдо SHL32/…/SRL64V; цепочку,
+//     цикл SOB или «ashc» над парой собирает emitWideShift.
 //   * ветвление по сравнению i32/i64 (E3.4, §7.4): lowerWideBrCC строит
 //     узел BR_CC_WIDE2/BR_CC_WIDE4 (слова lo…hi; свёртки против 0/−1
 //     сужают сравнение до BR_CC i16) → псевдо BRCCW*; цепочку блоков
@@ -129,6 +133,8 @@ public:
   ///     (emitShiftLoop: цикл SOB либо команды ASH/ASHC при +eis); без
   ///     циклов (-pdp11-shift-loops=false) — libcall / раскладка
   ///     or(shl,srl) с масками mod 16;
+  ///     Сдвиги i32/i64 (E3.12) перехватывает типовая легализация
+  ///     (ReplaceNodeResults) — сюда они не попадают;
   ///   * UMULO/SMULO (E3.8): сюда попадают только i32/i64 и i16 без +mul —
   ///     честный отказ (E3.14); i16 при +mul перехватывает PerformDAGCombine
   ///     до легализации;
@@ -237,14 +243,16 @@ public:
   ///     generic-раскладка or(shl,srl) с масками mod 16 (вращение); в
   ///     функции с minsize libcall выбирается, только если он короче цикла
   ///     (PDP11Subtarget::preferShiftLibcallForSize).
+  ///   * сюда же приходит M = 1 широких сдвигов (E3.12): LowerShift одного
+  ///     слова из ReplaceNodeResults — та же таблица и те же правила.
   SDValue LowerShift(SDValue Op, SelectionDAG &DAG) const;
 
   /// Libcall'ы для операций без инструкций (E3.1, §11).
   ///   * LowerShiftLibCall — сдвиг i16 с libcall'ом (режим без циклов
   ///     -pdp11-shift-loops=false: переменная величина; класс цикла без
   ///     EIS): один вызов __ashlhi3/__ashrhi3/__lshrhi3
-  ///     (для i32/i64 тот же вызов строится в ReplaceNodeResults — один
-  ///     __ashlsi3/__ashldi3… вместо цепочки пословной раскладки);
+  ///     (для i32/i64 тот же вызов строит ReplaceNodeResults — только
+  ///     режим без циклов / minsize, E3.12);
   ///   * LowerDIVREM — SDIVREM/UDIVREM i16 (и одиночные SDIV/SREM i16 при
   ///     +eis): знаковое деление при +eis — узел PDP11ISD::DIVREM (одна
   ///     команда, E3.9); иначе — sdiv + srem / udiv + urem (два вызова);
@@ -304,6 +312,13 @@ public:
   ///     блоков loop/exit, возвращает exit) либо при +eis «ash/ashc Rc,R»;
   ///     в SOB пару «dec; tst; bne» сливает после регаллокации проход
   ///     PDP11FormSOB.
+  ///   * SHL32/SRA32/SRL32, SHL32V/SRA32V/SRL32V, SHL64/SRA64/SRL64,
+  ///     SHL64V/SRA64V/SRL64V → сдвиги i32/i64 (E3.12, §8.2):
+  ///     emitWideShift — цепочка ×r (пока не длиннее цикла), при +eis для
+  ///     i32 «ashc #±r,Reven» над парой (REG_SEQUENCE + ASHC_PAIR_ri/rr,
+  ///     COPY:sub_lo/sub_hi), иначе цикл SOB с телом из цепочки (та же
+  ///     структура, что emitShiftLoop: PHI на каждое переносимое слово и
+  ///     счётчик, «dec; tst; bne», возвращает exit).
   MachineBasicBlock *EmitInstrWithCustomInserter(MachineInstr &MI,
                                                  MachineBasicBlock *BB) const override;
 
@@ -374,7 +389,7 @@ public:
   bool isCheapToSpeculateCttz(Type *Ty) const override;
   bool isCheapToSpeculateCtlz(Type *Ty) const override;
 
-  /// Сдвиги i16 — команды (E3.10, §8.1; i32/i64 — libcall'ы до E3.12), но
+  /// Сдвиги — команды (i16 — E3.10/E3.11, §8.1; i32/i64 — E3.12, §8.2), но
   /// генерические свёртки «значение сравнения через сдвиг» («(x < 0) ? A :
   /// 0 → and (srl x, bw−1), A» и родственные) всё равно дороже цепочки
   /// CMP/Bcc — запрещены (канон MSP430).

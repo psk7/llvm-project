@@ -75,7 +75,7 @@
 ;   * генерическая маска «and x, 1» промоции zext снимается хуком
 ;     computeKnownBitsForTargetNode (узел — значение 0/1): в MIR нет BIC;
 ;     свёртки «значение сравнения через сдвиг» («(x < 0) ? A : 0 → and (srl
-;     x, bw−1), A» — у нас libcall сдвига) запрещены хуком
+;     x, bw−1), A» — сдвиг у нас цепочка/цикл, E3.12) запрещены хуком
 ;     shouldAvoidTransformToShift (канон MSP430).
 ;
 ; Критерий шага E3.5 — MIR сразу после ISel (RUN с -stop-after=finalize-isel,
@@ -84,6 +84,19 @@
 ; раскрытия (RUN с -stop-after=pdp11-expand-brcc, -O0, оба пайплайна, префикс
 ; EXP) в каждом блоке цепочки пара «CMP/TST + Bcc» вплотную, сравнение —
 ; по одному на слово.
+;
+; ШАГ E3.12 (PDP11-STATE.md §4; PDP11.md §8.2): СДВИГИ i32 — ЦЕПОЧКИ И ЦИКЛЫ.
+;
+; Механика (журнал §20, PDP11.md §8.2): величина n = 16·q + r — пересылка слов
+; на q материалом DAG (нули; знак — «tst; sxt» старшего слова) + сдвиг
+; оставшихся M слов на r: M = 1 — таблица i16 (E3.10/E3.11), M = 2 — узел
+; SHL32/SRA32/SRL32 → псевдо с custom-вставкой emitWideShift: цепочка ×r
+; («asl lo; rol hi» / «asr hi; ror lo» / «clc; ror hi; ror lo»), пока она не
+; длиннее цикла (shl/sra r ≤ 3, srl r ≤ 2), иначе цикл SOB с телом из цепочки
+; (переменная величина — с проверкой нуля); при +eis — «ashc» над парой
+; (shift32-sob.ll). До E3.12 — один libcall на весь сдвиг. Слова с мёртвым
+; результатом не вычисляются. Секция «сдвиги i32» — в конце файла; критерий
+; шага — точные тела, MIR после ISel и после expand-brcc (те же RUN).
 ;
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -o - %s | FileCheck %s --check-prefix=CHECK
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -enable-new-pm -o - %s | FileCheck %s --check-prefix=CHECK
@@ -896,11 +909,11 @@ t1:
 ; MIR-LABEL: name: cmp_br_slt
 ; MIR-DAG:   [[BHI:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 2,
 ; MIR-DAG:   [[AHI:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.3, 2,
-; MIR:       BRCC_rr 377, [[AHI]], [[BHI]], [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 378, [[AHI]], [[BHI]], [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 397, [[AHI]], [[BHI]], [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 398, [[AHI]], [[BHI]], [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 371, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 372, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  BR_cg [[F]]
 ; MIR-NOT:   BRCCW
 ; MIR-NOT:   SETCC
@@ -1637,9 +1650,9 @@ f:
 
 ; Равенство: только BNE на каждое слово, исход «равны» — истина (t).
 ; MIR-LABEL: name: cmp_br_eq
-; MIR:       BRCC_rr 401, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 402, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 401, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 402, %{{[0-9]+}}, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
 ; EXP-LABEL: name: cmp_br_eq
 ; EXP-NOT:   CMP_ir
@@ -1811,11 +1824,11 @@ t:
 ; «sgt 65536», t — следующий → построитель инвертирует: «slt 65537», адресат f:
 ;   «cmp #1, hi; bgt f | cmp #1, hi; blt t | cmp #1, lo; bhi f | → t».
 ; MIR-LABEL: name: cmp_br_imm_sgt
-; MIR:       BRCC_ir 377, 1, [[AHI:%[0-9]+]], [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 378, 1, [[AHI:%[0-9]+]], [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_ir 397, 1, [[AHI]], [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 398, 1, [[AHI]], [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_ir 379, 1, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 380, 1, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  BR_cg [[T]]
 ; EXP-LABEL: name: cmp_br_imm_sgt
 ; EXP:       CMP_ir 1,
@@ -1889,11 +1902,11 @@ f:
 
 ; Нулевое слово — TST: «ult 65535» → «ule 65534» = {−2, 0}.
 ; MIR-LABEL: name: cmp_br_imm_ule
-; MIR:       BRCC_r 379, [[AHI:%[0-9]+]], [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_r 380, [[AHI:%[0-9]+]], [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_r 371, [[AHI]], [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_r 372, [[AHI]], [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_ir 371, -2, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 372, -2, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  BR_cg [[T]]
 ; EXP-LABEL: name: cmp_br_imm_ule
 ; EXP:       TST_r
@@ -1970,9 +1983,9 @@ f:
 ; обе константы — «cmp #imm» (BRCC_ir). («sle 0x7FFFFFFF» он свернул бы
 ; целиком в константу — поэтому MAX−1.)
 ; MIR-LABEL: name: cmp_br_imm_sle
-; MIR:       BRCC_ir 401, 32767, [[AHI:%[0-9]+]], [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 402, 32767, [[AHI:%[0-9]+]], [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_ir 401, -1, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 402, -1, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
 ; MIR-NOT:   BRCC
 ; EXP-LABEL: name: cmp_br_imm_sle
@@ -2041,9 +2054,9 @@ t:
 
 ; 0x80000000 = {0, −32768(10) = −0100000}: младшее слово — TST.
 ; MIR-LABEL: name: cmp_br_imm_eq
-; MIR:       BRCC_ir 401, -32768, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 402, -32768, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_r 401, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_r 402, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
 ; MIR-NOT:   BRCC
 ; EXP-LABEL: name: cmp_br_imm_eq
@@ -2115,11 +2128,11 @@ f:
 ; «lt 0x12345679» с адресатом f: «cmp #4660, hi; bgt f | cmp #4660, hi;
 ; blt t | cmp #22137, lo; bhi f | → t».
 ; MIR-LABEL: name: cmp_br_imm_swapped
-; MIR:       BRCC_ir 377, 4660, [[AHI:%[0-9]+]], [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 378, 4660, [[AHI:%[0-9]+]], [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_ir 397, 4660, [[AHI]], [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 398, 4660, [[AHI]], [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_ir 379, 22137, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_ir 380, 22137, %{{[0-9]+}}, [[F]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  BR_cg [[T]]
 ; EXP-LABEL: name: cmp_br_imm_swapped
 ; EXP-NOT:   TST_r
@@ -2200,7 +2213,7 @@ f:
 ; «cmp #-1, hi; blt», без цепочки; младшее слово даже не читается.
 ; MIR-LABEL: name: cmp_br_vs0_slt
 ; MIR:       MOV_rm 6, %fixed-stack.0, 0,
-; MIR-NEXT:  BRCC_ir 397, -1,
+; MIR-NEXT:  BRCC_ir 398, -1,
 ; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
 ; MIR-NOT:   BRCC
 ; EXP-LABEL: name: cmp_br_vs0_slt
@@ -2251,7 +2264,7 @@ f:
 ; «ne x, 0» — OR всех слов против нуля: «bis lo,hi; tst; beq».
 ; MIR-LABEL: name: cmp_br_vs0_ne
 ; MIR:       %{{[0-9]+}}:gr16alloc = BIS_rr
-; MIR-NEXT:  BRCC_r 373, killed %{{[0-9]+}}, %bb.{{[0-9]+}}, implicit-def dead $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 374, killed %{{[0-9]+}}, %bb.{{[0-9]+}}, implicit-def dead $psw, implicit $psw
 ; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
 ; MIR-NOT:   BRCC_rr
 ; EXP-LABEL: name: cmp_br_vs0_ne
@@ -2318,11 +2331,11 @@ f:
 ; в t ведут 1-й и 3-й блоки цепочки: PHI = (10, 1-й), (10, 3-й), (20, o).
 ; MIR-LABEL: name: cmp_br_phi
 ; MIR:       [[V:%[0-9]+]]:gr16alloc = MOV_ir 10,
-; MIR:       BRCC_rr 371, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 372, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 379, %{{[0-9]+}}, %{{[0-9]+}}, [[O:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 380, %{{[0-9]+}}, %{{[0-9]+}}, [[O:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 371, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 372, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  BR_cg [[O]]
 ; MIR:       %{{[0-9]+}}:gr16alloc = PHI [[V]], %bb.3, %{{[0-9]+}}, [[O]], [[V]], %bb.5
 ; MIR-NEXT:  $r0 = COPY
@@ -2431,11 +2444,11 @@ t:
 ; в f ведут 1-й и 3-й блоки цепочки: PHI = (20, 1-й), (20, 3-й), (21, o).
 ; MIR-LABEL: name: cmp_br_phi_fall
 ; MIR:       [[V:%[0-9]+]]:gr16alloc = MOV_ir 20,
-; MIR:       BRCC_rr 379, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 380, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 371, %{{[0-9]+}}, %{{[0-9]+}}, [[O:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 372, %{{[0-9]+}}, %{{[0-9]+}}, [[O:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 371, %{{[0-9]+}}, %{{[0-9]+}}, [[O]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 372, %{{[0-9]+}}, %{{[0-9]+}}, [[O]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  BR_cg [[F]]
 ; MIR:       %{{[0-9]+}}:gr16alloc = PHI [[V]], %bb.3, %{{[0-9]+}}, [[O]], [[V]], %bb.5
 ; MIR-NEXT:  $r0 = COPY
@@ -3097,11 +3110,11 @@ declare void @sink32(i32)
 ; MIR-DAG:   [[AHI:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.3, 2, implicit-def dead $psw
 ; MIR-DAG:   [[ONE:%[0-9]+]]:gr16alloc = MOV_ir 1
 ; MIR-DAG:   [[ZERO:%[0-9]+]]:gr16alloc = MOV_ir 0
-; MIR:       BRCC_rr 397, [[AHI]], [[BHI]], [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 398, [[AHI]], [[BHI]], [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 377, [[AHI]], [[BHI]], [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 378, [[AHI]], [[BHI]], [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 371, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 372, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
 ; MIR:       [[DST:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], [[ZERO]], [[F]]
 ; MIR-NEXT:  $r0 = COPY [[DST]]
@@ -4022,11 +4035,11 @@ define i16 @cmp_val_z_ne(i32 %a, i32 %b) nounwind {
 ; MIR-DAG:   [[AHI:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.3, 2, implicit-def dead $psw
 ; MIR-DAG:   [[NEG:%[0-9]+]]:gr16alloc = MOV_ir -1
 ; MIR-DAG:   [[ZERO:%[0-9]+]]:gr16alloc = MOV_ir 0
-; MIR:       BRCC_rr 397, [[AHI]], [[BHI]], [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 398, [[AHI]], [[BHI]], [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 377, [[AHI]], [[BHI]], [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 378, [[AHI]], [[BHI]], [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 371, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 372, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
 ; MIR:       [[DST:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], [[ZERO]], [[F]]
 ; MIR-NEXT:  $r0 = COPY [[DST]]
@@ -4396,11 +4409,11 @@ define i32 @cmp_val_z32_slt(i32 %a, i32 %b) nounwind {
 ; MIR-LABEL: name: cmp_val_s32_ult
 ; MIR-DAG:   [[NEG:%[0-9]+]]:gr16alloc = MOV_ir -1
 ; MIR-DAG:   [[ZERO:%[0-9]+]]:gr16alloc = MOV_ir 0
-; MIR:       BRCC_rr 371, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 372, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 379, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 380, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 371, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 372, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
 ; MIR:       [[DLO:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], [[ZERO]], [[F]]
 ; MIR-NEXT:  [[DHI:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], [[ZERO]], [[F]]
@@ -4914,7 +4927,7 @@ define i16 @cmp_val_z_imm_swapped(i32 %a) nounwind {
 ; A : 0 → and (srl x, bw−1), A» — libcall сдвига) запрещена хуком
 ; shouldAvoidTransformToShift (канон MSP430).
 ; MIR-LABEL: name: cmp_val_z_vs0_slt
-; MIR:       BRCC_r 397, killed %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_r 398, killed %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR:       BR_cg %bb.{{[0-9]+}}
 ; MIR-NOT:   SELCCW
 ; EXP-LABEL: name: cmp_val_z_vs0_slt
@@ -5304,11 +5317,11 @@ define i16 @cmp_val_sel_const(i32 %a, i32 %b) nounwind {
 ; «cmp hi; bcs T | cmp hi; bhi F | cmp lo; bcs T | → F», в merge два PHI
 ; (lo, hi), плечо с явной ветвью переносит оба слова копиями.
 ; MIR-LABEL: name: cmp_val_sel32
-; MIR:       BRCC_rr 371, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 372, %{{[0-9]+}}, %{{[0-9]+}}, [[T:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 379, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 380, %{{[0-9]+}}, %{{[0-9]+}}, [[F:%bb.[0-9]+]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
-; MIR:       BRCC_rr 371, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
+; MIR:       BRCC_rr 372, %{{[0-9]+}}, %{{[0-9]+}}, [[T]], implicit-def $psw, implicit $psw
 ; MIR-NOT:   BRCC
 ; MIR:       [[DLO:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], %{{[0-9]+}}, [[F]]
 ; MIR-NEXT:  [[DHI:%[0-9]+]]:gr16alloc = PHI %{{[0-9]+}}, [[T]], %{{[0-9]+}}, [[F]]
@@ -6611,4 +6624,542 @@ loop:
 
 exit:
   ret i16 %anext
+}
+
+; --- сдвиги i32 (E3.12, PDP11-STATE.md §4; §8.2): цепочки, пересылки слов ---
+; Величина 1..3 — цепочка «asl lo; rol hi» / «asr hi; ror lo» / «clc; ror hi;
+; ror lo»; 16 — пересылка слов (материал DAG); 17 — пересылка + таблица i16
+; («asl hi» + «clr lo»). sext/zext i32 -> i64, trunc i64 -> i32 — слова
+; (знак — «tst; sxt»); bswap i32 — generic: SWAB слов + обмен.
+
+declare i32 @llvm.bswap.i32(i32)
+
+; CHECK-LABEL: shl_c1:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov 4(SP), R1
+; CHECK-NEXT:    mov 2(SP), R0
+; CHECK-NEXT:    asl R0
+; CHECK-NEXT:    rol R1
+; CHECK-NEXT:    rts PC
+
+; OPT-LABEL: shl_c1:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov 4(SP), R1
+; OPT-NEXT:    mov 2(SP), R0
+; OPT-NEXT:    asl R0
+; OPT-NEXT:    rol R1
+; OPT-NEXT:    rts PC
+
+; OBJ-LABEL: {{[0-9a-f]+}} <shl_c1>:
+; OBJ: 81 1d 04 00  mov 4(SP), R1
+; OBJ-NEXT: 80 1d 02 00  mov 2(SP), R0
+; OBJ-NEXT: c0 0c        asl R0
+; OBJ-NEXT: 41 0c        rol R1
+; OBJ-NEXT: 87 00        rts PC
+
+; MIR-LABEL: name: shl_c1
+; MIR:      [[V0:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1 + 2)
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = ASL_r [[V1]], implicit-def $psw
+; MIR-NEXT:  [[V3:%[0-9]+]]:gr16alloc = ROL_r [[V0]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  $r0 = COPY [[V2]]
+; MIR-NEXT:  $r1 = COPY [[V3]]
+; MIR-NEXT:  RET implicit $r0, implicit $r1
+
+; EXP-LABEL: name: shl_c1
+; EXP:      $r1 = MOV_rm 6, $r6, 4, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; EXP-NEXT:  $r0 = MOV_rm 6, $r6, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; EXP-NEXT:  $r0 = ASL_r $r0, implicit-def $psw
+; EXP-NEXT:  $r1 = ROL_r $r1, implicit-def $psw, implicit $psw
+; EXP-NEXT:  RET implicit killed $r0, implicit killed $r1
+
+define i32 @shl_c1(i32 %x) nounwind {
+  %r = shl i32 %x, 1
+  ret i32 %r
+}
+; CHECK-LABEL: shl_c2:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov 4(SP), R1
+; CHECK-NEXT:    mov 2(SP), R0
+; CHECK-NEXT:    asl R0
+; CHECK-NEXT:    rol R1
+; CHECK-NEXT:    asl R0
+; CHECK-NEXT:    rol R1
+; CHECK-NEXT:    rts PC
+
+; OPT-LABEL: shl_c2:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov 4(SP), R1
+; OPT-NEXT:    mov 2(SP), R0
+; OPT-NEXT:    asl R0
+; OPT-NEXT:    rol R1
+; OPT-NEXT:    asl R0
+; OPT-NEXT:    rol R1
+; OPT-NEXT:    rts PC
+
+; OBJ-LABEL: {{[0-9a-f]+}} <shl_c2>:
+; OBJ: 81 1d 04 00  mov 4(SP), R1
+; OBJ-NEXT: 80 1d 02 00  mov 2(SP), R0
+; OBJ-NEXT: c0 0c        asl R0
+; OBJ-NEXT: 41 0c        rol R1
+; OBJ-NEXT: c0 0c        asl R0
+; OBJ-NEXT: 41 0c        rol R1
+; OBJ-NEXT: 87 00        rts PC
+
+; MIR-LABEL: name: shl_c2
+; MIR:      [[V0:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1 + 2)
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = ASL_r [[V1]], implicit-def $psw
+; MIR-NEXT:  [[V3:%[0-9]+]]:gr16alloc = ROL_r [[V0]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  [[V4:%[0-9]+]]:gr16alloc = ASL_r [[V2]], implicit-def $psw
+; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = ROL_r [[V3]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  $r0 = COPY [[V4]]
+; MIR-NEXT:  $r1 = COPY [[V5]]
+; MIR-NEXT:  RET implicit $r0, implicit $r1
+
+; EXP-LABEL: name: shl_c2
+; EXP:      $r1 = MOV_rm 6, $r6, 4, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; EXP-NEXT:  $r0 = MOV_rm 6, $r6, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; EXP-NEXT:  $r0 = ASL_r $r0, implicit-def $psw
+; EXP-NEXT:  $r1 = ROL_r $r1, implicit-def $psw, implicit $psw
+; EXP-NEXT:  $r0 = ASL_r $r0, implicit-def $psw
+; EXP-NEXT:  $r1 = ROL_r $r1, implicit-def $psw, implicit $psw
+; EXP-NEXT:  RET implicit killed $r0, implicit killed $r1
+
+
+define i32 @shl_c2(i32 %x) nounwind {
+  %r = shl i32 %x, 2
+  ret i32 %r
+}
+; CHECK-LABEL: sra_c1:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov 4(SP), R1
+; CHECK-NEXT:    mov 2(SP), R0
+; CHECK-NEXT:    asr R1
+; CHECK-NEXT:    ror R0
+; CHECK-NEXT:    rts PC
+
+; OPT-LABEL: sra_c1:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov 4(SP), R1
+; OPT-NEXT:    mov 2(SP), R0
+; OPT-NEXT:    asr R1
+; OPT-NEXT:    ror R0
+; OPT-NEXT:    rts PC
+
+; OBJ-LABEL: {{[0-9a-f]+}} <sra_c1>:
+; OBJ: 81 1d 04 00  mov 4(SP), R1
+; OBJ-NEXT: 80 1d 02 00  mov 2(SP), R0
+; OBJ-NEXT: 81 0c        asr R1
+; OBJ-NEXT: 00 0c        ror R0
+; OBJ-NEXT: 87 00        rts PC
+
+; MIR-LABEL: name: sra_c1
+; MIR:      [[V0:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1 + 2)
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = ASR_r [[V0]], implicit-def $psw
+; MIR-NEXT:  [[V3:%[0-9]+]]:gr16alloc = ROR_r [[V1]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  $r0 = COPY [[V3]]
+; MIR-NEXT:  $r1 = COPY [[V2]]
+; MIR-NEXT:  RET implicit $r0, implicit $r1
+
+; EXP-LABEL: name: sra_c1
+; EXP:      $r1 = MOV_rm 6, $r6, 4, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; EXP-NEXT:  $r0 = MOV_rm 6, $r6, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; EXP-NEXT:  $r1 = ASR_r $r1, implicit-def $psw
+; EXP-NEXT:  $r0 = ROR_r $r0, implicit-def $psw, implicit $psw
+; EXP-NEXT:  RET implicit killed $r0, implicit killed $r1
+
+
+define i32 @sra_c1(i32 %x) nounwind {
+  %r = ashr i32 %x, 1
+  ret i32 %r
+}
+; CHECK-LABEL: srl_c1:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov 4(SP), R1
+; CHECK-NEXT:    mov 2(SP), R0
+; CHECK-NEXT:    clc
+; CHECK-NEXT:    ror R1
+; CHECK-NEXT:    ror R0
+; CHECK-NEXT:    rts PC
+
+; OPT-LABEL: srl_c1:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov 4(SP), R1
+; OPT-NEXT:    mov 2(SP), R0
+; OPT-NEXT:    clc
+; OPT-NEXT:    ror R1
+; OPT-NEXT:    ror R0
+; OPT-NEXT:    rts PC
+
+; OBJ-LABEL: {{[0-9a-f]+}} <srl_c1>:
+; OBJ: 81 1d 04 00  mov 4(SP), R1
+; OBJ-NEXT: 80 1d 02 00  mov 2(SP), R0
+; OBJ-NEXT: a1 00        clc
+; OBJ-NEXT: 01 0c        ror R1
+; OBJ-NEXT: 00 0c        ror R0
+; OBJ-NEXT: 87 00        rts PC
+
+; MIR-LABEL: name: srl_c1
+; MIR:      [[V0:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1 + 2)
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; MIR-NEXT:  CLC_cg implicit-def $psw
+; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = ROR_r [[V0]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  [[V3:%[0-9]+]]:gr16alloc = ROR_r [[V1]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  $r0 = COPY [[V3]]
+; MIR-NEXT:  $r1 = COPY [[V2]]
+; MIR-NEXT:  RET implicit $r0, implicit $r1
+
+; EXP-LABEL: name: srl_c1
+; EXP:      $r1 = MOV_rm 6, $r6, 4, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; EXP-NEXT:  $r0 = MOV_rm 6, $r6, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; EXP-NEXT:  CLC_cg implicit-def $psw
+; EXP-NEXT:  $r1 = ROR_r $r1, implicit-def $psw, implicit $psw
+; EXP-NEXT:  $r0 = ROR_r $r0, implicit-def $psw, implicit $psw
+; EXP-NEXT:  RET implicit killed $r0, implicit killed $r1
+
+
+define i32 @srl_c1(i32 %x) nounwind {
+  %r = lshr i32 %x, 1
+  ret i32 %r
+}
+; CHECK-LABEL: shl_c16:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov 4(SP), R0
+; CHECK-NEXT:    mov 2(SP), R1
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    rts PC
+
+; OPT-LABEL: shl_c16:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    mov 2(SP), R1
+; OPT-NEXT:    rts PC
+
+; OBJ-LABEL: {{[0-9a-f]+}} <shl_c16>:
+; OBJ: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 81 1d 02 00  mov 2(SP), R1
+; OBJ-NEXT: c0 15 00 00  mov #0, R0
+; OBJ-NEXT: 87 00        rts PC
+
+; MIR-LABEL: name: shl_c16
+; MIR:      [[V0:%[0-9]+]]:gr16alloc = MOV_ir 0, implicit-def dead $psw
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; MIR-NEXT:  $r0 = COPY [[V0]]
+; MIR-NEXT:  $r1 = COPY [[V1]]
+; MIR-NEXT:  RET implicit $r0, implicit $r1
+
+; EXP-LABEL: name: shl_c16
+; EXP:      dead $r0 = MOV_rm 6, $r6, 4, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; EXP-NEXT:  $r1 = MOV_rm 6, $r6, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; EXP-NEXT:  $r0 = MOV_ir 0, implicit-def dead $psw
+; EXP-NEXT:  RET implicit killed $r0, implicit killed $r1
+
+
+define i32 @shl_c16(i32 %x) nounwind {
+  %r = shl i32 %x, 16
+  ret i32 %r
+}
+; CHECK-LABEL: sra_c16:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov 4(SP), R0
+; CHECK-NEXT:    mov 2(SP), R1
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    sxt R1
+; CHECK-NEXT:    rts PC
+
+; OPT-LABEL: sra_c16:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov 4(SP), R0
+; OPT-NEXT:    tst R0
+; OPT-NEXT:    sxt R1
+; OPT-NEXT:    rts PC
+
+; OBJ-LABEL: {{[0-9a-f]+}} <sra_c16>:
+; OBJ: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 81 1d 02 00  mov 2(SP), R1
+; OBJ-NEXT: c0 0b        tst R0
+; OBJ-NEXT: c1 0d        sxt R1
+; OBJ-NEXT: 87 00        rts PC
+
+; MIR-LABEL: name: sra_c16
+; MIR:      [[V0:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = SRA16 [[V0]], 15, implicit-def dead $psw
+; MIR-NEXT:  $r0 = COPY [[V0]]
+; MIR-NEXT:  $r1 = COPY [[V1]]
+; MIR-NEXT:  RET implicit $r0, implicit $r1
+
+; EXP-LABEL: name: sra_c16
+; EXP:      $r0 = MOV_rm 6, $r6, 4, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; EXP-NEXT:  dead $r1 = MOV_rm 6, $r6, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; EXP-NEXT:  TST_r $r0, implicit-def $psw
+; EXP-NEXT:  $r1 = SXT_r implicit-def $psw, implicit $psw
+; EXP-NEXT:  RET implicit killed $r0, implicit killed $r1
+
+
+define i32 @sra_c16(i32 %x) nounwind {
+  %r = ashr i32 %x, 16
+  ret i32 %r
+}
+; CHECK-LABEL: srl_c16:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov 4(SP), R0
+; CHECK-NEXT:    mov 2(SP), R1
+; CHECK-NEXT:    mov #0, R1
+; CHECK-NEXT:    rts PC
+
+; OPT-LABEL: srl_c16:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov 4(SP), R0
+; OPT-NEXT:    mov #0, R1
+; OPT-NEXT:    rts PC
+
+; OBJ-LABEL: {{[0-9a-f]+}} <srl_c16>:
+; OBJ: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 81 1d 02 00  mov 2(SP), R1
+; OBJ-NEXT: c1 15 00 00  mov #0, R1
+; OBJ-NEXT: 87 00        rts PC
+
+; MIR-LABEL: name: srl_c16
+; MIR:      [[V0:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_ir 0, implicit-def dead $psw
+; MIR-NEXT:  $r0 = COPY [[V0]]
+; MIR-NEXT:  $r1 = COPY [[V1]]
+; MIR-NEXT:  RET implicit $r0, implicit $r1
+
+; EXP-LABEL: name: srl_c16
+; EXP:      $r0 = MOV_rm 6, $r6, 4, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; EXP-NEXT:  dead $r1 = MOV_rm 6, $r6, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; EXP-NEXT:  $r1 = MOV_ir 0, implicit-def dead $psw
+; EXP-NEXT:  RET implicit killed $r0, implicit killed $r1
+
+
+define i32 @srl_c16(i32 %x) nounwind {
+  %r = lshr i32 %x, 16
+  ret i32 %r
+}
+; CHECK-LABEL: shl_c17:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov 4(SP), R0
+; CHECK-NEXT:    mov 2(SP), R0
+; CHECK-NEXT:    mov R0, R1
+; CHECK-NEXT:    asl R1
+; CHECK-NEXT:    mov #0, R0
+; CHECK-NEXT:    rts PC
+
+; OPT-LABEL: shl_c17:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov 2(SP), R0
+; OPT-NEXT:    mov R0, R1
+; OPT-NEXT:    asl R1
+; OPT-NEXT:    mov #0, R0
+; OPT-NEXT:    rts PC
+
+; OBJ-LABEL: {{[0-9a-f]+}} <shl_c17>:
+; OBJ: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 80 1d 02 00  mov 2(SP), R0
+; OBJ-NEXT: 01 10        mov R0, R1
+; OBJ-NEXT: c1 0c        asl R1
+; OBJ-NEXT: c0 15 00 00  mov #0, R0
+; OBJ-NEXT: 87 00        rts PC
+
+; MIR-LABEL: name: shl_c17
+; MIR:      [[V0:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = SHL16 killed [[V0]], 1, implicit-def dead $psw
+; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_ir 0, implicit-def dead $psw
+; MIR-NEXT:  $r0 = COPY [[V2]]
+; MIR-NEXT:  $r1 = COPY [[V1]]
+; MIR-NEXT:  RET implicit $r0, implicit $r1
+
+; EXP-LABEL: name: shl_c17
+; EXP:      dead $r0 = MOV_rm 6, $r6, 4, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; EXP-NEXT:  $r0 = MOV_rm 6, $r6, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; EXP-NEXT:  $r1 = MOV_rr killed $r0, implicit-def $psw
+; EXP-NEXT:  $r1 = ASL_r $r1, implicit-def $psw
+; EXP-NEXT:  $r0 = MOV_ir 0, implicit-def dead $psw
+; EXP-NEXT:  RET implicit killed $r0, implicit killed $r1
+
+
+define i32 @shl_c17(i32 %x) nounwind {
+  %r = shl i32 %x, 17
+  ret i32 %r
+}
+; CHECK-LABEL: sext64:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov 4(SP), R1
+; CHECK-NEXT:    mov 2(SP), R0
+; CHECK-NEXT:    tst R1
+; CHECK-NEXT:    sxt R3
+; CHECK-NEXT:    mov R3, R2
+; CHECK-NEXT:    rts PC
+
+; OPT-LABEL: sext64:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov 4(SP), R1
+; OPT-NEXT:    tst R1
+; OPT-NEXT:    sxt R2
+; OPT-NEXT:    mov 2(SP), R0
+; OPT-NEXT:    mov R2, R3
+; OPT-NEXT:    rts PC
+
+; OBJ-LABEL: {{[0-9a-f]+}} <sext64>:
+; OBJ: 81 1d 04 00  mov 4(SP), R1
+; OBJ-NEXT: 80 1d 02 00  mov 2(SP), R0
+; OBJ-NEXT: c1 0b        tst R1
+; OBJ-NEXT: c3 0d        sxt R3
+; OBJ-NEXT: c2 10        mov R3, R2
+; OBJ-NEXT: 87 00        rts PC
+
+; MIR-LABEL: name: sext64
+; MIR:      [[V0:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1 + 2)
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = SRA16 [[V0]], 15, implicit-def dead $psw
+; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; MIR-NEXT:  $r0 = COPY [[V2]]
+; MIR-NEXT:  $r1 = COPY [[V0]]
+; MIR-NEXT:  $r2 = COPY [[V1]]
+; MIR-NEXT:  $r3 = COPY [[V1]]
+; MIR-NEXT:  RET implicit $r0, implicit $r1, implicit $r2, implicit $r3
+
+; EXP-LABEL: name: sext64
+; EXP:      $r1 = MOV_rm 6, $r6, 4, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; EXP-NEXT:  $r0 = MOV_rm 6, $r6, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; EXP-NEXT:  TST_r $r1, implicit-def $psw
+; EXP-NEXT:  $r3 = SXT_r implicit-def $psw, implicit $psw
+; EXP-NEXT:  $r2 = MOV_rr $r3, implicit-def $psw
+; EXP-NEXT:  RET implicit killed $r0, implicit killed $r1, implicit killed $r2, implicit killed $r3
+
+
+define i64 @sext64(i32 %x) nounwind {
+  %r = sext i32 %x to i64
+  ret i64 %r
+}
+; CHECK-LABEL: zext64:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov 4(SP), R1
+; CHECK-NEXT:    mov 2(SP), R0
+; CHECK-NEXT:    mov #0, R3
+; CHECK-NEXT:    mov R3, R2
+; CHECK-NEXT:    rts PC
+
+; OPT-LABEL: zext64:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov 2(SP), R0
+; OPT-NEXT:    mov 4(SP), R1
+; OPT-NEXT:    mov #0, R2
+; OPT-NEXT:    mov R2, R3
+; OPT-NEXT:    rts PC
+
+; OBJ-LABEL: {{[0-9a-f]+}} <zext64>:
+; OBJ: 81 1d 04 00  mov 4(SP), R1
+; OBJ-NEXT: 80 1d 02 00  mov 2(SP), R0
+; OBJ-NEXT: c3 15 00 00  mov #0, R3
+; OBJ-NEXT: c2 10        mov R3, R2
+; OBJ-NEXT: 87 00        rts PC
+
+; MIR-LABEL: name: zext64
+; MIR:      [[V0:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1 + 2)
+; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_ir 0, implicit-def dead $psw
+; MIR-NEXT:  $r0 = COPY [[V0]]
+; MIR-NEXT:  $r1 = COPY [[V1]]
+; MIR-NEXT:  $r2 = COPY [[V2]]
+; MIR-NEXT:  $r3 = COPY [[V2]]
+; MIR-NEXT:  RET implicit $r0, implicit $r1, implicit $r2, implicit $r3
+
+; EXP-LABEL: name: zext64
+; EXP:      $r1 = MOV_rm 6, $r6, 4, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; EXP-NEXT:  $r0 = MOV_rm 6, $r6, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; EXP-NEXT:  $r3 = MOV_ir 0, implicit-def dead $psw
+; EXP-NEXT:  $r2 = MOV_rr $r3, implicit-def $psw
+; EXP-NEXT:  RET implicit killed $r0, implicit killed $r1, implicit killed $r2, implicit killed $r3
+
+
+define i64 @zext64(i32 %x) nounwind {
+  %r = zext i32 %x to i64
+  ret i64 %r
+}
+; CHECK-LABEL: trunc64:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov 10(SP), R0
+; CHECK-NEXT:    mov 6(SP), R0
+; CHECK-NEXT:    mov 4(SP), R1
+; CHECK-NEXT:    mov 2(SP), R0
+; CHECK-NEXT:    rts PC
+
+; OPT-LABEL: trunc64:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov 2(SP), R0
+; OPT-NEXT:    mov 4(SP), R1
+; OPT-NEXT:    rts PC
+
+; OBJ-LABEL: {{[0-9a-f]+}} <trunc64>:
+; OBJ: 80 1d 08 00  mov 10(SP), R0
+; OBJ-NEXT: 80 1d 06 00  mov 6(SP), R0
+; OBJ-NEXT: 81 1d 04 00  mov 4(SP), R1
+; OBJ-NEXT: 80 1d 02 00  mov 2(SP), R0
+; OBJ-NEXT: 87 00        rts PC
+
+; MIR-LABEL: name: trunc64
+; MIR:      [[V0:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.3, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.3)
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.3, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.3 + 2)
+; MIR-NEXT:  $r0 = COPY [[V0]]
+; MIR-NEXT:  $r1 = COPY [[V1]]
+; MIR-NEXT:  RET implicit $r0, implicit $r1
+
+; EXP-LABEL: name: trunc64
+; EXP:      dead $r0 = MOV_rm 6, $r6, 8, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; EXP-NEXT:  dead $r0 = MOV_rm 6, $r6, 6, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; EXP-NEXT:  $r1 = MOV_rm 6, $r6, 4, implicit-def dead $psw :: (load (s16) from %fixed-stack.2)
+; EXP-NEXT:  $r0 = MOV_rm 6, $r6, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.3)
+; EXP-NEXT:  RET implicit killed $r0, implicit killed $r1
+
+
+define i32 @trunc64(i64 %x) nounwind {
+  %r = trunc i64 %x to i32
+  ret i32 %r
+}
+; CHECK-LABEL: bswap32:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    mov 4(SP), R0
+; CHECK-NEXT:    mov 2(SP), R1
+; CHECK-NEXT:    swab R0
+; CHECK-NEXT:    swab R1
+; CHECK-NEXT:    rts PC
+
+; OPT-LABEL: bswap32:
+; OPT:       ; %bb.0:
+; OPT-NEXT:    mov 4(SP), R0
+; OPT-NEXT:    swab R0
+; OPT-NEXT:    mov 2(SP), R1
+; OPT-NEXT:    swab R1
+; OPT-NEXT:    rts PC
+
+; OBJ-LABEL: {{[0-9a-f]+}} <bswap32>:
+; OBJ: 80 1d 04 00  mov 4(SP), R0
+; OBJ-NEXT: 81 1d 02 00  mov 2(SP), R1
+; OBJ-NEXT: c0 00        swab R0
+; OBJ-NEXT: c1 00        swab R1
+; OBJ-NEXT: 87 00        rts PC
+
+; MIR-LABEL: name: bswap32
+; MIR:      [[V0:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1 + 2)
+; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = SWAB_r [[V0]], implicit-def dead $psw
+; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.1, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; MIR-NEXT:  [[V3:%[0-9]+]]:gr16alloc = SWAB_r [[V2]], implicit-def dead $psw
+; MIR-NEXT:  $r0 = COPY [[V1]]
+; MIR-NEXT:  $r1 = COPY [[V3]]
+; MIR-NEXT:  RET implicit $r0, implicit $r1
+
+; EXP-LABEL: name: bswap32
+; EXP:      $r0 = MOV_rm 6, $r6, 4, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
+; EXP-NEXT:  $r1 = MOV_rm 6, $r6, 2, implicit-def dead $psw :: (load (s16) from %fixed-stack.1)
+; EXP-NEXT:  $r0 = SWAB_r $r0, implicit-def dead $psw
+; EXP-NEXT:  $r1 = SWAB_r $r1, implicit-def dead $psw
+; EXP-NEXT:  RET implicit killed $r0, implicit killed $r1
+
+
+define i32 @bswap32(i32 %x) nounwind {
+  %r = call i32 @llvm.bswap.i32(i32 %x)
+  ret i32 %r
 }

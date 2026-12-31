@@ -149,7 +149,7 @@ define i16 @sob_shl4(i16 %x) nounwind {
 ; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V6:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V4]]:gr16alloc = ASL_r [[V3]], implicit-def $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -243,7 +243,7 @@ define i16 @sob_shl5(i16 %x) nounwind {
 ; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V6:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V4]]:gr16alloc = ASL_r [[V3]], implicit-def $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -337,7 +337,7 @@ define i16 @sob_shl6(i16 %x) nounwind {
 ; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V6:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V4]]:gr16alloc = ASL_r [[V3]], implicit-def $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -431,7 +431,7 @@ define i16 @sob_shl7(i16 %x) nounwind {
 ; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V6:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V4]]:gr16alloc = ASL_r [[V3]], implicit-def $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -525,7 +525,7 @@ define i16 @sob_shl12(i16 %x) nounwind {
 ; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V6:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V4]]:gr16alloc = ASL_r [[V3]], implicit-def $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -619,7 +619,7 @@ define i16 @sob_shl13(i16 %x) nounwind {
 ; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V6:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V4]]:gr16alloc = ASL_r [[V3]], implicit-def $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -713,7 +713,7 @@ define i16 @sob_shl14(i16 %x) nounwind {
 ; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V6:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V4]]:gr16alloc = ASL_r [[V3]], implicit-def $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -808,7 +808,7 @@ define i16 @sob_sra4(i16 %x) nounwind {
 ; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V6:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V4]]:gr16alloc = ASR_r [[V3]], implicit-def $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -902,7 +902,7 @@ define i16 @sob_sra5(i16 %x) nounwind {
 ; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V6:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V4]]:gr16alloc = ASR_r [[V3]], implicit-def $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -996,7 +996,7 @@ define i16 @sob_sra6(i16 %x) nounwind {
 ; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V6:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V4]]:gr16alloc = ASR_r [[V3]], implicit-def $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -1090,7 +1090,7 @@ define i16 @sob_sra7(i16 %x) nounwind {
 ; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V6:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V4]]:gr16alloc = ASR_r [[V3]], implicit-def $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -1184,7 +1184,7 @@ define i16 @sob_sra12(i16 %x) nounwind {
 ; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V6:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V4]]:gr16alloc = ASR_r [[V3]], implicit-def $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -1278,7 +1278,7 @@ define i16 @sob_sra13(i16 %x) nounwind {
 ; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V6:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V4]]:gr16alloc = ASR_r [[V3]], implicit-def $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -1372,7 +1372,7 @@ define i16 @sob_sra14(i16 %x) nounwind {
 ; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V6:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V4]]:gr16alloc = ASR_r [[V3]], implicit-def $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -1474,7 +1474,7 @@ define i16 @sob_srl4(i16 %x) nounwind {
 ; MIR-NEXT:  CLC_cg implicit-def $psw
 ; MIR-NEXT:  [[V4]]:gr16alloc = ROR_r [[V3]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -1575,7 +1575,7 @@ define i16 @sob_srl5(i16 %x) nounwind {
 ; MIR-NEXT:  CLC_cg implicit-def $psw
 ; MIR-NEXT:  [[V4]]:gr16alloc = ROR_r [[V3]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -1676,7 +1676,7 @@ define i16 @sob_srl6(i16 %x) nounwind {
 ; MIR-NEXT:  CLC_cg implicit-def $psw
 ; MIR-NEXT:  [[V4]]:gr16alloc = ROR_r [[V3]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -1777,7 +1777,7 @@ define i16 @sob_srl7(i16 %x) nounwind {
 ; MIR-NEXT:  CLC_cg implicit-def $psw
 ; MIR-NEXT:  [[V4]]:gr16alloc = ROR_r [[V3]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -1878,7 +1878,7 @@ define i16 @sob_srl12(i16 %x) nounwind {
 ; MIR-NEXT:  CLC_cg implicit-def $psw
 ; MIR-NEXT:  [[V4]]:gr16alloc = ROR_r [[V3]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -1979,7 +1979,7 @@ define i16 @sob_srl13(i16 %x) nounwind {
 ; MIR-NEXT:  CLC_cg implicit-def $psw
 ; MIR-NEXT:  [[V4]]:gr16alloc = ROR_r [[V3]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -2080,7 +2080,7 @@ define i16 @sob_srl14(i16 %x) nounwind {
 ; MIR-NEXT:  CLC_cg implicit-def $psw
 ; MIR-NEXT:  [[V4]]:gr16alloc = ROR_r [[V3]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V4]]
 ; MIR-NEXT:  RET implicit $r0
@@ -2228,7 +2228,7 @@ define i16 @sob_shl5_live(i16 %x, i16 %y) nounwind {
 ; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V6:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V4]]:gr16alloc = ASL_r [[V3]], implicit-def $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  [[V7:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
 ; MIR-NEXT:  [[V8:%[0-9]+]]:gr16alloc = BIS_rr [[V4]], killed [[V7]], implicit-def dead $psw
@@ -2378,7 +2378,7 @@ define i16 @sob_sra6_live(i16 %x, i16 %y) nounwind {
 ; MIR-NEXT:  [[V5:%[0-9]+]]:gr16alloc = PHI [[V1]], %bb.{{[0-9]+}}, [[V6:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V4]]:gr16alloc = ASR_r [[V3]], implicit-def $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  [[V7:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
 ; MIR-NEXT:  [[V8:%[0-9]+]]:gr16alloc = SUB_rr [[V4]], killed [[V7]], implicit-def dead $psw
@@ -2535,7 +2535,7 @@ define i16 @sob_srl7_live(i16 %x, i16 %y) nounwind {
 ; MIR-NEXT:  CLC_cg implicit-def $psw
 ; MIR-NEXT:  [[V4]]:gr16alloc = ROR_r [[V3]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  [[V6]]:gr16alloc = DEC_r [[V5]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V6]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  [[V7:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
 ; MIR-NEXT:  [[V8:%[0-9]+]]:gr16alloc = ADD_rr [[V4]], killed [[V7]], implicit-def dead $psw
@@ -2661,7 +2661,7 @@ define i16 @sob_store_shl(ptr %p, i16 %x) nounwind {
 ; MIR-NEXT:  [[V6:%[0-9]+]]:gr16alloc = PHI [[V2]], %bb.{{[0-9]+}}, [[V7:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V5]]:gr16alloc = ASL_r [[V4]], implicit-def $psw
 ; MIR-NEXT:  [[V7]]:gr16alloc = DEC_r [[V6]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V7]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V7]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  MOV_mr 1, [[V0]], 0, [[V5]], implicit-def dead $psw :: (store (s16) into %ir.p)
 ; MIR-NEXT:  $r0 = COPY [[V5]]
@@ -2820,7 +2820,7 @@ define i16 @sob_shl_call(i16 %x, i16 %y) nounwind {
 ; MIR-NEXT:  [[V7:%[0-9]+]]:gr16alloc = PHI [[V3]], %bb.{{[0-9]+}}, [[V8:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V6]]:gr16alloc = ASL_r [[V5]], implicit-def $psw
 ; MIR-NEXT:  [[V8]]:gr16alloc = DEC_r [[V7]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V8]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V8]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V6]]
 ; MIR-NEXT:  CALL @sink, $r0, csr_pdp11_ret16, implicit-def dead $psw, implicit-def $r6, implicit-def $r0
@@ -3105,7 +3105,7 @@ exit:
 ; MIR-NEXT:  [[V7:%[0-9]+]]:gr16alloc = PHI [[V3]], %bb.{{[0-9]+}}, [[V8:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V6]]:gr16alloc = ASL_r [[V5]], implicit-def $psw
 ; MIR-NEXT:  [[V8]]:gr16alloc = DEC_r [[V7]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V8]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V8]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  successors:{{.*}}
 ; MIR:      bb.[[LOOP1:[0-9]+]]{{.*}}:
@@ -3116,7 +3116,7 @@ exit:
 ; MIR-NEXT:  [[V15]]:gr16alloc = XOR_rr [[V14]], [[V10]], implicit-def dead $psw
 ; MIR-NEXT:  [[V11]]:gr16alloc = ADD_ir [[V10]], 32, implicit-def dead $psw
 ; MIR-NEXT:  [[V13]]:gr16alloc = ADD_ir [[V12]], 1, implicit-def dead $psw
-; MIR-NEXT:  BRCC_rr 397, [[V13]], [[V2]], %bb.[[LOOP1]], implicit-def dead $psw, implicit $psw
+; MIR-NEXT:  BRCC_rr 398, [[V13]], [[V2]], %bb.[[LOOP1]], implicit-def dead $psw, implicit $psw
 ; MIR-NEXT:  BR_cg %bb.{{[0-9]+}}
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V15]]
@@ -3357,7 +3357,7 @@ define i16 @sob_pressure(i16 %a, i16 %b, i16 %c, i16 %d, i16 %e) nounwind {
 ; MIR-NEXT:  [[V15:%[0-9]+]]:gr16alloc = PHI [[V11]], %bb.{{[0-9]+}}, [[V16:%[0-9]+]], %bb.[[LOOP]]
 ; MIR-NEXT:  [[V14]]:gr16alloc = ASL_r [[V13]], implicit-def $psw
 ; MIR-NEXT:  [[V16]]:gr16alloc = DEC_r [[V15]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V16]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V16]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  [[V17:%[0-9]+]]:gr16alloc = XOR_rr [[V10]], killed [[V14]], implicit-def dead $psw
 ; MIR-NEXT:  [[V18:%[0-9]+]]:gr16alloc = ADD_rr [[V17]], killed [[V8]], implicit-def dead $psw
@@ -3476,7 +3476,7 @@ define i8 @sob_lshr8_5(i8 %x) nounwind {
 ; MIR-NEXT:  CLC_cg implicit-def $psw
 ; MIR-NEXT:  [[V5]]:gr16alloc = ROR_r [[V4]], implicit-def $psw, implicit $psw
 ; MIR-NEXT:  [[V7]]:gr16alloc = DEC_r [[V6]], implicit-def $psw
-; MIR-NEXT:  BRCC_r 401, [[V7]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 402, [[V7]], %bb.[[LOOP]], implicit-def $psw, implicit $psw
 ; MIR:      bb.{{[0-9]+}}{{.*}}:
 ; MIR-NEXT:  $r0 = COPY [[V5]]
 ; MIR-NEXT:  RET implicit $r0

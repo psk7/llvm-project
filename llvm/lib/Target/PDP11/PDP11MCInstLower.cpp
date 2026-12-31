@@ -26,7 +26,8 @@
 //   * форма «регистр + общий операнд» (формат F3; E3.7): MUL_rr/MUL_ir →
 //     «mul <источник>,Rodd» — ведущий регистр (один MCOperand, биты 8-6)
 //     + GenOp источника (биты 5-0); общий хелпер AppendF3 (XOR_rr; сдвиги
-//     ASH_ri/ASHC_ri — E3.10; ASH_rr/ASHC_rr/ASHC_PAIR_rr — E3.11);
+//     ASH_ri/ASHC_ri — E3.10; ASH_rr/ASHC_rr/ASHC_PAIR_rr — E3.11;
+//     ASHC_PAIR_ri — E3.12);
 //   * деление (E3.9): DIV_rr/DIV_ir → «div <источник>,Reven» — как полное
 //     произведение (чётный регистр пары-приёмника + GenOp источника);
 //     SXT_r → «sxt R» (однооперандная, приёмник — операнд 0). Формы строит
@@ -270,8 +271,8 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
   // операнд 0, какой смысл он ни имеет: у XOR это ИСТОЧНИК («xor Rsrc,Rdst»),
   // у MUL — ПРИЁМНИК («mul src,Rdst»). E3.7: хелпер введён для форм
   // умножения MUL_rr/MUL_ir (XOR_rr переведён на него); DIV_rr/DIV_ir (E3.9)
-// и ASH_ri/ASHC_ri (E3.10), ASH_rr/ASHC_rr/ASHC_PAIR_rr (E3.11) идут теми
-// же строками, что MUL_PAIR.
+// и ASH_ri/ASHC_ri (E3.10), ASH_rr/ASHC_rr/ASHC_PAIR_rr (E3.11),
+// ASHC_PAIR_ri (E3.12) идут теми же строками, что MUL_PAIR.
   auto AppendF3 = [&OutMI, &AppendGenOpReg, &AppendGenOpImmOrSym](
                       const MachineOperand &RegMO, bool SrcIsImm,
                       const MachineOperand &SrcMO) {
@@ -486,7 +487,10 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
   // (регистр у DIV_rr, #imm у DIV_ir); формы строит раскрытие DIVMOD.
   // Логический сдвиг вправо на переменную величину (E3.11): «ashc Rc,Reven»
   // — пара (0:x), чётный регистр пары-приёмника + счётчик-регистр; форму
-  // строит emitShiftLoop.
+  // строит emitShiftLoop. Сдвиги i32 при +eis (E3.12): «ashc #amt,Reven»
+  // над парой (hi:lo) — та же строка со счётчиком #imm (ASHC_PAIR_ri);
+  // формы строит emitWideShift.
+  case PDP11::ASHC_PAIR_ri:
   case PDP11::DIV_rr:
   case PDP11::DIV_ir:
   case PDP11::ASHC_PAIR_rr: {
@@ -499,7 +503,8 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
     MachineOperand EvenMO = MachineOperand::CreateReg(
         TRI.getSubReg(PairReg.asMCReg(), PDP11::sub_hi), false);
     AppendF3(EvenMO,
-             /*SrcIsImm=*/MIOpc == PDP11::MUL_PAIR_ir || MIOpc == PDP11::DIV_ir,
+             /*SrcIsImm=*/MIOpc == PDP11::MUL_PAIR_ir ||
+                 MIOpc == PDP11::DIV_ir || MIOpc == PDP11::ASHC_PAIR_ri,
              MI->getOperand(MI->getNumExplicitOperands() - 1));
     return;
   }

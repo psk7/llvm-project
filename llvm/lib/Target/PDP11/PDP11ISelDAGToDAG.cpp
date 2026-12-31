@@ -26,6 +26,8 @@
 // ПАТТЕРНЫ: узлы SHLI/SRAI/SRLI/ROTLI/ROTRI → псевдо SHL16/SRA16/SRL16/
 // ROTL16/ROTR16, узлы SHLV/SRAV/SRLV/ROTLV/ROTRV → SHL16L/…16V, ROTL16V/
 // ROTR16V (раскрытия — PDP11InstrInfo / PDP11ISelLowering).
+// Сдвиги i32/i64 (E3.12, §8.2) — тоже паттернами: узлы SHL32/SRA32/SRL32,
+// SHL64/SRA64/SRL64 → псевдо SHL32/…/SRL64V (раскрытие — emitWideShift).
 //
 // Функции с EH-инструкциями (invoke/landingpad) получают честный отказ до
 // построения DAG (E2.7): обработка исключений вне объёма (PDP11.md §14.2),

@@ -111,15 +111,37 @@ public:
   /// сохранения счётчика (CSR): libcall — 7 (величина-константа: «tst
   /// -(SP); mov SP,R1; mov n,@R1; jsr; tst (SP)+») / 6 (величина-регистр);
   /// цикл — по shiftLoopWords (PDP11ISelLowering.cpp): инициализация +
-  /// проверка нуля + тело + sob. При текущем ABI (второй аргумент libcall'а
-  /// — стек) libcall не короче цикла никогда; оценка оставлена по §8.1 —
-  /// при смене ABI решение перевернётся без правки lowering.
+  /// проверка нуля + тело + sob; сдвиги i32/i64 (E3.12) — те же правило и
+  /// функция (useWideShiftLoop, оценки libcall'а — ниже). При текущем ABI
+  /// (второй аргумент libcall'а — стек) libcall не короче цикла никогда;
+  /// оценка оставлена по §8.1 — при смене ABI решение перевернётся без
+  /// правки lowering.
   static constexpr unsigned ShiftLibcallWordsConst = 7;
   static constexpr unsigned ShiftLibcallWordsReg = 6;
   static bool preferShiftLibcallForSize(unsigned LoopWords,
                                         unsigned LibcallWords) {
     return LibcallWords < LoopWords;
   }
+
+  /// Сдвиги i32/i64 (E3.12, §8.2). Цепочка ×r против цикла SOB — по размеру
+  /// (wideShiftChainMax): цепочка занимает r·(M + srl) слов, цикл —
+  /// wideShiftLoopWords + ShiftLoopSaveWords (сохранение счётчика в CSR:
+  /// типичный случай — слова результата занимают caller-saved R0..R3, и
+  /// счётчику достаётся CSR; 0 = счётчик в свободном caller-saved); при
+  /// равенстве — цепочка. Итог: i32 — shl/sra r <= 3, srl r <= 2; i64 —
+  /// r <= 2 (порог один при любом CPU). i32 при +eis: что не взяла цепочка,
+  /// идёт «ashc» над парой (при +1..+3 словах к циклу — быстрее; пара —
+  /// CSR R2:R3, +2 слова на сохранение: при r <= 3 цепочка короче — 10 слов
+  /// против 12); переменный srl — цикл (две пары дороже вдвое).
+  /// Оценки libcall'а i32/i64 (слова, без CSR; «sub #6,SP; mov SP,R0; mov
+  /// …,R1; mov R1,…(R0); jsr PC,__ashlsi3; add #6,SP» и длиннее для i64):
+  /// 12/16 (константа/регистр), 16/22 — при текущем ABI всегда длиннее
+  /// цикла (5..8 + 2).
+  static constexpr unsigned ShiftLoopSaveWords = 2;
+  static constexpr unsigned ShiftLibcallWords32Const = 12;
+  static constexpr unsigned ShiftLibcallWords32Reg = 16;
+  static constexpr unsigned ShiftLibcallWords64Const = 16;
+  static constexpr unsigned ShiftLibcallWords64Reg = 22;
 
   const SelectionDAGTargetInfo *getSelectionDAGInfo() const override {
     return TSInfo.get();

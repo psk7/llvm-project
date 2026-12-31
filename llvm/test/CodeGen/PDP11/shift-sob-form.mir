@@ -106,7 +106,7 @@ body:             |
     $r2 = MOV_rr $r2, implicit-def $psw
     $r0 = ASL_r $r0, implicit-def $psw
     $r1 = DEC_r $r1, implicit-def $psw
-    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+    BRCC_r 402, $r1, %bb.1, implicit-def $psw, implicit $psw
 
   bb.2:
     liveins: $r0
@@ -204,7 +204,7 @@ body:             |
     $r2 = MOV_rr $r2, implicit-def $psw
     $r0 = ASL_r $r0, implicit-def $psw
     $r1 = DEC_r $r1, implicit-def $psw
-    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+    BRCC_r 402, $r1, %bb.1, implicit-def $psw, implicit $psw
 
   bb.2:
     liveins: $r0
@@ -212,7 +212,7 @@ body:             |
 ...
 # CHECK-LABEL: name: over
 # CHECK:      $r1 = DEC_r $r1, implicit-def $psw
-# CHECK-NEXT: BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+# CHECK-NEXT: BRCC_r 402, $r1, %bb.1, implicit-def $psw, implicit $psw
 # CHECK-NOT:  SOB_cg
 
 # dec стоит ДО тела цикла: между dec и ветвью нет ни касаний счётчика, ни
@@ -236,7 +236,7 @@ body:             |
     liveins: $r0, $r1
     $r1 = DEC_r $r1, implicit-def $psw
     $r0 = ASL_r $r0, implicit-def $psw
-    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+    BRCC_r 402, $r1, %bb.1, implicit-def $psw, implicit $psw
 
   bb.2:
     liveins: $r0
@@ -267,7 +267,7 @@ body:             |
     successors: %bb.1, %bb.2
     liveins: $r0, $r1, $r2
     $r2 = DEC_r $r2, implicit-def $psw
-    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+    BRCC_r 402, $r1, %bb.1, implicit-def $psw, implicit $psw
 
   bb.2:
     liveins: $r0
@@ -275,7 +275,7 @@ body:             |
 ...
 # CHECK-LABEL: name: otherreg
 # CHECK:      $r2 = DEC_r $r2, implicit-def $psw
-# CHECK-NEXT: BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+# CHECK-NEXT: BRCC_r 402, $r1, %bb.1, implicit-def $psw, implicit $psw
 # CHECK-NOT:  SOB_cg
 
 # Между dec и ветвью счётчик читается (копия): на -O0 такая копия уносила бы
@@ -300,7 +300,7 @@ body:             |
     liveins: $r0, $r1
     $r1 = DEC_r $r1, implicit-def $psw
     $r3 = MOV_rr $r1, implicit-def $psw
-    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+    BRCC_r 402, $r1, %bb.1, implicit-def $psw, implicit $psw
 
   bb.2:
     liveins: $r0
@@ -309,7 +309,7 @@ body:             |
 # CHECK-LABEL: name: counter_read
 # CHECK:      $r1 = DEC_r $r1, implicit-def $psw
 # CHECK-NEXT: $r3 = MOV_rr $r1, implicit-def $psw
-# CHECK-NEXT: BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+# CHECK-NEXT: BRCC_r 402, $r1, %bb.1, implicit-def $psw, implicit $psw
 # CHECK-NOT:  SOB_cg
 
 # Два определения счётчика в блоке (копия — как перезагрузка на -O0).
@@ -332,7 +332,7 @@ body:             |
     $r1 = MOV_rr $r2, implicit-def $psw
     $r0 = ASL_r $r0, implicit-def $psw
     $r1 = DEC_r $r1, implicit-def $psw
-    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+    BRCC_r 402, $r1, %bb.1, implicit-def $psw, implicit $psw
 
   bb.2:
     liveins: $r0
@@ -340,7 +340,7 @@ body:             |
 ...
 # CHECK-LABEL: name: two_defs
 # CHECK:      $r1 = DEC_r $r1, implicit-def $psw
-# CHECK-NEXT: BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+# CHECK-NEXT: BRCC_r 402, $r1, %bb.1, implicit-def $psw, implicit $psw
 # CHECK-NOT:  SOB_cg
 
 # Между dec и ветвью читатель флагов (adc читает C от dec): dec убирать
@@ -364,7 +364,7 @@ body:             |
     liveins: $r0, $r1
     $r1 = DEC_r $r1, implicit-def $psw
     $r0 = ADC_r $r0, implicit $psw, implicit-def $psw
-    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+    BRCC_r 402, $r1, %bb.1, implicit-def $psw, implicit $psw
 
   bb.2:
     liveins: $r0
@@ -373,7 +373,7 @@ body:             |
 # CHECK-LABEL: name: flag_reader
 # CHECK:      $r1 = DEC_r $r1, implicit-def $psw
 # CHECK-NEXT: $r0 = ADC_r $r0, implicit $psw, implicit-def $psw
-# CHECK-NEXT: BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+# CHECK-NEXT: BRCC_r 402, $r1, %bb.1, implicit-def $psw, implicit $psw
 # CHECK-NOT:  SOB_cg
 
 # Цель ветви — другой блок (не self-loop): sob не строится.
@@ -401,7 +401,7 @@ body:             |
     successors: %bb.1, %bb.3
     liveins: $r0, $r1
     $r1 = DEC_r $r1, implicit-def $psw
-    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+    BRCC_r 402, $r1, %bb.1, implicit-def $psw, implicit $psw
 
   bb.3:
     liveins: $r0
@@ -409,7 +409,7 @@ body:             |
 ...
 # CHECK-LABEL: name: not_self
 # CHECK:      $r1 = DEC_r $r1, implicit-def $psw
-# CHECK-NEXT: BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+# CHECK-NEXT: BRCC_r 402, $r1, %bb.1, implicit-def $psw, implicit $psw
 # CHECK-NOT:  SOB_cg
 
 # Условие ветви — не BNE (BEQ_cg = 373): пара не такого вида.
@@ -431,7 +431,7 @@ body:             |
     successors: %bb.1, %bb.2
     liveins: $r0, $r1
     $r1 = DEC_r $r1, implicit-def $psw
-    BRCC_r 373, $r1, %bb.1, implicit-def $psw, implicit $psw
+    BRCC_r 374, $r1, %bb.1, implicit-def $psw, implicit $psw
 
   bb.2:
     liveins: $r0
@@ -439,7 +439,7 @@ body:             |
 ...
 # CHECK-LABEL: name: beq_cc
 # CHECK:      $r1 = DEC_r $r1, implicit-def $psw
-# CHECK-NEXT: BRCC_r 373, $r1, %bb.1, implicit-def $psw, implicit $psw
+# CHECK-NEXT: BRCC_r 374, $r1, %bb.1, implicit-def $psw, implicit $psw
 # CHECK-NOT:  SOB_cg
 
 # Ветвь без dec (счётчик определён вне блока): не слито.
@@ -461,14 +461,14 @@ body:             |
     successors: %bb.1, %bb.2
     liveins: $r0, $r1
     $r0 = ASL_r $r0, implicit-def $psw
-    BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+    BRCC_r 402, $r1, %bb.1, implicit-def $psw, implicit $psw
 
   bb.2:
     liveins: $r0
     RET implicit $r0
 ...
 # CHECK-LABEL: name: no_dec
-# CHECK:      BRCC_r 401, $r1, %bb.1, implicit-def $psw, implicit $psw
+# CHECK:      BRCC_r 402, $r1, %bb.1, implicit-def $psw, implicit $psw
 # CHECK-NOT:  SOB_cg
 
 # Выход цикла — не следующий по укладке блок: за парой стоит явный BR_cg;
@@ -497,7 +497,7 @@ body:             |
     liveins: $r0, $r1
     $r0 = ASL_r $r0, implicit-def $psw
     $r1 = DEC_r $r1, implicit-def $psw
-    BRCC_r 401, $r1, %bb.2, implicit-def $psw, implicit $psw
+    BRCC_r 402, $r1, %bb.2, implicit-def $psw, implicit $psw
     BR_cg %bb.1
 ...
 # CHECK-LABEL: name: exit_br

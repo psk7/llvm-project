@@ -5,18 +5,24 @@
 ; Шаг E3.4 (тот же §4): ветвление по сравнению float — fcmpbr32/fcmpbr64.
 ; Шаг E3.5 (тот же §4): ЗНАЧЕНИЕ сравнения float (zext fcmp) — fcmpval32/
 ; fcmpval64: та же свёртка «результат libcall'а vs 0», ромб значений.
+; Шаг E3.12 (тот же §4; PDP11.md §8.2): сдвиги i32/i64 — команды (циклы SOB
+; с телом из цепочки слов); имена их libcalls — в режиме без циклов.
 ;
 ; Механика (журнал §20):
 ;   * mul i16 — действие LibCall без +mul (при +mul — команда MUL, E3.7);
 ;     div/rem i16 — действие LibCall (генерик сам строит вызовы; sdiv/srem
 ;     при +eis — команда DIV, E3.9: div-eis.ll; здесь — CPU по умолчанию);
 ;     i32/i64 mul/div/rem — генерик по Expand-типу;
-;   * сдвиги: Custom → один вызов (__ashlhi3…, __ashlsi3…), кроме сдвига на
-;     константу, кратную ширине слова — тот генерик раскладывает
-;     пересылками слов (так SelectionDAG извлекает слова i32/i64); сдвиг i16
-;     переменной величины с E3.11 — цикл SOB (проверка нуля + sob; без
-;     слияния на -O0 — «dec; tst; bne»), поэтому имена __ashlhi3/__ashrhi3/
-;     __lshrhi3 закреплены здесь в режиме без циклов (опция
+;   * сдвиги — команды (Custom): i16 — E3.10/E3.11 (константа — таблица §8.1,
+;     переменная величина и класс цикла — цикл SOB / команды EIS); i32/i64 —
+;     E3.12 (пересылка слов материалом DAG + цепочка, цикл SOB с телом из
+;     цепочки, при +eis для i32 — «ashc» над парой), кроме сдвига на
+;     константу, кратную ширине слова — тот генерик раскладывает пересылками
+;     слов (так SelectionDAG извлекает слова i32/i64); сдвиг переменной
+;     величины — цикл SOB (проверка нуля + sob; без слияния на -O0 — «dec;
+;     tst; bne»), поэтому имена __ashlhi3/__ashrhi3/__lshrhi3 (i16) и
+;     __ashlsi3/__ashrsi3/__lshrsi3, __ashldi3/__ashrdi3/__lshrdi3 (i32/i64,
+;     с E3.12) закреплены здесь в режиме без циклов (опция
 ;     -pdp11-shift-loops=false, префиксы NOLOOP/NLOOPOPT), а CHECK/OPT —
 ;     цикл без вызова;
 ;   * подсчёт битов: ctpop/ctlz — __popcountsi2/__popcountdi2, __clzsi2/
@@ -38,7 +44,7 @@
 ; MUL i16 — E3.7 (команда «mul src,Rodd» при +mul/+eis: mul-eis.ll,
 ; cpu-vm1g-mul.ll; здесь — CPU по умолчанию, libcall), SDIV/SREM i16 — E3.9
 ; (команда «div src,Reven» при +eis: div-eis.ll; udiv/urem — всегда libcall:
-; udiv.ll; здесь — CPU по умолчанию, libcall), сдвиги — E3.10–E3.12.
+; udiv.ll; здесь — CPU по умолчанию, libcall), сдвиги — E3.10–E3.12 (сделано).
 ;
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -o - %s | FileCheck %s --check-prefix=CHECK
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -enable-new-pm -o - %s | FileCheck %s --check-prefix=CHECK
@@ -51,7 +57,8 @@
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -filetype=asm -o %t.s %s
 ; RUN: llvm-mc -triple=pdp11-unknown-none-elf -filetype=obj -o %t.o %t.s
 ; RUN: llvm-objdump -d -r %t.o | diff --strip-trailing-cr - %t.dis
-; Режим без циклов (E3.11): имена сдвиговых libcall'ов i16 (shl16/sra16/srl16).
+; Режим без циклов (E3.11/E3.12): имена сдвиговых libcall'ов i16 (shl16/sra16/
+; srl16) и i32/i64 (shl32/sra32/srl32/shl64/sra64/srl64).
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -pdp11-shift-loops=false -o - %s | FileCheck %s --check-prefix=NLOOPOPT
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -pdp11-shift-loops=false -enable-new-pm -o - %s | FileCheck %s --check-prefix=NLOOPOPT
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O2 -verify-machineinstrs -pdp11-shift-loops=false -o - %s | FileCheck %s --check-prefix=NOLOOP
@@ -306,61 +313,156 @@ define i16 @srl16(i16 %a, i16 %n) nounwind {
   ret i16 %r
 }
 
-; --- сдвиги i32: один вызов, счётчик (int) — 4(SP) ---
+; --- сдвиги i32/i64 (E3.12, §8.2): переменная величина — цикл SOB с телом из
+; цепочки слов (проверка нуля + sob; на -O0 без слияния «dec; tst; bne» и
+; копии аллокатора внутри тела); имена __ashlsi3/__ashrsi3/__lshrsi3,
+; __ashldi3/__ashrdi3/__lshrdi3 закреплены в режиме без циклов (опция
+; -pdp11-shift-loops=false, префиксы NOLOOP/NLOOPOPT), CHECK/OPT — цикл без
+; вызова. Точные тела всех форм — shift32-sob.ll / shift64-sob.ll.
 define i32 @shl32(i32 %a, i16 %n) nounwind {
 ; CHECK-LABEL: shl32:
-; CHECK-COUNT-1: jsr PC, __ashlsi3
-; CHECK:      add #6, SP
+; CHECK-NOT:  jsr PC,
+; CHECK:      dec R
+; CHECK:      tst R
+; CHECK-NEXT: bne .LBB
+; CHECK-NOT:  jsr PC,
 ; OPT-LABEL:  shl32:
-; OPT-COUNT-1: jsr PC, __ashlsi3
-; OPT:        add #6, SP
+; OPT-NOT:    jsr PC,
+; OPT:        tst R
+; OPT-NEXT:   beq .LBB
+; OPT:        asl R
+; OPT-NEXT:   rol R
+; OPT-NEXT:   sob R{{[0-5]}}, .LBB
+; OPT-NOT:    jsr PC,
+; NLOOPOPT-LABEL: shl32:
+; NLOOPOPT-COUNT-1: jsr PC, __ashlsi3
+; NOLOOP-LABEL:  shl32:
+; NOLOOP-COUNT-1: jsr PC, __ashlsi3
   %x = zext i16 %n to i32
   %r = shl i32 %a, %x
   ret i32 %r
 }
 define i32 @sra32(i32 %a, i16 %n) nounwind {
 ; CHECK-LABEL: sra32:
-; CHECK-COUNT-1: jsr PC, __ashrsi3
+; CHECK-NOT:  jsr PC,
+; CHECK:      dec R
+; CHECK:      tst R
+; CHECK-NEXT: bne .LBB
+; CHECK-NOT:  jsr PC,
 ; OPT-LABEL:  sra32:
-; OPT-COUNT-1: jsr PC, __ashrsi3
+; OPT-NOT:    jsr PC,
+; OPT:        tst R
+; OPT-NEXT:   beq .LBB
+; OPT:        asr R
+; OPT-NEXT:   ror R
+; OPT-NEXT:   sob R{{[0-5]}}, .LBB
+; OPT-NOT:    jsr PC,
+; NLOOPOPT-LABEL: sra32:
+; NLOOPOPT-COUNT-1: jsr PC, __ashrsi3
+; NOLOOP-LABEL:  sra32:
+; NOLOOP-COUNT-1: jsr PC, __ashrsi3
   %x = zext i16 %n to i32
   %r = ashr i32 %a, %x
   ret i32 %r
 }
 define i32 @srl32(i32 %a, i16 %n) nounwind {
 ; CHECK-LABEL: srl32:
-; CHECK-COUNT-1: jsr PC, __lshrsi3
+; CHECK-NOT:  jsr PC,
+; CHECK:      dec R
+; CHECK:      tst R
+; CHECK-NEXT: bne .LBB
+; CHECK-NOT:  jsr PC,
 ; OPT-LABEL:  srl32:
-; OPT-COUNT-1: jsr PC, __lshrsi3
+; OPT-NOT:    jsr PC,
+; OPT:        tst R
+; OPT-NEXT:   beq .LBB
+; OPT:        clc
+; OPT-NEXT:   ror R
+; OPT-NEXT:   ror R
+; OPT-NEXT:   sob R{{[0-5]}}, .LBB
+; OPT-NOT:    jsr PC,
+; NLOOPOPT-LABEL: srl32:
+; NLOOPOPT-COUNT-1: jsr PC, __lshrsi3
+; NOLOOP-LABEL:  srl32:
+; NOLOOP-COUNT-1: jsr PC, __lshrsi3
   %x = zext i16 %n to i32
   %r = lshr i32 %a, %x
   ret i32 %r
 }
 
-; --- сдвиги i64: один вызов на весь сдвиг ---
+; --- сдвиги i64: то же, тело из четырёх звеньев ---
 define i64 @shl64(i64 %a, i16 %n) nounwind {
 ; CHECK-LABEL: shl64:
-; CHECK-COUNT-1: jsr PC, __ashldi3
+; CHECK-NOT:  jsr PC,
+; CHECK:      dec R
+; CHECK:      tst R
+; CHECK-NEXT: bne .LBB
+; CHECK-NOT:  jsr PC,
 ; OPT-LABEL:  shl64:
-; OPT-COUNT-1: jsr PC, __ashldi3
+; OPT-NOT:    jsr PC,
+; OPT:        tst R
+; OPT-NEXT:   beq .LBB
+; OPT:        asl R
+; OPT-NEXT:   rol R
+; OPT-NEXT:   rol R
+; OPT-NEXT:   rol R
+; OPT-NEXT:   sob R{{[0-5]}}, .LBB
+; OPT-NOT:    jsr PC,
+; NLOOPOPT-LABEL: shl64:
+; NLOOPOPT-COUNT-1: jsr PC, __ashldi3
+; NOLOOP-LABEL:  shl64:
+; NOLOOP-COUNT-1: jsr PC, __ashldi3
   %x = zext i16 %n to i64
   %r = shl i64 %a, %x
   ret i64 %r
 }
 define i64 @sra64(i64 %a, i16 %n) nounwind {
 ; CHECK-LABEL: sra64:
-; CHECK-COUNT-1: jsr PC, __ashrdi3
+; CHECK-NOT:  jsr PC,
+; CHECK:      dec R
+; CHECK:      tst R
+; CHECK-NEXT: bne .LBB
+; CHECK-NOT:  jsr PC,
 ; OPT-LABEL:  sra64:
-; OPT-COUNT-1: jsr PC, __ashrdi3
+; OPT-NOT:    jsr PC,
+; OPT:        tst R
+; OPT-NEXT:   beq .LBB
+; OPT:        asr R
+; OPT-NEXT:   ror R
+; OPT-NEXT:   ror R
+; OPT-NEXT:   ror R
+; OPT-NEXT:   sob R{{[0-5]}}, .LBB
+; OPT-NOT:    jsr PC,
+; NLOOPOPT-LABEL: sra64:
+; NLOOPOPT-COUNT-1: jsr PC, __ashrdi3
+; NOLOOP-LABEL:  sra64:
+; NOLOOP-COUNT-1: jsr PC, __ashrdi3
   %x = zext i16 %n to i64
   %r = ashr i64 %a, %x
   ret i64 %r
 }
 define i64 @srl64(i64 %a, i16 %n) nounwind {
 ; CHECK-LABEL: srl64:
-; CHECK-COUNT-1: jsr PC, __lshrdi3
+; CHECK-NOT:  jsr PC,
+; CHECK:      dec R
+; CHECK:      tst R
+; CHECK-NEXT: bne .LBB
+; CHECK-NOT:  jsr PC,
 ; OPT-LABEL:  srl64:
-; OPT-COUNT-1: jsr PC, __lshrdi3
+; OPT-NOT:    jsr PC,
+; OPT:        tst R
+; OPT-NEXT:   beq .LBB
+; OPT:        clc
+; OPT-NEXT:   ror R
+; OPT-NEXT:   ror R
+; OPT-NEXT:   ror R
+; OPT-NEXT:   ror R
+; OPT-NEXT:   sob R{{[0-5]}}, .LBB
+; OPT-NOT:    jsr PC,
+; NLOOPOPT-LABEL: srl64:
+; NLOOPOPT-COUNT-1: jsr PC, __lshrdi3
+; NOLOOP-LABEL:  srl64:
+; NOLOOP-COUNT-1: jsr PC, __lshrdi3
   %x = zext i16 %n to i64
   %r = lshr i64 %a, %x
   ret i64 %r
@@ -844,9 +946,6 @@ define float @fargs(float %a, double %b, i16 %n) nounwind {
 ; OBJ:      <mul16>:
 ; OBJ:      f7 09 00 00   jsr PC, {{[0-9a-f]+}}
 ; OBJ-NEXT: R_PDP11_PC16 __mulhi3
-; OBJ:      <shl64>:
-; OBJ:      f7 09 00 00   jsr PC, {{[0-9a-f]+}}
-; OBJ-NEXT: R_PDP11_PC16 __ashldi3
 ; OBJ:      <fadd64>:
 ; OBJ:      f7 09 00 00   jsr PC, {{[0-9a-f]+}}
 ; OBJ-NEXT: R_PDP11_PC16 __adddf3

@@ -55,7 +55,11 @@ the fused "tst; beq" zero check and the "dec; tst; bne" back edge,
 the own pass PDP11FormSOB forms the SOB command after regalloc; with
 +eis the variable amounts are ASH/ASHC with a register count; the
 option -pdp11-shift-loops=false; the E3.10 miscompile of the variable
-rotation by n >= 16 fixed) are done, the
+rotation by n >= 16 fixed) and E3.12 (the shifts i32/i64: the word
+moves as the DAG's, the chains x r while not longer than the loop --
+by size, the SOB loops with a multiword body, at +eis for i32 "ashc"
+over the pair; the libcall only for -pdp11-shift-loops=false /
+minsize) are done, the
 critical defect E2.5 (a phi copy between the compare and the conditional
 branch), the defect of the `ADDframe` pattern (the address of a frame
 slot with an offset as a value -- it crashed at every opt level), the
@@ -146,7 +150,7 @@ MC layer: the complete instruction set of the 11/40 base + EIS/FIS/K1801VM1
 -- a hand-written assembler with octal lexing and local labels `n$`,
 assembler output, disassembler, ELF objects with `R_PDP11_*` relocations.
 
-The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (51 .ll tests
+The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (53 .ll tests
 and one .mir test of the own pass, the
 MachineVerifier in every RUN); the regression over the adjacent sets
 (`MC/PDP11`, `MC/Disassembler/PDP11`, tools, MC X86/MSP430) is green.
@@ -420,6 +424,41 @@ of every test is byte-identical. The tests: the target's
   the way: the design correction above (lessons 254-255), the
   REG_SEQUENCE/EXTRACT_SUBREG rules of BuildMI (256), "llc has no
   -mllvm" (257), the silent --old override of the simulator (262).
+- E3.12 (2026-12-31) -- the shifts i32/i64 (`PDP11.md` sec. 8.2) by
+  the customer's clause "the loop at n >= 4 is an optional
+  requirement -- where possible do it more efficiently": n = 16q + r
+  -- the word moves for q are the DAG's (zeros; the sign -- one "tst;
+  sxt"), the remaining M words shift by r through the i16 table
+  (M = 1) or ONE target node per width (PDP11ISD::SHL32/.../SRL64 ->
+  the pseudos SHL32/...64V; M = 3 -- the 64 node with one dead word)
+  and the custom inserter emitWideShift: the chain x r while it is not
+  longer than the loop -- BY SIZE (i32 shl/sra r <= 3, srl r <= 2, i64
+  r <= 2; a tie -> the chain), otherwise the SOB loop with the
+  multiword body (the E3.11 structure: the PHIs, "dec; tst; bne" ->
+  sob by PDP11FormSOB); at +eis for i32 "ashc" over the pair (hi in
+  the EVEN register): the NEW form ASHC_PAIR_ri "ashc #r,Reven" (srl
+  -- + "bic #<the top r bits>"), the register ASHC_PAIR_rr; the
+  variable srl stays the loop (two pairs are wrong for n > 16 and
+  twice the size); i64 has no EIS form. The libcall -- only
+  -pdp11-shift-loops=false / minsize. Every Bcc_cg +1 -- 267 pins
+  renumbered (incl. the MIR INPUT of shift-sob-form.mir). Tests: the
+  new `shift32-sob.ll` (42 functions) and `shift64-sob.ll` (51) from
+  one table (the IR and the simulator SPEC); the sections of `i32.ll`
+  (12 functions) and `i64.ll` (11): the shifts, sext/zext/trunc i32
+  <-> i64, bswap; the old tests updated for the 12 functions whose
+  code changes (each had an i32/i64 shift libcall before;
+  libcalls.ll pins the six libcall names by the no-loop RUN lines).
+  The regression 1167 = 1111 + 55 + 1 (the PASS names 1109 -> 1111,
+  exactly the two new tests), the extended run 5652 unchanged;
+  4 145 568 executed cases (the control and the Debug build), 0
+  mismatches; the hazard scan 0 (the rule (6) extended with the
+  multiword chains); litfail 42/42; the user's Debug build: 682/682
+  RUN lines, the known 6 byte diffs. Found on the way (before or at
+  the first probes): the node chosen by the width instead of M; the
+  EIS estimate without the pair's CSR; the EIS variable-srl draft
+  wrong for n > 16 -- its self-test pool was 0..8 (lesson 271); a
+  wrong SPEC never executed before (273); the poison amounts in a
+  pool (272).
 
 Details and decisions -- `PDP11.md` sec. 20.
 

@@ -1450,41 +1450,28 @@ define i16 @pair_glob(i16 %a, i16 %b) nounwind {
 }
 
 ; --- что НЕ пара --------------------------------------------------------------
-; «x * 2^k >> 16» — DAGCombiner сворачивает в сдвиг (libcall __ashrhi3, пока
-; сдвиги не стали командами): команды mul нет.
+; «x * 2^k >> 16» — DAGCombiner сворачивает в сдвиг i32 (до E3.12 — libcall
+; __lshrsi3; теперь пересылка слова + цепочка «clc; ror; ror»): команды mul нет.
 define i16 @pair_pow2(i16 %a) nounwind {
 ; CHECK-LABEL: pair_pow2:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    mov R1, -(SP)
-; CHECK-NEXT:    mov R2, -(SP)
-; CHECK-NEXT:    sub #6, SP
-; CHECK-NEXT:    mov R0, R1
-; CHECK-NEXT:    tst R1
-; CHECK-NEXT:    sxt R2
-; CHECK-NEXT:    mov SP, R0
-; CHECK-NEXT:    mov R2, 2(R0)
-; CHECK-NEXT:    mov R1, @R0
-; CHECK-NEXT:    mov #1, 4(R0)
-; CHECK-NEXT:    jsr PC, __lshrsi3
-; CHECK-NEXT:    add #6, SP
-; CHECK-NEXT:    mov (SP)+, R2
+; CHECK-NEXT:    tst R0
+; CHECK-NEXT:    sxt R1
+; CHECK-NEXT:    clc
+; CHECK-NEXT:    ror R1
+; CHECK-NEXT:    ror R0
 ; CHECK-NEXT:    mov (SP)+, R1
 ; CHECK-NEXT:    rts PC
 ;
 ; OPT-LABEL: pair_pow2:
 ; OPT:       ; %bb.0:
 ; OPT-NEXT:    mov R1, -(SP)
-; OPT-NEXT:    mov R2, -(SP)
-; OPT-NEXT:    sub #6, SP
-; OPT-NEXT:    mov SP, R1
 ; OPT-NEXT:    tst R0
-; OPT-NEXT:    sxt R2
-; OPT-NEXT:    mov R2, 2(R1)
-; OPT-NEXT:    mov R0, @R1
-; OPT-NEXT:    mov #1, 4(R1)
-; OPT-NEXT:    jsr PC, __lshrsi3
-; OPT-NEXT:    add #6, SP
-; OPT-NEXT:    mov (SP)+, R2
+; OPT-NEXT:    sxt R1
+; OPT-NEXT:    clc
+; OPT-NEXT:    ror R1
+; OPT-NEXT:    ror R0
 ; OPT-NEXT:    mov (SP)+, R1
 ; OPT-NEXT:    rts PC
   %sa = sext i16 %a to i32
@@ -1698,7 +1685,7 @@ define i16 @pair_trunc(i16 %a, i16 %b) nounwind {
 ; MIR:       [[V0:%[0-9]+]]:gr16alloc = COPY $r0
 ; MIR-NEXT:  [[V1:%[0-9]+]]:gr16alloc = MOV_rm 6, %fixed-stack.0, 0, implicit-def dead $psw :: (load (s16) from %fixed-stack.0)
 ; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = MOV_ir 0, implicit-def dead $psw
-; MIR-NEXT:  BRCC_r 397, [[V1]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
+; MIR-NEXT:  BRCC_r 398, [[V1]], %bb.{{[0-9]+}}, implicit-def $psw, implicit $psw
 ; MIR-LABEL: name: pair_call
 ; MIR:       [[V0:%[0-9]+]]:gr16alloc = COPY $r0
 ; MIR-NEXT:  [[V2:%[0-9]+]]:gr16alloc = IMPLICIT_DEF

@@ -2269,3 +2269,123 @@
      are 156 of 160 identical. Record it; do not pin the order of
      independent moves in a test that is run at +eis on another build
      (CHECK-DAG where it matters).
+269. **The first probe must cover every shape the design distinguishes.**
+     The sketch chose the target node by the WIDTH (NumWords == 4 ? SHL64 :
+     SHL32); for i64 with q = 2 (M = 2) that builds SRA64 with 3 operands
+     -- "invalid node: invalid number of operands; expected 5, got 3". The
+     private TableGen run, the MIR experiment and the self-test of the
+     preparation were all green: none of them produces a DAG node from
+     ReplaceNodeResults. The first compile of a probe that enumerates the
+     CASES OF THE DESIGN (here: every M for every width) found it in a
+     minute; the node is chosen by M now.
+270. **A cost model must count the same overheads on both sides -- then
+     MEASURE in the test shape.** The preparation's F3 compared the chain
+     with "ashc" without the CSR save of the pair (R2:R3 are callee-saved
+     in an i32-returning function: +2 words push/pop) while it DID count
+     the counter's CSR for the loop. Measured: shl/sra r = 3 -- the chain
+     10 words / 8 instructions against "ashc" 12 / 9. The constant
+     ShiftAshcMin = 3 of the plan is gone; the chain threshold by size
+     (the customer's clause: "the loop at n >= 4 is optional -- take what
+     is more efficient") decides for both. Rule: every "X words" of a
+     plan is re-measured from the -O2 listing of the test shape before a
+     threshold is frozen; the -O0 listing tells the -O0 story separately.
+271. **A self-test is a proof only over its DOMAIN; a type name reused
+     from an old simulator layer is a trap.** e312-seq.py named the
+     amount type of the EIS self-test "n" -- e36-sim.py already had "n"
+     = "a small count" with the pool 0..8. The two-pair EIS variable srl
+     of the preparation was WRONG for n > 16 (ASHC fills with the SIGN
+     BIT of the pair: the top n-16 bits of lo' are copies of bit 15 of hi,
+     x = 0xFFFFFFFF, n = 18 -> lo' 0xFFFF instead of 0x3FFF) and its
+     "0 mismatches in 30 204 cases" covered only n <= 8. Found when the
+     implementation widened the pool (the loop form was dropped for size
+     reasons the same hour -- otherwise a miscompile). Rules: (1) the
+     amount pool of a shift self-test is the FULL non-poison domain of
+     the width (0..31 for i32, 0..63 for i64); (2) a type name of a new
+     layer must be looked up in the layers below before it is used
+     (grep the chain: enc/pool/gen); (3) a "logical 32-bit shift by a
+     VARIABLE amount" cannot be made of ASHC pairs without a branch --
+     for a CONSTANT r < 16 the arithmetic pair shift is exact in the low
+     word and the high word is corrected by "bic #<the top r bits>".
+272. **Poison is not a reference: the i32 variable shifts have n < 32.**
+     The pool "N" = 0..63 (the i64 range) on the i32 variable tests
+     gave 2115 "mismatches" at +eis only: for n >= 32 the loops returned
+     0 / the sign by accident (the reference's choice for poison), the
+     EIS forms return anything (the count is the low 6 bits signed). The
+     simulator must never compare poison cases: a pool per width ("n"
+     0..31 for i32, "N" 0..63 for i64). The E3.11 lesson 263 said the
+     same about artifacts -- a pool is part of the SPEC.
+273. **A reference that was never executed is unverified.** The SPEC of
+     sra64_pressure said "p + (q ^ s)" where the IR computes "(p + q) ^
+     s"; i64 was not simulable on the E3.11 tools (the libcalls are not
+     emulated), so the preparation's "0 mismatches" never ran it. The
+     simulator on the NEW tools: 1365 mismatches, the CODE was right (3
+     against 1). Rule: what cannot be executed before the change must be
+     executed FIRST after it, and every mismatch is read -- a wrong SPEC
+     and a wrong compiler look the same from the count.
+274. **The renum of a MIR INPUT test.** shift-sob-form.mir pins the
+     Bcc_cg numbers as OPERANDS of its input ("BRCC_r 401, $r1, %bb.1"):
+     after +1 a stale number selects ANOTHER Bcc -- the test would run a
+     different branch and pass or fail for the wrong reason. The MIR
+     input is in the renum list like a check line (19 pins); the rule of
+     lesson 213 (the enum is "pseudos first, then by name") applies to
+     every use of an opcode number, not only to checks.
+275. **git status shows "M" with an EMPTY diff after "git checkout --" +
+     an LF normalization under autocrlf.** The seven LF target files
+     were "clean" at the session start only by the stat cache; after the
+     revert-and-normalize cycle (the P-b pitfall) git reports them
+     modified although `git diff` is empty (the content normalizes to the
+     index). Harmless for the commit; a "git status entries" count is
+     not a cleanliness PROOF -- compare the content (fixa-check.py,
+     e312-sync.py). Also: the recorded "635 RUN lines" of E3.11 was 634
+     -- a number in a state document is re-measured when it is used as a
+     base (git show HEAD:<file> | count).
+276. **The asm printer aligns the spill comments per line.** "mov R1,
+     2(SP)" + 27 spaces + "; 2-byte Folded Spill" but "mov R2, 4(SP)" +
+     26 spaces: a litfail case composed as text + a fixed-width suffix
+     matches nothing (count 0 -> the tool stops). Take the lines
+     verbatim from the file (`grab(file, first_line, n)`) or use a
+     regex; the E3.11 engine's "+ SP" constant was right only for its
+     own lines.
+277. **The vreg captures of a generated MIR block: the FIRST occurrence
+     is "[[Vn:%[0-9]+]]", the later ones "[[Vn]]".** A litfail case that
+     spells "[[V2]]" for the first occurrence matches nothing. And: a
+     dump printed through PowerShell's pipeline (Out-File / Select-
+     String) may lose the "%[0-9]+" fragment -- read the file with the
+     read tool or Python before a fragment is copied into a tool.
+278. **An inline `python -c` inside a PowerShell here-string corrupts
+     the generated file: `$psw`, `\n` and `\(` are interpolated or
+     split.** The litfail tool was written twice with eaten "$psw" and
+     literal "
+" + newline; Python accepted some of it (SyntaxWarning
+     "invalid escape sequence") and failed later with count 0. The rule
+     of the preparation stands: a .py file is written with the write
+     tool; a generated text with "$" or backslashes NEVER goes through a
+     PowerShell string.
+279. **The -O0 CHECK lines of a multi-link body must not pin the
+     adjacency inside the body.** At -O0 the fast allocator puts spills
+     and reloads between the links of a chain ("clc; ror R1; mov R1,
+     0(SP); ror R2"): the -O0 block of a generated test is the exact
+     listing (it is), but a hand-written loose check (libcalls.ll) pins
+     "dec R / tst R / bne .LBB" at -O0 and the exact body only at -O2
+     (lesson 255's "the copies land between dec and bne" -- here they
+     land between the links as well).
+280. **A section appended to an old test file: the generator writes the
+     check blocks BEFORE the IR (the convention of i32.ll / i64.ll), the
+     declare travels with the section, and the `"ШАГ E3.xx"` paragraph goes
+     before the RUN lines.** The sections reuse the files' RUN lines
+     (CHECK/OPT/OBJ/MIR/EXP) -- the prefixes of the generator's CONFIG
+     must match them exactly; the OBJ label of those files is "OBJ-LABEL:
+     {{[0-9a-f]+}} <fn>:" (the mktest form) while the E3.11 updold
+     engine produced "OBJ: <fn>:" -- the regenerated block must keep the
+     file's own form (shift-const-noeis.ll).
+281. **The rehearsal list read, not counted (lesson 266 again).** After
+     V5 e312-after.py reports 200 "regressions": 184 ONLY-AFTER (the 23
+     section functions x 8 variants) + 16 MISSING (the two new test
+     files x 8 -- absent from the BEFORE stand by definition); the
+     changed bodies are exactly the 84 allowed. The asmcmp of the
+     regression script expects "16" changed (test, variant) pairs -- the
+     E3.11 number; with the sections in i32.ll/i64.ll it is 24 (the 4
+     old tests + 2 section files, x 4 variants), the changed functions
+     44 = the BEFORE list + pair_w64 (a neighbour's renumbered label).
+     Update the expectation of the script with the step, or read its
+     verdict lines.

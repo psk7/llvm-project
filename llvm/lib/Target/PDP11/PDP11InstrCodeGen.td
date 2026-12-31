@@ -39,6 +39,10 @@
 // SHLV/SRAV/SRLV/ROTLV/ROTRV, псевдо SHL16L/…16V, ROTL16V/ROTR16V —
 // custom-вставка «dec; tst; bne»; форма SOB_cg — проход PDP11FormSOB после
 // регаллокации; формы ASH_rr/ASHC_rr/ASHC_PAIR_rr с регистровым счётчиком).
+// E3.12 (сдвиги i32/i64, §8.2: узлы SHL32/SRA32/SRL32, SHL64/SRA64/SRL64,
+// псевдо SHL32/…32V, SHL64/…64V — custom-вставка emitWideShift: цепочка,
+// цикл SOB с телом из цепочки, «ashc» над парой при +eis; форма
+// ASHC_PAIR_ri «ashc #amt,Reven»).
 // Фикс дефекта E2.5: «сравнение + ветвь» — ОДИН псевдо-терминатор
 // (BRCC_rr/BRCC_ir/BRCC_r/BRBIT_rr/BRBIT_ir) до последнего прохода перед
 // эмитом; операнды сравнения — в узлах BR_CC/SELECT_CC (узла CMP нет).
@@ -56,7 +60,8 @@
 // BR_CC/SELECT_CC (E2.5), CALL (E2.6), ADD32/SUB32/ADD64/SUB64 (E3.3),
 // BR_CC_WIDE2/BR_CC_WIDE4 (E3.4), SELECT_CC_WIDE* (E3.5), MUL (E3.7),
 // MUL_LOHI (E3.8), DIVREM (E3.9), SHLI/SRAI/SRLI/ROTLI/ROTRI (E3.10),
-// SHLV/SRAV/SRLV/ROTLV/ROTRV (E3.11).
+// SHLV/SRAV/SRLV/ROTLV/ROTRV (E3.11), SHL32/SRA32/SRL32/SHL64/SRA64/SRL64
+// (E3.12).
 //
 //===----------------------------------------------------------------------===//
 
@@ -976,7 +981,8 @@ def ASHC_ri : PDP11CG<(outs GR16Odd:$dst),
 //   * ASH_rr — «ash Rc,R»: счётчик — регистр (2 слова);
 //   * ASHC_rr — «ashc Rc,Rodd»: 16-битное вращение одного регистра;
 //   * ASHC_PAIR_rr — «ashc Rc,Reven»: сдвиг пары (Reven:Rodd) — логический
-//     сдвиг вправо пары (0:x), младшее слово — результат.
+//     сдвиг вправо пары (0:x), младшее слово — результат (E3.11); сдвиги i32
+//     над парой (hi:lo) с регистровым счётчиком (E3.12 — блок ниже).
 def SDT_PDP11ShiftVar : SDTypeProfile<1, 2, [SDTCisSameAs<0, 1>]>;
 def PDP11shlv  : SDNode<"PDP11ISD::SHLV",  SDT_PDP11ShiftVar>;
 def PDP11srav  : SDNode<"PDP11ISD::SRAV",  SDT_PDP11ShiftVar>;
@@ -1044,6 +1050,127 @@ def ASHC_PAIR_rr : PDP11CG<(outs GR32Pair:$dst),
                    PDP11MCRel<"ASHC"> {
   let Constraints = "$src1 = $dst";
 }
+}
+
+//===----------------------------------------------------------------------===//
+// Сдвиги i32/i64 (E3.12, §8.2): узлы SHL32/SRA32/SRL32 и SHL64/SRA64/SRL64 →
+// псевдо SHL32/…32V, SHL64/…64V (custom-вставка); форма ASHC_PAIR_ri.
+//===----------------------------------------------------------------------===//
+//
+// Сдвиги SHL/SRA/SRL i32/i64 — Custom-действия (ReplaceNodeResults,
+// PDP11ISelLowering.cpp): величина n = 16·q + r — пересылка слов на q
+// (нули/знак — материал DAG: константа или «tst; sxt» одного слова,
+// пересылок-команд нет) + сдвиг оставшихся M = N − q слов на r; величина,
+// кратная 16 (r = 0), остаётся генерической пересылкой слов. Переменная
+// величина — узел с величиной-регистром, q = 0, все N слов.
+//   * SHL32/SRA32/SRL32 — «(lo, hi) = <сдвиг> (a0, a1), #amt»: M = 2,
+//     amt = r (1..15);
+//   * SHL32V/SRA32V/SRL32V — то же с величиной-регистром (переменная);
+//   * SHL64/…/SRL64 — четыре слова: M = 4; M = 3 (i64, q = 1) — то же
+//     псевдо с ОДНИМ мёртвым словом: не используется результат слова 3
+//     (shl) или слова 0 (sra/srl) — вставка его не вычисляет; вход того
+//     слова — любое слово (не читается); M = 2 и M = 1 — узлы i32 / таблица
+//     i16 (E3.10/E3.11).
+// Все раскрывает emitWideShift (EmitInstrWithCustomInserter, FinalizeISel):
+// цепочка ×r на свежих vreg («asl lo; rol hi» / «asr hi; ror lo» / «clc;
+// ror hi; ror lo»; i64 — 4 звена), пока она не длиннее цикла (по размеру:
+// r ≤ 3 для shl/sra i32 без EIS, r ≤ 2 в остальных случаях; равенство —
+// цепочка), иначе — цикл SOB с телом из цепочки (как SHL16L: «mov #r,Rc;
+// 1: цепочка; dec Rc; tst Rc; bne 1b»), переменная — цикл с проверкой нуля;
+// при +eis и M = 2 вместо цикла — «ashc #amt,Reven» над парой (hi:lo) =
+// (чётный:нечётный) (srl — «ashc #-amt; bic #маска»; переменный srl — цикл),
+// с регистровым счётчиком — ASHC_PAIR_rr (E3.11); i64 с EIS — те же
+// цепочки/циклы (парной формы для 3–4 слов нет: §8.2). Слова с мёртвым
+// результатом ПОСЛЕ
+// последнего живого звена не вычисляются (как ADD32).
+//
+// ASHC_PAIR_ri — «ashc #amt,Reven» (EIS): amt > 0 — влево, < 0 — вправо
+// (арифметический сдвиг 32-битной пары), приёмник — пара GR32Pair, связана
+// двухадресно; в MC — ЧЁТНЫЙ регистр пары (PDP11MCInstLower, группа
+// MUL_PAIR/DIV/ASHC_PAIR_rr). Опкод намеренно один на i32: немедленная
+// форма короче «mov #amt,Rc; ashc Rc,Reven» на слово.
+def SDT_PDP11ShiftW2 : SDTypeProfile<2, 3, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                            SDTCisVT<2, i16>, SDTCisVT<3, i16>,
+                                            SDTCisVT<4, i16>]>;
+def SDT_PDP11ShiftW4 : SDTypeProfile<4, 5, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                            SDTCisVT<2, i16>, SDTCisVT<3, i16>,
+                                            SDTCisVT<4, i16>, SDTCisVT<5, i16>,
+                                            SDTCisVT<6, i16>, SDTCisVT<7, i16>,
+                                            SDTCisVT<8, i16>]>;
+def PDP11shl32 : SDNode<"PDP11ISD::SHL32", SDT_PDP11ShiftW2>;
+def PDP11sra32 : SDNode<"PDP11ISD::SRA32", SDT_PDP11ShiftW2>;
+def PDP11srl32 : SDNode<"PDP11ISD::SRL32", SDT_PDP11ShiftW2>;
+def PDP11shl64 : SDNode<"PDP11ISD::SHL64", SDT_PDP11ShiftW4>;
+def PDP11sra64 : SDNode<"PDP11ISD::SRA64", SDT_PDP11ShiftW4>;
+def PDP11srl64 : SDNode<"PDP11ISD::SRL64", SDT_PDP11ShiftW4>;
+
+// Псевдо с величиной-константой (amt = r) и с величиной-регистром; паттерны
+// — по виду третьей операнды узла (как SHL16L/SHL16V): «(i16 imm:$amt)»
+// матчит ISD::Constant, селектор сам превращает её в imm-операнд.
+class PDP11ShiftW2Imm<string mc, SDPatternOperator node>
+  : PDP11CG<(outs GR16Alloc:$lo, GR16Alloc:$hi),
+            (ins GR16Alloc:$a0, GR16Alloc:$a1, i16imm:$amt),
+            !strconcat("#", mc),
+            [(set GR16Alloc:$lo, GR16Alloc:$hi,
+                  (node GR16Alloc:$a0, GR16Alloc:$a1, (i16 imm:$amt)))]> {
+  let usesCustomInserter = 1;
+  let Defs = [PSW];
+}
+
+class PDP11ShiftW2Reg<string mc, SDPatternOperator node>
+  : PDP11CG<(outs GR16Alloc:$lo, GR16Alloc:$hi),
+            (ins GR16Alloc:$a0, GR16Alloc:$a1, GR16Alloc:$amt),
+            !strconcat("#", mc),
+            [(set GR16Alloc:$lo, GR16Alloc:$hi,
+                  (node GR16Alloc:$a0, GR16Alloc:$a1, GR16Alloc:$amt))]> {
+  let usesCustomInserter = 1;
+  let Defs = [PSW];
+}
+
+class PDP11ShiftW4Imm<string mc, SDPatternOperator node>
+  : PDP11CG<(outs GR16Alloc:$w0, GR16Alloc:$w1, GR16Alloc:$w2, GR16Alloc:$w3),
+            (ins GR16Alloc:$a0, GR16Alloc:$a1, GR16Alloc:$a2, GR16Alloc:$a3,
+                 i16imm:$amt),
+            !strconcat("#", mc),
+            [(set GR16Alloc:$w0, GR16Alloc:$w1, GR16Alloc:$w2, GR16Alloc:$w3,
+                  (node GR16Alloc:$a0, GR16Alloc:$a1, GR16Alloc:$a2,
+                        GR16Alloc:$a3, (i16 imm:$amt)))]> {
+  let usesCustomInserter = 1;
+  let Defs = [PSW];
+}
+
+class PDP11ShiftW4Reg<string mc, SDPatternOperator node>
+  : PDP11CG<(outs GR16Alloc:$w0, GR16Alloc:$w1, GR16Alloc:$w2, GR16Alloc:$w3),
+            (ins GR16Alloc:$a0, GR16Alloc:$a1, GR16Alloc:$a2, GR16Alloc:$a3,
+                 GR16Alloc:$amt),
+            !strconcat("#", mc),
+            [(set GR16Alloc:$w0, GR16Alloc:$w1, GR16Alloc:$w2, GR16Alloc:$w3,
+                  (node GR16Alloc:$a0, GR16Alloc:$a1, GR16Alloc:$a2,
+                        GR16Alloc:$a3, GR16Alloc:$amt))]> {
+  let usesCustomInserter = 1;
+  let Defs = [PSW];
+}
+
+def SHL32  : PDP11ShiftW2Imm<"SHL32",  PDP11shl32>;
+def SHL32V : PDP11ShiftW2Reg<"SHL32V", PDP11shl32>;
+def SRA32  : PDP11ShiftW2Imm<"SRA32",  PDP11sra32>;
+def SRA32V : PDP11ShiftW2Reg<"SRA32V", PDP11sra32>;
+def SRL32  : PDP11ShiftW2Imm<"SRL32",  PDP11srl32>;
+def SRL32V : PDP11ShiftW2Reg<"SRL32V", PDP11srl32>;
+
+def SHL64  : PDP11ShiftW4Imm<"SHL64",  PDP11shl64>;
+def SHL64V : PDP11ShiftW4Reg<"SHL64V", PDP11shl64>;
+def SRA64  : PDP11ShiftW4Imm<"SRA64",  PDP11sra64>;
+def SRA64V : PDP11ShiftW4Reg<"SRA64V", PDP11sra64>;
+def SRL64  : PDP11ShiftW4Imm<"SRL64",  PDP11srl64>;
+def SRL64V : PDP11ShiftW4Reg<"SRL64V", PDP11srl64>;
+
+let Predicates = [HasEIS], Defs = [PSW] in
+def ASHC_PAIR_ri : PDP11CG<(outs GR32Pair:$dst),
+                           (ins GR32Pair:$src1, i16imm:$amt),
+                           "#ASHC_PAIR_ri", []>,
+                  PDP11MCRel<"ASHC"> {
+  let Constraints = "$src1 = $dst";
 }
 
 //===----------------------------------------------------------------------===//
@@ -1687,7 +1814,7 @@ def : Pat<(i16 (PDP11Wrapper tblockaddress:$src)), (MOV_ir tblockaddress:$src)>;
 // Далее по плану (PDP11-STATE.md §4):
 //   E3.8–E3.14 — полное произведение и деление командами (§8.3, E3.8/E3.9;
 //          сделано), SOB-циклы сдвигов/вращений (§8.1, E3.11; сделано),
-//          сдвиги i32/i64 (E3.12), байтовые RMW-формы
+//          сдвиги i32/i64 (§8.2, E3.12; сделано), байтовые RMW-формы
 //          в памяти и «CLR R; BISB mem,R» (§7.5 — кандидаты E4),
 //          RMW/память как операнд арифметики (§9), фолды (INC/DEC/CLR),
 //          быстрые случаи setcc §7.6 (SXT / CLR;CMP;ADC); отрицание i32/i64
