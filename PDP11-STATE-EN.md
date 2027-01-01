@@ -20,71 +20,80 @@
 > names `PDP11-STATE.md` or the target `README.md` as the file to update, the
 > `-EN` file is meant.
 >
-> Checkpoint updated: **2026-12-31 -- E3.12 DONE: THE SHIFTS i32/i64
-> (`PDP11.md` sec. 8.2) -- the chains, the SOB loops with a multiword body,
-> the EIS pair form with a constant; the libcall stays only for the no-loop
-> mode / minsize. The customer's clause of the session: "the loop at n >= 4
-> is an optional requirement -- where possible do it more efficiently" ->
-> the chain-vs-loop threshold BY SIZE (wideShiftChainMax: the chain r x (M +
-> srl) words against the loop wideShiftLoopWords + ShiftLoopSaveWords; a
-> tie -> the chain): i32 shl/sra r <= 3, srl r <= 2; i64 r <= 2 -- one
-> threshold for any CPU (the letter of sec. 8.2 "n < 4 -- repetitions"
-> holds for shl/sra i32 by the numbers). The amount n = 16q + r: the word
-> moves for q are the DAG's (zeros; the sign -- ONE "tst; sxt" of the top
-> word), the shift of the remaining M = N - q words by r: M = 1 -- the i16
-> table (LowerShift), M = 2 / 4 -- ONE target node per width
-> (PDP11ISD::SHL32/SRA32/SRL32 with 2 results, SHL64/SRA64/SRL64 with 4)
-> -> the pseudos SHL32/...32V, SHL64/...64V with the custom inserter
-> emitWideShift (a separate function next to emitShiftLoop; the E3.11 MIR
-> tests stay byte-identical), M = 3 (i64, q = 1) -- the 64 node with ONE
-> DEAD WORD (shl uses the results 0..2, sra/srl 1..3; the inserter
-> computes the chain only inside the live window). The forms: the chain
-> x r ("asl lo; rol hi" / "asr hi; ror lo" / "clc; ror hi; ror lo"; i64 --
-> 4 links) on fresh vregs; the loop = the E3.11 structure (the PHIs on
-> every carried word and the counter, "dec Rc; tst Rc; bne L" -> sob by
-> PDP11FormSOB, the fused BRCC_r zero check for a variable amount); at
-> +eis for i32 everything the chain does not take is "ashc" over the pair
-> (hi:lo) = (even:odd) -- the constant "ashc #+-r,Reven" (srl: + "bic #<
-> the top r bits>,Reven") and the register "ashc Rc,Reven" / "neg Rc; ashc
-> Rc,Reven" (REG_SEQUENCE + ASHC_PAIR_ri/ASHC_PAIR_rr + COPY:sub_lo/hi);
-> the VARIABLE srl at +eis is the LOOP (two pairs cost twice the loop
-> under register pressure); i64 has no EIS form (the spec has none). The
-> multiples of 16 stay the generic word moves; the libcall
-> __ashlsi3/__ashrsi3/__lshrsi3/__ashldi3/__ashrdi3/__lshrdi3 -- only
-> -pdp11-shift-loops=false (the chains, the EIS forms and M = 1 stay) and
-> minsize (the cost function preferShiftLibcallForSize; never shorter
-> under this ABI). The opcodes: ASHC_PAIR_ri, 12 pseudos, 6 SDNodes;
-> every Bcc_cg +1 -- 267 pins of 11 old tests + the MIR INPUT of
-> shift-sob-form.mir renumbered (e312-renum.py). Tests: NEW shift32-sob
-> .ll (42 functions), shift64-sob.ll (51) from one table (e312-table.py:
-> the IR and the simulator SPEC), the sections of i32.ll (12 functions)
-> and i64.ll (11) -- shifts, sext/zext/trunc i32 <-> i64, bswap; the OLD
-> tests updated for the 12 functions whose code changes (each had an
-> i32/i64 shift libcall before: libcalls.ll shl32..srl64 BY HAND -- the
-> loop now, the six names pinned by the no-loop RUN lines; sext-zext.ll
-> sx8_64/sx16_64, shift-const-noeis.ll sext_64, mul-pair.ll pair_pow2).
-> The regression: 1167 = 1111 PASS + 55 Unsupported + 1 XFAIL (the PASS
-> names 1109 -> 1111, exactly the two new tests), the extended run 5652
-> unchanged; the simulator 4 145 568 cases (the control and the Debug
-> build, -O0/-O2 x default/+eis), 0 mismatches; the sweep 288 runs / 96
-> round-trips; the hazard scan 0 (the E3.12 scanner: the rule (6)
-> extended with the multiword chains); the call-sequence scan 0; litfail
-> 42 cases + every selected RUN line red on the E3.11 tools; the user's
-> Debug build: PHASE1 682/682 RUN lines, PHASE2 182 of 188 byte-identical
-> + the KNOWN 6. FOUND ON THE WAY (all before or at the first probes, the
-> compiler never shipped them): the sketch chose the node by the WIDTH
-> instead of by M (i64 with q = 2 -> "invalid node: expected 5, got 3");
-> the EIS estimate of the preparation counted the loop's counter CSR but
-> not the pair's (R2:R3, +2 words) -> "ashc" from r = 4, not 3; the EIS
-> variable-srl sequence of the preparation is WRONG for n > 16 (ASHC
-> fills with the sign bit of the pair) -- its self-test "passed" only
-> because the amount type "n" of e312-seq.py resolved to e36-sim's small
-> count 0..8 (lesson 272); the SPEC of sra64_pressure was wrong (never
-> executed before: i64 was not simulable on the old tools); the amount
-> pool of the i32 variable tests must be 0..31 (n >= 32 is poison). The
-> code and the tests are in the working tree, awaiting the user's commit
-> "PDP11 E3.12" (the base is 6f915af6733e "PDP11 E3.11").
-> Done before: E3.11 COMMITTED 6f915af6733e ("PDP11 E3.11", 2026-12-29;
+> Checkpoint updated: **2027-01-01 -- E3.13 DONE: THE INDIRECT JUMPS --
+> indirectbr and the jump table (`PDP11.md` sec. 7.4/12). The table jump =
+> the spec's form «asl Rt,Ridx; jmp @.LJTI<fn>_<i>(Rt)» (mode 7, the
+> displacement is the table symbol, the fixup 16 bits -> R_PDP11_16): the
+> index x2 (the table is addressed by WORDS, mode 7 counts bytes) is put
+> by the custom inserter of the pseudo BR_JT as the tied form ASL_r on a
+> fresh vreg (a copy only when the index lives after the jump; the untied
+> SHL16 would cost an extra mov + a CSR at -O2 when the source is dead);
+> the table itself (the words of block addresses in .rodata) is printed by
+> the common AsmPrinter (no PDP11AsmPrinter change; the MC layer knew
+> «jmp @tbl(R)» since E1 -- the general "X(R) with a symbolic offset" of
+> sec. 9 is NOT needed). The forms: JMP_r «jmp @Rn» (brind by the ISD
+> pattern, the MSP430 canon), JMP_JT «jmp @tbl(Ridx)», the pseudo BR_JT
+> (usesCustomInserter); all three isBranch/isTerminator/isBarrier/
+> isIndirectBranch (BranchRelaxation / the verifier / BranchFolding) and
+> NOT in isPDP11BranchOpcode (analyzeBranch -> unanalyzable). The SDNode
+> PDP11ISD::BR_JT (chain + idx i16 + table i16); JumpTable i16 and BR_JT
+> are Custom -> LowerJumpTable (the Wrapper over TargetJumpTable) /
+> LowerBR_JT. The thresholds = the LLVM defaults (4 entries, density 10 %;
+> no target override): 3 cases and sparse sets stay the chain. The
+> opcodes BR_JT=416, JMP_JT=457, JMP_r=459 (every Bcc_cg pin unchanged).
+> THE DEFECT FOUND at the first probe (a switch i32 at -O0) and FIXED in
+> the same step: the tail of a block moved into the merge block of a
+> select diamond (E2.5 SELECT_cg, E3.5 SELCCW) could rely on an IMPLICIT
+> fall-through into the next block (the jump-table header: the DAG builder
+> emits no BR into the table block; `visitUncondBr` at -O1+), but the
+> diamond's layout is "thisMBB -> ... -> merge -> the other arm": the
+> merge fell into the arm -> the MachineVerifier after ISel at -O1/-O2
+> (LATENT ON HEAD, reproduced with the E3.12 tools), at -O0 with a table
+> i32/i64 WRONG CODE (every in-range value -> the default). The fix:
+> makeFallthroughExplicit (a BR_cg to the fall-through successor after
+> analyzeBranch of the moved tail) in both diamond inserters; the -O0 old
+> tests unchanged, at -O1+ the same branch BranchFolder inserted before
+> (the latent shape is even 2 words shorter now). Tests: NEW jumptable.ll
+> (25 functions from one table e313-table.py: the chain as the threshold
+> control, the tables 0..3 / 0..7 / base 10 / a hole / the default
+> unreachable / the index live / i8 / i32 / i64 / two tables / a case
+> range / the default = a case / 8 identical blocks / inside a loop /
+> under pressure / a far default (the relaxed range check) / minsize;
+> indirectbr: a constant, a phi of addresses, through a global, a 3-state
+> threaded block, a computed-goto loop; the regression of the diamond fix
+> sel_fall16/sel_fall32; CHECK/OPT/EIS/OBJ for all, RELOC (the tables as
+> .rela.rodata), MIR, MIR0 (jt_i32 at -O0: the explicit BR_cg), EXP; RUN
+> 20); switch.ll -- the header; unsupported.ll -- the JT/BRIND items
+> removed (-2 RUN lines). The regression: 1168 = 1112 PASS + 55
+> Unsupported + 1 XFAIL (the PASS names 1111 -> 1112, exactly the new
+> test), the extended run 5652 unchanged; the simulator: the self-test (6
+> naked functions: the hand-written sequence + a .word table in .rodata)
+> on the E3.12 tools 12 138 x {-O0,-O2}, 0 mismatches; the test 46 681
+> cases x {-O0,-O2} x {default,+eis} = 186 724, 0 mismatches (the first
+> run: 4 defects of the test's OWN IR/SPEC -- a hole numbered by order,
+> an unreachable default fed out of the range, a do-while reference, a
+> missing counter increment -- none of the compiler); the sweep 294/294
+> runs, 98/98 round-trips; the hazard scan 294/294 runs, 0 hazards (the
+> controls 30 + 30 + 30); the call-sequence scan 0/0 (588 runs, 11 460
+> functions, 1732 sequences); the asm of the old tests against the E3.12
+> replay stand: 188 of 188 identical; litfail 19 cases + every selected
+> RUN line red on the E3.12 tools (14/14); the user's Debug build: PHASE1
+> 700/700 RUN lines, PHASE2 186 of 192 + the KNOWN 6, the direct compiles
+> 32 of 32, the build 40 steps / 0 warnings; the simulator on it 186 724
+> cases, 0 mismatches. FOUND ON THE WAY (all at the first probes;
+> the compiler never shipped them): the diamond fall-through (above);
+> tjumptable is an SDNode leaf, not an operand class (the MI operand is
+> i16imm:$jt bound to tjumptable:$jt in the pattern -- the ARM canon); a
+> chain of constant adds folds in the DAG even at -O0 (a "big block" probe
+> must use stores); `git checkout -- <file>` under core.autocrlf=true
+> re-creates the LF working copies with CRLF -> the patcher writes the
+> DECLARED EOL; the "682 = 681 + 1 RUN lines" of the E3.12 record was a
+> miscount (683 by git show; lesson 275 again). The code and the tests
+> are in the working tree, awaiting the user's commit "PDP11 E3.13" (the
+> base is 25218a34acad "PDP11 E3.12").
+> Done before: E3.12 COMMITTED 25218a34acad ("PDP11 E3.12", 2026-12-31;
+> results -- sec. 3.25),
+> E3.11 COMMITTED 6f915af6733e ("PDP11 E3.11", 2026-12-29;
 > results -- sec. 3.24),
 > E3.9b COMMITTED d0f7f6b3cf6d ("PDP11 E3.9b", 2026-12-25;
 > results -- sec. 3.22), E3.9 COMMITTED fb953625a051 ("PDP11 E3.9", 2026-12-25;
@@ -102,7 +111,7 @@
 > E3.2 -- a32153213dd8, E3.1 -- 47bbdb45fbf2, STAGE E2 -- 88a2c92d6110, the
 > English working documents -- 04572b6c8ae2; the next step -- only on the
 > user's explicit instruction (the plan: E3.13, the indirect jumps:
-> brind and the jump table; the residual of sec. 3.25).**
+> the plan: E3.14, the finalization of E3).**
 >
 > State: closed are E0 (architecture registration), E1 (MC layer) and E2
 > (minimal CodeGen: i16, calls, frame, load/store, branching -- both llc
@@ -160,15 +169,19 @@
 > libcall only for -pdp11-shift-loops=false / minsize; the nodes
 > SHL32/.../SRL64 -> 12 pseudos, the form ASHC_PAIR_ri; every Bcc_cg
 > +1 -- 267 pins renumbered);
-> CodeGen/PDP11 -- 54 tests (53 .ll + 1 .mir), 682 RUN lines;
-> regression over the 9 standard paths -- 1167 tests, 0 failures; the
+> E3.13 -- the indirect jumps (indirectbr: «jmp @Rn»; the jump table of
+> the dense switch: «asl; jmp @.LJTI<fn>_<i>(R)» in .rodata, the table
+> printed by the common AsmPrinter; the LLVM thresholds; the latent
+> fall-through defect of the select diamonds found and fixed);
+> CodeGen/PDP11 -- 55 tests (54 .ll + 1 .mir), 701 RUN lines;
+> regression over the 9 standard paths -- 1168 tests, 0 failures; the
 > extended run -- 5652, 0 failures. What has been built and how it is
 > arranged -- sec. 3 (E3.1 -- sec. 3.8, E3.2 -- sec. 3.9, E3.3 -- sec. 3.10,
 > the E2.5 fix -- sec. 3.11, the fix of defect (a) -- sec. 3.12, the fix of
 > defect (b) -- sec. 3.13, the fix of defect (c) -- sec. 3.15, E3.4 -- sec.
 > 3.16, E3.5 -- sec. 3.17, E3.6 -- sec. 3.18, E3.7 -- sec. 3.19, E3.8 -- sec.
 > 3.20, E3.9b -- sec. 3.22, E3.10 -- sec. 3.23, E3.11 -- sec. 3.24,
-> E3.12 -- sec. 3.25);
+> E3.12 -- sec. 3.25, E3.13 -- sec. 3.26);
 > the E3 plan with steps and pitfalls -- sec. 4 (status and deviations -- at
 > the beginning of the corresponding step); API lessons -- since 2026-12-23
 > in the SEPARATE file `PDP11-LESSONS-EN.md` (the former sec. 5; items
@@ -177,7 +190,7 @@
 > -- the preparation and the fix of defect (c), 142-150 -- E3.4, 151-159 -- E3.5,
 > 160-176 -- E3.6, 177-194 -- E3.7, 195-214 -- E3.8, 215-228 -- E3.9,
 > 229-238 -- E3.9b, 239-252 -- E3.10, 253-268 -- E3.11, 269-281 --
-> E3.12);
+> E3.12, 282-289 -- E3.13);
 > environment and scripts --
 > sec. 1 and sec. 6 (the control build was rebuilt on R: after the F:
 > crash, and repaired on 2026-12-23 after the TEMP cleanup of Windows). The
@@ -282,7 +295,12 @@ after the F: crash)
   FileCheck/not/split-file/count, llvm-{readobj,readelf,objdump,nm,size,objcopy,
   strip,ar,dwarfdump,symbolizer}, obj2yaml/yaml2obj
 
-**Mandatory regression for every step -- 9 standard paths** (at E3.12:
+**Mandatory regression for every step -- 9 standard paths** (at E3.13:
+1168 tests = 1112 PASS + 55 Unsupported + 1 XFAIL (E3.13 adds one
+CodeGen FILE +20 RUN lines and removes two from `unsupported.ll` --
+683 -> 701 RUN lines of CodeGen/PDP11: 700 in the 54 .ll tests + 1 in
+the .mir test; the "682 = 681 + 1" of the E3.12 entry was a miscount by
+one -- 683 by `git show`); at E3.12:
 1167 tests = 1111 PASS + 55 Unsupported + 1 XFAIL (E3.12 adds two
 CodeGen FILES +48 RUN lines -- 634 -> 682 RUN lines of CodeGen/PDP11:
 681 in the 53 .ll tests + 1 in the .mir test; the "635" of the E3.11
@@ -318,7 +336,7 @@ fix: 1142 = 1086 + 55 + 1; at E3.3 it was 1141 =
 way; Unsupported/XFAIL
 are target-independent, the pre-existing ones;
 the list of Unsupported by name is in the log with `--show-unsupported`, the
-baseline is `R:\etc\temp\opencode\e312.log` (the previous one -- `e311.log`;
+baseline is `R:\etc\temp\opencode\e313.log` (the previous one -- `e312.log`;
 name comparison --
 `e33-regcmp.ps1 -Base <baseline> -Now <log>` -- its "unsupported names"
 line works, its "pass lines" part is a no-op that ends with a harmless
@@ -327,12 +345,12 @@ line works, its "pass lines" part is a no-op that ends with a harmless
 summary; THE NAMES of the PASSING tests -- since E3.9b:
 `powershell -File R:\etc\temp\opencode\e39\e39-regv.ps1 -Tag <t> -Base
 <the -v base log of the previous step>` (a second run of the 9 paths with
-lit -v; the -sv logs carry no per-test lines -- lesson 191; the E3.12
-base is `R:\etc\temp\opencode\e311v.log`, 1109 names): PASS names
-1109 -> 1111, differences = exactly the two new tests, "REGV: OK");
+lit -v; the -sv logs carry no per-test lines -- lesson 191; the E3.13
+base is `R:\etc\temp\opencode\e312v.log`, 1111 names): PASS names
+1111 -> 1112, differences = exactly the one new test, "REGV: OK");
 the extended run -- `fixa-ext.ps1 -Tag <t>` (the paths:
-`e31-ext-paths.txt`; at E3.12, at E3.11, at E3.10, at E3.9b and at E3.9:
-5652 = 5634 + 3 + 15, UNCHANGED);
+`e31-ext-paths.txt`; at E3.13, at E3.12, at E3.11, at E3.10, at E3.9b and
+at E3.9: 5652 = 5634 + 3 + 15, UNCHANGED);
 the 9-path run itself -- `powershell -File R:\etc\temp\opencode\e32-reg9.ps1 -Tag
 <log name> -Base <baseline>`):
 ```powershell
@@ -363,7 +381,8 @@ unstable -- run it separately. `TargetParserTests` (TripleTest 29/29) -- only
 when Triple is edited. Before fixating a step -- a sweep of all positive
 CodeGen/PDP11 tests with the verifier at -O0/-O1/-O2 x both pipelines + the
 "double syntax check" at -O2:
-`powershell -File R:\etc\temp\opencode\e31-sweep.ps1` (at E3.12:
+`powershell -File R:\etc\temp\opencode\e31-sweep.ps1` (at E3.13:
+294/294 runs, 98/98 round-trips; at E3.12:
 288/288 runs, 96/96 round-trips; at E3.11:
 276/276 runs, 92/92 round-trips; at E3.10:
 258/258 runs, 86/86 round-trips; at E3.9b: 240/240 runs, 80/80 round-trips; at E3.9: 234/234 runs, 78/78 round-trips; at E3.7: 216/216
@@ -391,6 +410,7 @@ counter written only by a reload and the single dec; a backward bne
 without a dec of the tested register is an ordinary IR loop; the
 negative controls `e311\probe\hazardctl`, `hazardctl2` and
 `e312\probe\hazardctl3` catch exactly the 5 + 5 + 5 deliberate breaks):
+at E3.13 -- 294/294 runs, 0 hazards;
 at E3.12 -- 288/288 runs, 0 hazards; at E3.11 -- 276/276 runs, 0
 hazards; at E3.10 -- 258/258 runs, 0 hazards; the base
 scanner `e33-scan-hazard-all.ps1`: at E3.7, E3.6 and E3.5 -- 216/216,
@@ -410,7 +430,9 @@ runs, 9132 functions, 268 frames, 2200 sequences, 0/0; at E3.11: 552 llc
 runs, 9768 functions, 268 frames, 1800 sequences, 0/0 (fewer call
 sequences: the shift libcalls became loops); at E3.12: 576 llc runs,
 11160 functions, 268 frames, 1728 sequences, 0/0 (the i32/i64 shift
-libcalls became code); the E3.9 tools:
+libcalls became code);
+at E3.13: 588 llc runs, 11460 functions, 268 frames, 1732 sequences, 0/0;
+the E3.9 tools:
 12 and 4 -- mul-eis.ll mul_vla, mul-pair.ll pair_vla).
 
 **RUN-line template for a CodeGen test** (mandatory since E2.7: both pipelines
@@ -3089,6 +3111,171 @@ user's commit "PDP11 E3.9").
   general HardwareLoops-like formation of SOB for ordinary counted
   loops -- E9 (sec. 12).
 
+### 3.26 Results of E3.13 -- the indirect jumps: indirectbr and the jump table (the table form of the spec, the diamond fall-through fix)
+
+- **What is built.** `PDP11.md` sec. 7.4/12: a `switch` with a dense
+  cluster (the LLVM defaults: >= 4 cases, density 10 % -- no target
+  override; 3 cases and sparse sets stay the chain of CMP/Bcc, as
+  `switch.ll` pins) is a TABLE of block addresses (`.rodata`, words,
+  printed by the common `AsmPrinter::emitJumpTableInfo` after `.size`; the
+  label `.LJTI<fn>_<i>`, built identically by `MachineFunction::getJTISymbol`
+  and `PDP11MCInstLower::GetJumpTableSymbol`) and the jump through it in the
+  spec's form: «cmp #(N-1), Rx; bcs default; asl Rt,Rx; jmp @.LJTI<fn>_<i>
+  (Rt)» -- the range check is the usual fused BRCC_ir (CMP computes src -
+  dst on the PDP-11, so `bcs` = "x > N-1"; no check when the default is
+  unreachable; the base b != 0 gives «sub #b» first), the index x2 because
+  the table is addressed by WORDS and mode 7 counts bytes, the displacement
+  = the table symbol (the fixup 16 bits -> `R_PDP11_16`, non-PIC). The
+  table address is NOT materialized into a register (3 words against 4 of
+  «mov #tbl,R; add Ridx,R; jmp @R» -- that form is the PIC fallback, E7);
+  the general "X(R) with a symbolic offset" of sec. 9 is not needed: the MC
+  layer could do «jmp @tbl(R)» since E1 -- only the CodeGen form JMP_JT is
+  new. `indirectbr`: the address of a block is `blockaddress` -> Wrapper ->
+  MOV_ir «#sym» (E2.4), the jump «jmp @Rn» (mode 1; NOT mode 0 -- sec. 1.4
+  item 3); at -O1+ a constant block address is folded by the DAG builder
+  into a direct br (ibr_const).
+  - **The forms.** `JMP_r` «jmp @Rn» (the ISD pattern `[(brind GR16Alloc:
+    $dst)]` -- no target node, no Custom action: the MSP430 canon),
+    `JMP_JT` «jmp @tbl(Ridx)» (no pattern; built by the inserter), the
+    pseudo `BR_JT` (usesCustomInserter; the pattern of the new SDNode
+    `PDP11ISD::BR_JT` = chain + idx i16 + Wrapper(TargetJumpTable) i16).
+    All three: isBranch/isTerminator/isBarrier/isIndirectBranch --
+    MANDATORY: `isUnconditionalBranch()` = branch && barrier &&
+    !indirect, BranchRelaxation asks `getBranchDestBlock` only of
+    conditional/unconditional branches, the MachineVerifier wants the flag
+    on a branch without an MBB operand, BranchFolding/TailDuplicator skip
+    such blocks; they are NOT in `isPDP11BranchOpcode`: analyzeBranch
+    answers "unanalyzable" through `isUnpredicatedTerminator`.
+  - **The index x2 by the inserter, not by the DAG (D2).** `emitJumpTable`:
+    `%t = ASL_r %idx; JMP_JT %t, %jump-table.N` -- the tied two-address
+    form on a FRESH vreg: TwoAddressInstructionPass puts the copy
+    («mov Rt,Ridx») only when the index lives after the jump (jt_live),
+    otherwise «asl Rx» on the index itself. The untied pseudo SHL16 would
+    give an extra mov + a CSR push at -O2 where the source is dead (the
+    preparation's probe `scale.ll`: 5 words against 3) -- a quality note
+    for sec. 4.5 (a candidate E4: the untied SHL16 in general).
+  - **The actions.** JumpTable i16 = Custom -> `LowerJumpTable` = Wrapper
+    over TargetJumpTable (the letter of sec. 7.4 and the MSP430 canon);
+    BR_JT Other = Custom -> `LowerBR_JT` -> the node PDP11ISD::BR_JT ->
+    the pseudo. The Wrapper consumers for a table (the pattern
+    `MOV_ir tjumptable`, the JT case of MatchWrapper/SelectAddr) are NOT
+    added: unreachable while the table address is not materialized (they
+    come with the PIC form, E7).
+  - **Sizes / lowering.** `getInstSizeInBytes`: JMP_r 2, JMP_JT 4 (the
+    displacement word); BR_JT never reaches the size queries (expanded at
+    FinalizeISel). `PDP11MCInstLower`: JMP_r -> AM_IR (mode 1) with the
+    ext word 0; JMP_JT -> AM_IXD (mode 7) with LowerExt of the JTI
+    operand (the existing `GetJumpTableSymbol`).
+- **THE DEFECT FOUND AND FIXED (the first probe: a switch i32 at -O0).**
+  The range check of an i32/i64 switch at -O0 is the VALUE diamond of
+  E3.5 (the setcc materialized 0/1, then BRCC_r on it); the tail of the
+  header block -- the BRCC and the fall-through INTO THE TABLE BLOCK --
+  moved into the merge block of the diamond, whose layout is "thisMBB ->
+  chain -> Outcome -> merge -> Other" (and for the i16 SELECT_cg diamond
+  "thisMBB -> copyF -> merge -> copyT"): the merge block fell into
+  Other/copyT («br merge» -- a loop back, the default taken for every
+  in-range value). The root: `SelectionDAGBuilder::visitJumpTableHeader`
+  emits NO branch into the table block when it is the next block in the
+  layout (`JT.MBB == NextBlock(SwitchBB)`) -- the header relies on an
+  implicit fall-through; `visitUncondBr` does the same at -O1+ for a `br`
+  to the next block. LATENT ON HEAD (reproduced with the preserved E3.12
+  tools): any select/setcc VALUE in a block ending with an unconditional
+  br to the next block -> the MachineVerifier "MBB has unexpected
+  successors" after ISel at -O1/-O2 (BranchFolder repaired the final
+  code); at -O0 the IR always carries an explicit BR, so only the table
+  header was exposed -- there it was WRONG CODE. The fix (target code
+  only): the static `makeFallthroughExplicit(MBB, TII, dl)` -- after the
+  tail moved to the merge block, `analyzeBranch`: no branch -> BR_cg to
+    the single successor; only a conditional -> BR_cg to the OTHER
+    successor; skipped when the fall-through block is already the layout
+    successor; called from `emitWideSelectChain` (E3.5) and the i16
+    SELECT_cg diamond (E2.5). The effect: the -O0 old tests byte-identical
+    (the IR tails carry an explicit BR there); at -O1+ the explicit BR
+    appears at FinalizeISel instead of BranchFolder's repair -- every old
+    test identical against the E3.12 replay stand; the latent shape is 2
+    words SHORTER now (15 against 17: the store is not duplicated by tail
+    merging). Also the duplicated doc comment of `emitWideSelectChain`
+  collapsed.
+- **The deviations from the sketch (sec. 4.3).** (D1) the table form of
+  the spec, no materialization of the table address (the sketch's OR);
+  (D2) the index x2 by the inserter through the tied ASL_r, not by
+  shl/add in the DAG; (D3) brind by the ISD pattern of JMP_r, no Custom
+  action (the sketch's "BRIND -> Custom" is unnecessary); (D4) JumpTable
+  -> Wrapper (the letter of sec. 7.4) but WITHOUT the Wrapper consumers
+  of the sketch -- unreachable under D1; (D5) the table is printed by the
+  common AsmPrinter -- no PDP11AsmPrinter / getJumpTableSize (the sketch
+  cited the MSP430 canon); (D6) the thresholds = the LLVM defaults (the
+  sketch was silent); (D7) the general "X(R) with a symbolic offset" is
+  not needed (the MC layer has it since E1); (D8) the opcode pins of the
+  MIR tests do not move (BR_JT=416 before BR_cg, JMP_JT=457, JMP_r=459)
+  -- no renumbering.
+- **The tests.** NEW `jumptable.ll` (25 functions from ONE table
+  `e313-table.py`: the IR by `e313-mkstage.py`, the simulator SPEC by
+  `e313-sim.py`, the checks from the real dumps by `e313-mktest.py
+  --tree`): jt3_chain (the threshold control: a chain), jt4 (the minimum
+  table), jt8, jt_base10 («add #-12»), jt_hole (the default block is an
+  entry), jt_unreach (no range check), jt_live (the copy before asl),
+  jt_i8 / jt_i32 / jt_i64 (the index = the low word; the range check =
+  the wide chain of E3.4 at -O2, the value diamond at -O0 -- the shape
+  that found the defect), jt_two (.LJTI<n>_0/_1), jt_range (a case range
+  [4..7] -> one block), jt_defcase, jt_sameblk (8 DISTINCT blocks with
+  identical bodies -- a shared block would collapse at -O1+),
+  jt_loop (inside a counted loop), jt_press (4 arguments live across),
+  jt_far (48 stores between: the range check is RELAXED at -O0
+  «bcc .LBB; jmp .LBB» -- BranchRelaxation with an indirect branch in the
+  function), jt_minsize; indirectbr: ibr_const (folded at -O2), ibr_sel
+  (a phi of two addresses), ibr_glob (through a global), ibr_state (a
+  3-state threaded block), ibr_loop (a computed-goto loop); the
+  regression of the diamond fix: sel_fall16 / sel_fall32 (a select/setcc
+  VALUE + an unconditional br to the next block: green at -O0/-O2 with
+  the verifier in every RUN). CHECK/OPT/EIS (+eis = the same form) /
+  OBJ (the bytes, «jmp @0(R0)» + `R_PDP11_16 .rodata`) for all; RELOC =
+  one block for the whole file (llvm-readobj: .rela.rodata -> .text +
+  addend, 133 entries); MIR (-O2, the CFG form: ASL_r + JMP_JT
+  %jump-table.N, the block's successors) for 12 functions; MIR0 (-O0,
+  jt_i32: the explicit BR_cg after the BRCC in the merge block); EXP
+  (after pdp11-expand-brcc: CMP_ir + BCS_cg, JMP_JT alive) for jt4 /
+  jt_i32; the double syntax check + RELOC again on the assembled object;
+  RUN 20. The block-address labels .LtmpN are CAPTURED ([[T0:.Ltmp[0-9]+]]
+  -- their numbers depend on the whole file). The OLD tests: switch.ll --
+  the header only; unsupported.ll -- the JT/BRIND RUN lines, CHECK lines
+  and both sections removed (the header item: made at E3.13). No MIR
+  renumbering.
+- **The numbers.** The regression 1168 = 1112 + 55 + 1 (the names +1);
+  the extended run 5652 unchanged; the simulator: the self-test (6 naked
+  functions: «asl; jmp @tbl(R)» + a .word table in .rodata, a table at a
+  non-zero .rodata offset, a copy of the index, jmp @Rn, a hole) 12 138
+  cases x {-O0,-O2} on the E3.12 tools AND on the new ones, 0
+  mismatches; the test 46 681 cases x 4 = 186 724, 0 mismatches; the
+  user's Debug build 186 724, 0 mismatches; litfail: 19 cases, every
+  deliberate fragment fails by its own directive; on the E3.12 tools
+  every selected RUN line is red (14 prefix checks); the sweep 294/294
+  runs, 98/98 round-trips; the hazards 294/294 runs, 0 (the E3.12
+  scanner, no new rule; the negative controls 30 + 30 + 30); the
+  call-sequence scan 0/0 (588 llc runs, 11 460 functions, 268 frames,
+  1732 sequences); the asm of the old tests against the E3.12 replay
+  stand: 188 of 188 variants identical; the user's Debug build: PHASE1
+  700/700 RUN lines (54 .ll tests), PHASE2 186 of 192 + the known 6 (call
+  x2, mul-eis x2, mul-noeis x2 at -O2; the new test byte-identical), the
+  direct compiles of the new test 32 of 32 identical, the build 40 steps,
+  0 warnings. RUN lines of
+  CodeGen/PDP11: 701 = 700 in the 54 .ll tests + 1 in the .mir test (at
+  HEAD 683 by git show -- the "682 = 681 + 1" of the E3.12 record was a
+  miscount by one; + 20 - 2).
+- **The residual (recorded, not implemented).** The table address is
+  never materialized (the PIC form «mov #tbl,R; add Ridx,R; jmp @R» --
+  E7, with the Wrapper consumers for a table); the thresholds are the
+  LLVM defaults (a target override is one `setMinimumJumpTableEntries`
+  away if the user wants another policy); the i32/i64 switch at -O0 goes
+  through the value diamond of E3.5 (correct; the chain of E3.4 would be
+  shorter -- the -O0 shape of `lowerWideBrcond` does not catch the
+  range check because the builder's setcc is consumed by the i1
+  promotion first -- a candidate E4); the untied SHL16 pseudo can cost
+  an extra mov + a CSR where the source is dead (a candidate E4, the
+  preparation's probe `scale.ll`); jump tables for `minsize`/`optsize`
+  follow the LLVM defaults (the density is not raised -- a question for
+  the user); bit-test lowering of sparse switches (BTST) -- E4 (sec. 9).
+
 ---
 
 ## 4. E3 STAGE PLAN
@@ -3939,6 +4126,20 @@ at the step, the fixation in sec. 20).
   according to the rules of sec. 8.1.
 
 #### E3.13 - Indirect jumps: indirectbr and the jump table [M]
+**DONE 2027-01-01 (sec. 3.26; the base 25218a34acad). The deviations from
+the sketch: the table jump is the spec's form «asl; jmp @tbl(R)» -- the
+table address is NOT materialized (the PIC fallback -- E7); the index x2
+is put by the custom inserter of the pseudo BR_JT (the tied ASL_r on a
+fresh vreg), not by shl/add of the DAG; brind is the ISD pattern of JMP_r
+(no Custom action); JumpTable -> Wrapper without the Wrapper consumers of
+a table (unreachable while the address is not materialized); the table is
+printed by the common AsmPrinter (no PDP11AsmPrinter / getJumpTableSize);
+the thresholds = the LLVM defaults; the general "X(R) with a symbolic
+offset" is NOT needed (the MC layer has it since E1); the opcode pins of
+the MIR tests do not move. FOUND AND FIXED in the step: the implicit
+fall-through of the block tail moved into the merge block of a select
+diamond (E2.5/E3.5) -- a wrong code at -O0 with a table i32/i64, the
+MachineVerifier after ISel at -O1+ on HEAD (sec. 3.26; lesson 283).**
 **Follow-up work:** `brind` -> `JMP (R)`; `switch` -> a table of address words
 + `JMP @tbl(R)` (spec sec. 7.4: BR_JT; sec. 12). By the user's decision the
 step can be moved to the beginning of E4 -- the E3 criterion ("tests by
@@ -4100,6 +4301,7 @@ ROTL/ROTR i16 are Custom and lowered by the table of sec. 8.1; the test
  the generic decomposition | a small follow-up step (the table of sec.
  8.1 carries the customer's `"СОГЛАСОВАНО"` -- the user's decision); E4 (the
  rotations) | sec. 3.25 |
+| **From E3.13 (sec. 3.26):** the table address is never materialized (the PIC form «mov #tbl,R; add Ridx,R; jmp @R» + the Wrapper consumers for a table -- E7); the jump-table thresholds are the LLVM defaults (4 entries, density 10 %; a target override is one call away -- the user's decision); the untied SHL16 pseudo can cost an extra mov + a CSR at -O2 where the source is dead (the preparation's probe `scale.ll`: 5 words against 3 for `add R,R`) -- the table jump avoids it by its own tied ASL_r; the i32/i64 switch at -O0 goes through the value diamond of E3.5 (correct, longer than the E3.4 chain: the builder's setcc is consumed by the i1 promotion before `lowerWideBrcond` can take it); bit-test lowering of sparse switches (BTST) | the table form of the spec / the LLVM defaults / the diamond at -O0 | E4 (candidates; the thresholds -- the user's decision); E7 (PIC) | sec. 3.26, sec. 7.4, sec. 9 |
 
 ### 4.6 History of the E1 and E2 plans (closed; details -- PDP11.md sec. 20 and git)
 
@@ -4666,6 +4868,42 @@ into account in sec. 3.7 and sec. 5):
       llvm-objdump): the --old side; `e312-fixstate.py` (the fixation)
       + `e312-fixacheck.cmd` + `e312-backup.ps1`. LESSONS of the step:
       269-281.
+     - E3.13 (2026-12-31/01-01; the directory `R:\etc\temp\opencode\e313\`):
+       `e313-plan.md` (the preparation record: the facts P1-P8, the design
+       D1-D8, the exact edits, the tests, the simulator, V0-V8, the risks
+       R1-R8) and `e313-progress.md` (the operational journal: V0-V7 of the
+       implementation, the defect of the diamond fall-through and its fix);
+       `e313-apply.py` -- THE SOURCE OF TRUTH of the 9 file edits (7
+       sources + switch.ll + unsupported.ll, +237/-70; ANCHOR-EXACT texts,
+       every anchor once; the DECLARED EOL per file -- CRLF_FILES;
+       `--dir <copy>` for a dry run) + `e313-reapply.ps1` (git checkout of
+       the 9 files + the patcher + the build -- after every fix of the
+       patcher); `e313-enum.py` / `e313-enumcmp.py` (the opcode enum from
+       the build's GenInstrInfo.inc: BR_JT=416, JMP_JT=457, JMP_r=459);
+       `e313-probe.py` (the V2 probes: the P2 shapes + `probe\risk\*`
+       x -O0/-O2 x both pipelines with the verifier -> `probe\probe-v2.txt`)
+       + `e313-probe-jt.py` / `e313-probe-ms.py` (the preparation's P2);
+       `e313-tdcheck.py` (the private TableGen run of the preparation);
+       `e313-table.py` -- THE TABLE of the 25 test functions (the IR + the
+       simulator SPEC; the index type "i", the restricted "r" 0..7 for
+       the unreachable default) + `e313-mkstage.py` (the stage source with
+       the Russian header) + `e313-mktest.py --tree` (the new test from the
+       real dumps: CHECK/OPT/EIS/OBJ/RELOC/MIR/MIR0/EXP, the .LtmpN
+       captures; writes into the tree ONLY with --tree) +
+       `e313-runrun.py` (the RUN lines of a rehearsal file outside lit;
+       the diff emulated) + `e313-mkselftest.py` (6 naked functions with
+       a .word table in .rodata) + `e313-sim.py` (a layer over e312-sim.py:
+       the relocations of the new forms resolved into the listing, the
+       .rodata image + .rela.rodata at ROBASE 0x6000, jmp @Rn / jmp @d(Rn)
+       = the effective address, the mode 7 in locate; --old / --bin /
+       --feat) + `e313-simall.py` (N files x 4 configurations -> a log) +
+       `e313-litfail.py [--old]` (19 cases; the E3.12 tools: 14/14 red) +
+       `e313-regall.ps1` (V5d-h; its log `e313-regall.log`) +
+       `e313-userdirect.py` (the direct compiles on the user's build) +
+       `e313-fixacheck.cmd`; `e313\ctl312\bin\` -- THE PRESERVED E3.12
+       TOOLS (llc, llvm-mc, llvm-objdump, llvm-readobj, FileCheck): the
+       --old side; `e313-fixstate.py` (the fixation) + `e313-backup.ps1`.
+       LESSONS of the step: 282-289.
 - **Verification of the user's build** (Debug + assertions, clang64, shared
   libraries): `llc -version` -> pdp11; replay of the RUN lines with its
   binaries by the stand above; byte-for-byte agreement with the control
@@ -4692,7 +4930,13 @@ into account in sec. 3.7 and sec. 5):
   the build: 17 steps + 2 after a comment-only fix, 0 warnings, 0
   errors; "both refuse" 8, the same known 8 of E3.9 -- call x2, mul-eis
   x2, mul-noeis x2, mul-pair x2 at -O2; vla-call.ll (4 variants) and the
-  changed sel_vla are byte-identical between the builds), at E3.12 --
+  changed sel_vla are byte-identical between the builds), at E3.13 --
+  186 of 192 (RUN lines -- 700/700, 54 .ll tests; the build: 40 steps,
+  0 warnings, 0 errors -- after deleting the 25 Target\PDP11 .obj,
+  lesson 193; "both refuse" 8; the differences 6 -- the known 6; the
+  new test byte-identical; the direct compiles of the new test 32 of 32
+  identical; the simulator on this build 186 724 cases, 0 mismatches),
+  at E3.12 --
   182 of 188 (RUN lines -- 682/682, 53 .ll tests; the build: 53 steps,
   0 warnings, 0 errors -- after deleting the 25 Target\PDP11 .obj,
   lesson 193; "both refuse" 8; the differences 6 -- the known 6; the

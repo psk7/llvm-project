@@ -19,6 +19,10 @@
 //     значений, E3.5);
 //   * адреса — PDP11ISD::Wrapper (§7.4, паттерны MOV_ir «#sym» +
 //     SelectAddr в режимы 37/6);
+//   * косвенные переходы (E3.13, §7.4/§12): brind → JMP_r по паттерну ISD
+//     (действия легализации не требует); BR_JT и JumpTable i16 — Custom →
+//     узел PDP11ISD::BR_JT (индекс + Wrapper над таблицей) → псевдо BR_JT
+//     → emitJumpTable («asl; jmp @tbl(R)»); таблицу печатает AsmPrinter.
 //   * load/store i16 — паттерны MOV_rm/mr/im + спиллы MOV_mr/rm.
 //   * ветвления (E2.5, §12/§7.6; фикс дефекта E2.5): BRCOND → Expand
 //     (генерик строит BR_CC из setcc), BR_CC i16 → Custom → EmitCMP
@@ -118,6 +122,9 @@ public:
   ///   * GlobalAddress/ExternalSymbol/BlockAddress — продюсеры
   ///     PDP11ISD::Wrapper (материал «#sym» — MOV_ir; сворачивание в
   ///     режимы адресации — SelectAddr);
+  ///   * JumpTable (E3.13) — тот же Wrapper над таблицей переходов
+  ///     (LowerJumpTable; потребитель один — BR_JT); BR_JT — узел
+  ///     PDP11ISD::BR_JT → псевдо BR_JT (LowerBR_JT);
   ///   * BR_CC/SETCC/SELECT_CC i16 — сравнения (E2.5): EmitCMP → TargetCC,
   ///     ветви/селект — целевые узлы с операндами сравнения
   ///     (BRCC_*/SELECT_cg_*);
@@ -186,6 +193,14 @@ public:
   SDValue LowerGlobalAddress(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerExternalSymbol(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerBlockAddress(SDValue Op, SelectionDAG &DAG) const;
+  /// Таблица переходов и переход по ней (E3.13, §7.4/§12): JumpTable i16 —
+  /// TargetJumpTable → Wrapper (как адреса выше); BR_JT — узел
+  /// PDP11ISD::BR_JT (цепочка, индекс i16, Wrapper таблицы) → псевдо
+  /// BR_JT. Индекс — значение switch минус нижняя граница (диапазон
+  /// проверен ветвью на default либо default недостижим); байтовое
+  /// смещение (×2) строит вставка emitJumpTable.
+  SDValue LowerJumpTable(SDValue Op, SelectionDAG &DAG) const;
+  SDValue LowerBR_JT(SDValue Op, SelectionDAG &DAG) const;
 
   /// Ветвления/сравнения (E2.5, §12/§7.6; фикс дефекта E2.5): EmitCMP
   /// сворачивает константу в источник и возвращает TargetCC — опкод Bcc_cg
@@ -319,6 +334,11 @@ public:
   ///     COPY:sub_lo/sub_hi), иначе цикл SOB с телом из цепочки (та же
   ///     структура, что emitShiftLoop: PHI на каждое переносимое слово и
   ///     счётчик, «dec; tst; bne», возвращает exit).
+  ///   * BR_JT → emitJumpTable (E3.13, §7.4/§12): «asl Rt,Ridx; jmp
+  ///     @tbl(Rt)» — индекс ×2 двухадресной формой ASL_r на свежем vreg
+  ///     (копию ставит TwoAddressInstructionPass, только если индекс жив
+  ///     после перехода), затем JMP_JT (режим 7, символ таблицы
+  ///     .LJTI<fn>_<i>); новых блоков нет.
   MachineBasicBlock *EmitInstrWithCustomInserter(MachineInstr &MI,
                                                  MachineBasicBlock *BB) const override;
 

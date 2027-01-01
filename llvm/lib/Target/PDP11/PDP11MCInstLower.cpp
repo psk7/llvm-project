@@ -38,6 +38,10 @@
 //   * ветвь цикла сдвига (E3.11): SOB_cg → канонический SOB «sob Rc,метка» —
 //     счётчик (операнд 0, связанный def; после регаллокации это тот же
 //     физический регистр, что $src) и символ блока-цели (операнд 2).
+//   * косвенные переходы (E3.13): JMP_r → «jmp @Rn» (режим 1 — регистр-
+//     указатель; НЕ режим 0, §1.4 п.3); JMP_JT → «jmp @tbl(Ridx)» (режим 7,
+//     доп. слово — символ таблицы .LJTI<fn>_<i>, релокация 16 бит — как
+//     #sym); форму строит emitJumpTable, таблицу печатает AsmPrinter.
 //
 // Символьный операнд #sym уходит НЕ-PCRel релокацией (канон E1: fixup
 // 16 бит на секцию) — см. журнал §20 о выборе режима 27 против 67.
@@ -311,6 +315,18 @@ void PDP11MCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
     AppendGenOp(PDP11::AM_Rel, MCRegister(PDP11::R7),
                 MCOperand::createExpr(MCSymbolRefExpr::create(
                     MI->getOperand(0).getMBB()->getSymbol(), Ctx)));
+    return;
+  // Косвенные переходы (E3.13, §7.4/§12): JMP_r → «jmp @Rn» — регистр-
+  // указатель, режим 1 (НЕ режим 0: «jmp Rn» — модель-зависимый пункт (е),
+  // §1.4 п.3); JMP_JT → «jmp @tbl(Ridx)» — режим 7, доп. слово — символ
+  // таблицы переходов (как #sym: релокация 16 бит, non-PIC).
+  case PDP11::JMP_r:
+    AppendGenOp(PDP11::AM_IR, MI->getOperand(0).getReg().asMCReg(),
+                MCOperand::createImm(0));
+    return;
+  case PDP11::JMP_JT:
+    AppendGenOp(PDP11::AM_IXD, MI->getOperand(0).getReg().asMCReg(),
+                LowerExt(MI->getOperand(1)));
     return;
   // Вызов (E2.6): «JSR PC,<приёмник>» — ведущий регистр PC, затем GenOp
   // приёмника: символ — относительный (режим 67, релокация R_PDP11_PC16),

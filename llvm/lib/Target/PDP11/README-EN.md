@@ -59,7 +59,10 @@ rotation by n >= 16 fixed) and E3.12 (the shifts i32/i64: the word
 moves as the DAG's, the chains x r while not longer than the loop --
 by size, the SOB loops with a multiword body, at +eis for i32 "ashc"
 over the pair; the libcall only for -pdp11-shift-loops=false /
-minsize) are done, the
+minsize) and E3.13 (the indirect jumps: indirectbr «jmp @Rn»; the
+jump table of a dense switch «asl; jmp @.LJTI<fn>_<i>(R)» in .rodata,
+the LLVM thresholds; the latent fall-through defect of the select
+diamonds found and fixed) are done, the
 critical defect E2.5 (a phi copy between the compare and the conditional
 branch), the defect of the `ADDframe` pattern (the address of a frame
 slot with an offset as a value -- it crashed at every opt level), the
@@ -150,14 +153,14 @@ MC layer: the complete instruction set of the 11/40 base + EIS/FIS/K1801VM1
 -- a hand-written assembler with octal lexing and local labels `n$`,
 assembler output, disassembler, ELF objects with `R_PDP11_*` relocations.
 
-The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (53 .ll tests
+The criterion of stage E2 -- `llvm/test/CodeGen/PDP11/*.ll` (54 .ll tests
 and one .mir test of the own pass, the
 MachineVerifier in every RUN); the regression over the adjacent sets
 (`MC/PDP11`, `MC/Disassembler/PDP11`, tools, MC X86/MSP430) is green.
 
 **Known limits** -- all of them are honest diagnostics (the executable list
-is `llvm/test/CodeGen/PDP11/unsupported.ll`): jump table, indirectbr,
-atomics, multiplication with overflow; musttail, va_start, invoke/landingpad
+is `llvm/test/CodeGen/PDP11/unsupported.ll`): atomics,
+multiplication with overflow; musttail, va_start, invoke/landingpad
 (exceptions are outside the spec's scope), frame > 64K -- fatal.
 
 **No open defects.** (The three defects found at/after the E2.5 fix are
@@ -459,6 +462,40 @@ of every test is byte-identical. The tests: the target's
   wrong for n > 16 -- its self-test pool was 0..8 (lesson 271); a
   wrong SPEC never executed before (273); the poison amounts in a
   pool (272).
+- E3.13 (2027-01-01) -- the indirect jumps (`PDP11.md` sec. 7.4/12): a
+  dense switch (the LLVM thresholds: >= 4 cases, density 10 %) is a
+  table of block addresses in .rodata (printed by the common AsmPrinter)
+  and the jump through it in the spec's form «asl Rt,Ridx; jmp
+  @.LJTI<fn>_<i>(Rt)» (mode 7, the displacement = the table symbol): the
+  pseudo BR_JT with the custom inserter emitJumpTable -- the index x2 as
+  the tied ASL_r on a fresh vreg (a copy only when the index lives
+  after the jump); the forms JMP_r «jmp @Rn» (indirectbr by the ISD
+  pattern) and JMP_JT, all three isIndirectBranch and unanalyzable for
+  analyzeBranch; the SDNode PDP11ISD::BR_JT; JumpTable/BR_JT Custom
+  (LowerJumpTable = the Wrapper, LowerBR_JT). The table address is not
+  materialized (the PIC form -- E7); "X(R) with a symbolic offset" is not
+  needed (the MC layer has it since E1); the opcode pins of the MIR
+  tests do not move. FOUND AND FIXED: the block tail moved into the
+  merge block of a select diamond (E2.5/E3.5) could rely on an implicit
+  fall-through into the next block (the jump-table header emits no BR;
+  visitUncondBr at -O1+) and fell into the other arm -- a wrong code at
+  -O0 with a table i32/i64, the MachineVerifier after ISel at -O1+ on
+  HEAD; makeFallthroughExplicit (a BR_cg after analyzeBranch of the
+  moved tail) in both diamond inserters. Tests: the new `jumptable.ll`
+  (25 functions from one table: the tables of every shape, indirectbr,
+  the regression of the fix; CHECK/OPT/EIS/OBJ/RELOC/MIR/MIR0/EXP), the
+  header of `switch.ll`, the JT/BRIND items of `unsupported.ll` removed.
+  The regression 1168 = 1112 + 55 + 1 (the PASS names 1111 -> 1112,
+  exactly the new test), the extended run 5652 unchanged; the simulator
+  446 276 executed cases (the self-test on the E3.12 tools, the control
+  and the Debug build), 0 mismatches; the old tests against the E3.12
+  replay stand 188 of 188 identical; the hazard scan 0; litfail 19/19 +
+  every selected RUN line red on the E3.12 tools; the user's Debug
+  build: 700/700 RUN lines, the known 6 byte diffs. Found on the way
+  (at the first probes): the diamond fall-through (283), tjumptable as
+  an operand class (282), CMP = src - dst when reading the range check
+  (284), `git checkout` under autocrlf (285), a constant chain folds at
+  -O0 (286), the SPEC feeding UB (287).
 
 Details and decisions -- `PDP11.md` sec. 20.
 

@@ -108,6 +108,12 @@
 // цепочка ×r (пока не длиннее цикла — по размеру), иначе цикл SOB с телом из
 // цепочки, при +eis для i32 — «ashc #±r,Reven» над парой (форма
 // ASHC_PAIR_ri); libcall — только режим без циклов / minsize (правила §8.1).
+// Косвенные переходы (E3.13, §7.4/§12): brind — паттерн ISD формы JMP_r
+// («jmp @Rn»); BR_JT/JumpTable — Custom: LowerJumpTable заворачивает
+// таблицу в Wrapper, LowerBR_JT строит узел PDP11ISD::BR_JT → псевдо
+// BR_JT; custom-вставка emitJumpTable — «asl Rt,Ridx; jmp @tbl(Rt)»
+// (индекс ×2: таблица адресуется словами). Таблицу (слова адресов блоков,
+// .rodata) печатает AsmPrinter общего кода; порог — умолчания LLVM.
 //
 //===----------------------------------------------------------------------===//
 
@@ -319,14 +325,23 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
   setBooleanContents(ZeroOrOneBooleanContent);
 
   // Материализация адресов (§7.4): GlobalAddress/ExternalSymbol/
-  // BlockAddress — Custom; LowerOperation заворачивает адрес в
+  // BlockAddress/JumpTable — Custom; LowerOperation заворачивает адрес в
   // PDP11ISD::Wrapper (канон MSP430). Обёртку снимают паттерны MOV_ir
   // («#sym», non-PIC) и SelectAddr (свёртка в @#A/X(R), §9.1).
-  // PIC-варианты (rel 67) — §14.3/E7; ConstantPool/JumpTable — E3+
-  // (на i16 пул не возникает; продюсеров нет).
+  // PIC-варианты (rel 67) — §14.3/E7; ConstantPool — E3+ (на i16 пул не
+  // возникает; продюсеров нет). JumpTable (E3.13): потребитель Wrapper'а
+  // один — BR_JT (адрес таблицы в регистр не материализуется).
   setOperationAction(ISD::GlobalAddress,  MVT::i16, Custom);
   setOperationAction(ISD::ExternalSymbol, MVT::i16, Custom);
   setOperationAction(ISD::BlockAddress,   MVT::i16, Custom);
+  setOperationAction(ISD::JumpTable,      MVT::i16, Custom);
+
+  // Косвенные переходы (E3.13, §7.4/§12): brind — паттерн ISD формы JMP_r
+  // («jmp @Rn»; действия не требует); BR_JT — Custom → узел
+  // PDP11ISD::BR_JT → псевдо BR_JT (custom-вставка emitJumpTable). Какой
+  // switch получает таблицу — умолчания TargetLoweringBase (4 случая,
+  // плотность 10 %): целевых переопределений нет.
+  setOperationAction(ISD::BR_JT, MVT::Other, Custom);
 
   // Ветвления и сравнения i16 (E2.5, §12/§7.6; фикс дефекта E2.5):
   //   * BRCOND → Expand (генерик ExpandBRCOND превращает brcond с
@@ -1136,9 +1151,42 @@ SDValue PDP11TargetLowering::LowerBlockAddress(SDValue Op,
   return DAG.getNode(PDP11ISD::Wrapper, SDLoc(Op), PtrVT, Result);
 }
 
+// Таблица переходов (E3.13, §7.4): TargetJumpTable → Wrapper — как адреса
+// выше. Потребитель один — BR_JT (вставка emitJumpTable строит «jmp
+// @tbl(R)» с символом таблицы; материализации адреса таблицы в регистр
+// нет — резерв для PIC, §14.3/E7).
+SDValue PDP11TargetLowering::LowerJumpTable(SDValue Op,
+                                            SelectionDAG &DAG) const {
+  const auto *JT = cast<JumpTableSDNode>(Op);
+  EVT PtrVT = Op.getValueType();
+  SDValue Result = DAG.getTargetJumpTable(JT->getIndex(), PtrVT);
+  return DAG.getNode(PDP11ISD::Wrapper, SDLoc(Op), PtrVT, Result);
+}
+
+// Переход по таблице (E3.13, §7.4/§12): ISD::BR_JT (цепочка, таблица,
+// индекс) → узел PDP11ISD::BR_JT (цепочка, индекс i16, Wrapper таблицы)
+// → псевдо BR_JT. Индекс построитель DAG (SelectionDAGBuilder::
+// visitJumpTableHeader) уже выразил как «значение − нижняя граница» (i16;
+// диапазон проверен ветвью на default, либо default недостижим). Таблица
+// адресуется СЛОВАМИ, а режим 7 считает X + R в байтах — умножение на 2
+// ставит вставка (emitJumpTable, двухадресная форма asl), не DAG.
+SDValue PDP11TargetLowering::LowerBR_JT(SDValue Op, SelectionDAG &DAG) const {
+  SDValue Chain = Op.getOperand(0);
+  SDValue Table = Op.getOperand(1);
+  SDValue Index = Op.getOperand(2);
+  assert(Index.getValueType() == MVT::i16 && "PDP11: BR_JT — индекс i16");
+  // Легализация снижает операнды раньше пользователя — таблица уже
+  // Wrapper; защита на случай иного порядка обхода.
+  if (Table.getOpcode() == ISD::JumpTable)
+    Table = LowerJumpTable(Table, DAG);
+  return DAG.getNode(PDP11ISD::BR_JT, SDLoc(Op), MVT::Other, Chain, Index,
+                     Table);
+}
+
 // Точка входа Custom-легализации для узлов с ЛЕГАЛЬНЫМИ типами
-// (GlobalAddress/ExternalSymbol/BlockAddress, BR_CC/SETCC/SELECT_CC
-// i16, кадровые узлы — SelectionDAGLegalize) и узлов с нелегальными
+// (GlobalAddress/ExternalSymbol/BlockAddress/JumpTable — адреса и таблица
+// переходов, BR_CC/SETCC/SELECT_CC i16, BR_JT, кадровые узлы —
+// SelectionDAGLegalize) и узлов с нелегальными
 // ОПЕРАНДАМИ (BR_CC i32/i64, BRCOND с i1-условием, SETCC и SELECT_CC с
 // операндами i32/i64 — типовой легализатор через LowerOperationWrapper:
 // ветвление — E3.4, значение — E3.5). Пустой результат — «не хочу
@@ -1169,6 +1217,12 @@ SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
     return LowerExternalSymbol(Op, DAG);
   case ISD::BlockAddress:
     return LowerBlockAddress(Op, DAG);
+  case ISD::JumpTable:
+    // Таблица переходов (E3.13): TargetJumpTable → Wrapper.
+    return LowerJumpTable(Op, DAG);
+  case ISD::BR_JT:
+    // Переход по таблице (E3.13): узел PDP11ISD::BR_JT → псевдо BR_JT.
+    return LowerBR_JT(Op, DAG);
   case ISD::BRCOND:
     // Типовая легализация, продвижение i1-условия: «brcond (setcc i32/i64)»
     // и «brcond (not (setcc i32/i64))» — целевой узел BR_CC_WIDE2/4
@@ -2818,13 +2872,43 @@ static MachineBasicBlock *emitWideBrccChain(MachineInstr &MI,
   return Last;
 }
 
-// Значение сравнения i32/i64 (E3.5, §7.4/§7.6) — псевдо SELCCW2/4,
-// SELCCW{2,4}M{2,4} и формы …I (целевой узел SELECT_CC_WIDE*: см.
-// комментарий перед getUnsignedCond). Операнды псевдо: m результатов, m
-// слов истинного значения, m слов ложного (плечи — всегда регистры:
-// константы плеч материализует ISel), $cc (ISD::CondCode), n слов a lo…hi,
-// n слов b lo…hi (в …I — константы). Форма псевдо читается из его описания.
-// Возвращает mergeMBB (хвост блока с остальными псевдо переехал туда).
+// Неявный fall-through хвоста, уехавшего в блок слияния ромба (найдено на
+// E3.13 — таблица переходов i32/i64 на -O0; латентный дефект ромбов E2.5/
+// E3.5). Хвост исходного блока после псевдо мог рассчитывать на то, что
+// следующим по layout стоит его преемник: DAG-строитель НЕ ставит BR на
+// «следующий» блок (visitUncondBr на -O1+; голова таблицы переходов — на
+// любом уровне, visitJumpTableHeader). После вставки ромба за блоком
+// слияния идёт его «другое плечо» (copyT/Other с ветвью назад в merge) —
+// fall-through уходил в него: MachineVerifier после ISel на -O1/-O2, на
+// -O0 — зацикливание/неверная ветвь. Здесь fall-through преемник блока
+// становится явной ветвью BR_cg, если блок на него рассчитывает (нет
+// безусловной ветви и возврата) и тот не стоит следом по layout. На -O1+
+// BranchFolder прежде чинил это сам (та же ветвь) — итоговый код прежний.
+static void makeFallthroughExplicit(MachineBasicBlock *MBB,
+                                    const TargetInstrInfo &TII,
+                                    const DebugLoc &dl) {
+  MachineBasicBlock *TBB = nullptr, *FBB = nullptr;
+  SmallVector<MachineOperand, 4> Cond;
+  // Не разбирается — барьер (RET, JMP_r/JMP_JT) или неизвестный терминатор:
+  // fall-through там нет (либо его не определить).
+  if (TII.analyzeBranch(*MBB, TBB, FBB, Cond, false))
+    return;
+  MachineBasicBlock *Fall = nullptr;
+  if (!TBB) {
+    // Без ветви: единственный преемник.
+    if (MBB->succ_size() == 1)
+      Fall = *MBB->succ_begin();
+  } else if (!Cond.empty() && !FBB) {
+    // Только условная: fall-through — второй преемник.
+    if (MBB->succ_size() == 2)
+      Fall = MBB->succ_begin()[0] == TBB ? MBB->succ_begin()[1]
+                                         : MBB->succ_begin()[0];
+  }
+  if (!Fall || MBB->isLayoutSuccessor(Fall))
+    return;
+  BuildMI(*MBB, MBB->end(), dl, TII.get(PDP11::BR_cg)).addMBB(Fall);
+}
+
 // Значение сравнения i32/i64 (E3.5, §7.4/§7.6) — псевдо SELCCW2/4,
 // SELCCW{2,4}M{2,4} и формы …I (целевой узел SELECT_CC_WIDE*: см.
 // комментарий перед getUnsignedCond). Операнды псевдо: m результатов, m
@@ -2882,6 +2966,8 @@ static MachineBasicBlock *emitWideSelectChain(MachineInstr &MI,
   mergeMBB->splice(mergeMBB->begin(), BB,
                    std::next(MachineBasicBlock::iterator(MI)), BB->end());
   mergeMBB->transferSuccessorsAndUpdatePHIs(BB);
+  // За merge стоит «другое плечо»: неявный fall-through хвоста — явная ветвь.
+  makeFallthroughExplicit(mergeMBB, TII, dl);
 
   // CFG: thisMBB → начало цепочки; блок цепочки → (T|F, следующий); последний
   // → (T|F, исход); исход → merge (fallthrough); другое плечо → merge.
@@ -3523,6 +3609,30 @@ static MachineBasicBlock *emitRotate(MachineInstr &MI,
   return BB;
 }
 
+// Переход по таблице (E3.13, §7.4/§12): псевдо BR_JT (индекс, таблица) →
+//   %t = ASL_r %idx ; JMP_JT %t, %jti
+// Таблица адресуется СЛОВАМИ, а режим 7 («@tbl(R)») считает X + R в
+// байтах — индекс умножается на 2. Форма asl — двухадресная (ASL_r,
+// $src = $dst) на свежем vreg: копию («mov Rt,Ridx») ставит
+// TwoAddressInstructionPass, только если индекс жив после перехода (иначе
+// asl на самом индексе); несвязанный псевдо SHL16 давал бы лишний mov при
+// мёртвом индексе. Новых блоков нет — псевдо заменяется на месте.
+static MachineBasicBlock *emitJumpTable(MachineInstr &MI,
+                                        MachineBasicBlock *BB) {
+  MachineFunction &MF = *BB->getParent();
+  MachineRegisterInfo &MRI = MF.getRegInfo();
+  const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
+  const DebugLoc dl = MI.getDebugLoc();
+  Register Tmp = MRI.createVirtualRegister(&PDP11::GR16AllocRegClass);
+  BuildMI(*BB, MI, dl, TII.get(PDP11::ASL_r), Tmp)
+      .addReg(MI.getOperand(0).getReg());
+  BuildMI(*BB, MI, dl, TII.get(PDP11::JMP_JT))
+      .addReg(Tmp)
+      .add(MI.getOperand(1));
+  MI.eraseFromParent();
+  return BB;
+}
+
 MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
     MachineInstr &MI, MachineBasicBlock *BB) const {
   const TargetInstrInfo &TII = *BB->getParent()->getSubtarget().getInstrInfo();
@@ -3562,6 +3672,10 @@ MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
   case PDP11::SRL64:
   case PDP11::SRL64V:
     return emitWideShift(MI, BB);
+  // Переход по таблице (E3.13, §7.4/§12): «asl; jmp @tbl(R)» —
+  // emitJumpTable (на месте, новых блоков нет).
+  case PDP11::BR_JT:
+    return emitJumpTable(MI, BB);
   case PDP11::AND_rr: {
     // %dst = AND_rr %src1, %src2  →  x & y = x & ~(~y):
     //   %t = COM_r %src2 ; %dst = BIC_rr %src1, %t    (dst = x & ~t = x & y)
@@ -3730,6 +3844,8 @@ MachineBasicBlock *PDP11TargetLowering::EmitInstrWithCustomInserter(
   mergeMBB->splice(mergeMBB->begin(), BB,
                    std::next(MachineBasicBlock::iterator(MI)), BB->end());
   mergeMBB->transferSuccessorsAndUpdatePHIs(BB);
+  // За merge стоит copyT: неявный fall-through хвоста — явная ветвь (E3.13).
+  makeFallthroughExplicit(mergeMBB, TII, dl);
   BB->addSuccessor(copyTMBB);
   BB->addSuccessor(copyFMBB);
 

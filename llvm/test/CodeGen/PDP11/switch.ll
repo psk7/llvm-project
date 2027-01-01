@@ -3,9 +3,9 @@
 ; кодом в цепочку сравнений: BR_CC i16 → CMP/TST + Bcc (E2.5), значения
 ; case и default — восьмеричные константы в выводе.
  
-; Таблица переходов (br_jt; плотная развилка из многих случаев) требует
-; продюсеров JumpTable/ConstantPool — честное «Cannot select» до E3+
-; (negative-проверка — unsupported.ll).
+; Таблица переходов (br_jt; плотная развилка из >= 4 случаев) — с E3.13
+; (jumptable.ll); здесь — граница порога: 3 случая и разрежённые наборы
+; остаются цепочкой сравнений.
  
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -o - %s | FileCheck %s --check-prefix=CHECK
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -O0 -verify-machineinstrs -enable-new-pm -o - %s | FileCheck %s --check-prefix=CHECK

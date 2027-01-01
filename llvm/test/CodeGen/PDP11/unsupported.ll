@@ -22,16 +22,14 @@
 ;     (E3.3), бит переполнения как ЗНАЧЕНИЕ — сделано на E3.5 (i32.ll
 ;     cmp_val_uaddov, i64.ll cmp64_val_ssubov); ветвление по fcmp и по биту
 ;     переполнения — E3.4 (libcalls.ll fcmpbr32/fcmpbr64, i32.ll br_uaddov);
-;   * E3+ — таблица переходов (br_jt: нужны продюсеры JumpTable/
-;     ConstantPool), indirectbr (brind);
+;   * таблица переходов (br_jt) и indirectbr (brind) — сделаны на E3.13
+;     (jumptable.ll);
 ;   * E4 — атомики (AtomicLoad/AtomicStore, §7.4);
 ;   * E6 — inline asm с регистровыми ограничениями (общая диагностика
 ;     AsmPrinter — не падение); inline asm без операндов работает
 ;     (naked.ll).
 ;
 ; RUN: split-file %s %t
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/jumptable.ll 2>&1 | FileCheck %s --check-prefix=JT
-; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/indirectbr.ll 2>&1 | FileCheck %s --check-prefix=BRIND
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/atomicload.ll 2>&1 | FileCheck %s --check-prefix=ATOMIC
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/atomicstore.ll 2>&1 | FileCheck %s --check-prefix=ATOMIC
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/smulo.ll 2>&1 | FileCheck %s --check-prefix=SMULO
@@ -39,54 +37,10 @@
 ; RUN: not --crash llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/umulo32.ll 2>&1 | FileCheck %s --check-prefix=UMULO32
 ; RUN: not llc -mtriple=pdp11-unknown-none-elf -O0 -o - %t/asmreg.ll 2>&1 | FileCheck %s --check-prefix=ASMREG
 
-; JT: LLVM ERROR: Cannot select: {{t[0-9]+: ch = br_jt}}
-; BRIND: LLVM ERROR: Cannot select: {{t[0-9]+: ch = brind}}
 ; ATOMIC: LLVM ERROR: Cannot select: {{t[0-9]+: .*(AtomicLoad|AtomicStore)}}
 ; SMULO: LLVM ERROR: PDP11: llvm.smul.with.overflow.i16 {{.*\+mul: -mcpu=vm1g}}
 ; UMULO32: LLVM ERROR: PDP11: llvm.umul.with.overflow.i32 {{.*}}E3.14
 ; ASMREG: could not allocate output register for constraint 'r'
-
-;--- jumptable.ll
-define i16 @f(i16 %x) nounwind {
-entry:
-  switch i16 %x, label %def [
-    i16 0, label %a
-    i16 1, label %b
-    i16 2, label %c
-    i16 3, label %d
-    i16 4, label %e
-    i16 5, label %g
-    i16 6, label %h
-    i16 7, label %i
-  ]
-a:
-  ret i16 1
-b:
-  ret i16 2
-c:
-  ret i16 3
-d:
-  ret i16 4
-e:
-  ret i16 5
-g:
-  ret i16 6
-h:
-  ret i16 7
-i:
-  ret i16 8
-def:
-  ret i16 0
-}
-
-;--- indirectbr.ll
-define i16 @f(i16 %x, ptr %t) nounwind {
-  indirectbr ptr %t, [label %a, label %b]
-a:
-  ret i16 1
-b:
-  ret i16 2
-}
 
 ;--- atomicload.ll
 define i16 @f(ptr %p) nounwind {

@@ -129,7 +129,8 @@ def SXT  : F2<0b0000110111, (outs), (ins PDP11OpDst:$dst), "sxt $dst">,
           PDP11MCRel<"SXT", 1>;
 
 // JMP 0001DD: безусловный переход; флагов не ставит. Каноническая
-// строка отношения CodeGenToMC для JMP_cg (E2.5, BranchRelaxation).
+// строка отношения CodeGenToMC для JMP_cg (E2.5, BranchRelaxation) и
+// JMP_r/JMP_JT (E3.13: brind и таблица переходов).
 def JMP  : F2<0b0000000001, (outs), (ins PDP11OpDst:$dst), "jmp $dst">,
           PDP11MCRel<"JMP", 1>;
 

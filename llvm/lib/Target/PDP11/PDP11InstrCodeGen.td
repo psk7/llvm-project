@@ -43,6 +43,8 @@
 // псевдо SHL32/…32V, SHL64/…64V — custom-вставка emitWideShift: цепочка,
 // цикл SOB с телом из цепочки, «ashc» над парой при +eis; форма
 // ASHC_PAIR_ri «ashc #amt,Reven»).
+// E3.13 (косвенные переходы, §7.4/§12: узел BR_JT, псевдо BR_JT —
+// custom-вставка «asl; jmp @tbl(R)», формы JMP_JT/JMP_r; brind).
 // Фикс дефекта E2.5: «сравнение + ветвь» — ОДИН псевдо-терминатор
 // (BRCC_rr/BRCC_ir/BRCC_r/BRBIT_rr/BRBIT_ir) до последнего прохода перед
 // эмитом; операнды сравнения — в узлах BR_CC/SELECT_CC (узла CMP нет).
@@ -61,7 +63,7 @@
 // BR_CC_WIDE2/BR_CC_WIDE4 (E3.4), SELECT_CC_WIDE* (E3.5), MUL (E3.7),
 // MUL_LOHI (E3.8), DIVREM (E3.9), SHLI/SRAI/SRLI/ROTLI/ROTRI (E3.10),
 // SHLV/SRAV/SRLV/ROTLV/ROTRV (E3.11), SHL32/SRA32/SRL32/SHL64/SRA64/SRL64
-// (E3.12).
+// (E3.12), BR_JT (E3.13).
 //
 //===----------------------------------------------------------------------===//
 
@@ -1646,10 +1648,54 @@ def SELCCW4M4I : PDP11SelWideCG<"SELCCW4M4I",
 // MBB; строит insertIndirectBranch при выходе BR_cg за ±256 байт
 // (fixupUnconditionalBranch). MC-форма — канонический JMP с rel-
 // операндом (режим 67; в PIC тоже PC-relative, §12). Паттерна нет —
-// потребитель машинного уровня (brind/BR_JT — E3/E4).
+// потребитель машинного уровня (brind/BR_JT — E3.13: формы JMP_r/JMP_JT
+// ниже).
 let isBranch = 1, isTerminator = 1, isBarrier = 1 in
 def JMP_cg : PDP11CG<(outs), (ins cgbrtarget:$target), "#JMP_cg", []>,
               PDP11MCRel<"JMP">;
+
+// Косвенные переходы (E3.13, §7.4/§12/§9.3 п.2): brind и таблица переходов.
+//   * JMP_r — «jmp @Rn» (режим 1; НЕ режим 0 — пункт (е) модель-зависимых
+//     форм, §1.4 п.3): IR indirectbr / brind через регистр-указатель;
+//     адрес блока — blockaddress → Wrapper → MOV_ir «#sym» (§7.4).
+//   * BR_JT — псевдо таблицы переходов (узел PDP11ISD::BR_JT: индекс i16 +
+//     таблица = Wrapper над TargetJumpTable; продюсеры LowerBR_JT /
+//     LowerJumpTable) → custom-вставка emitJumpTable (FinalizeISel):
+//       %t = ASL_r %idx          ; индекс × 2: таблицу адресуют СЛОВАМИ,
+//                                ; режим 7 считает X + R в байтах
+//       JMP_JT %t, %jti          ; «jmp @tbl(Rt)»
+//     ASL_r — двухадресная форма: копия («mov Rt,Ridx») ставится, только
+//     если индекс жив после перехода (TwoAddressInstructionPass).
+//     Операнд таблицы в MI — MachineOperand MO_JumpTableIndex (класс
+//     i16imm, связка с tjumptable — в паттерне; канон ARM BR_JTr).
+//   * JMP_JT — «jmp @tbl(Ridx)»: режим 7, доп. слово — символ .LJTI<fn>_<i>
+//     (PDP11MCInstLower; fixup 16 бит → R_PDP11_16, non-PIC; для PIC (E7)
+//     форма «mov #tbl,R; add Ridx,R; jmp @R»). Паттерна нет — строит
+//     вставка. Саму таблицу (слова адресов блоков, .word) печатает
+//     AsmPrinter общего кода (секция .rodata — умолчание ELF).
+//   * isIndirectBranch = 1 — для общих проходов это НЕ безусловная ветвь с
+//     известной целью: BranchRelaxation не спрашивает getBranchDestBlock,
+//     MachineVerifier требует флаг у ветви без операнда-метки,
+//     BranchFolding/TailDuplicator не сливают такие блоки; analyzeBranch
+//     их не разбирает (блок с косвенным переходом не анализируется).
+// Профиль — два ЯВНЫХ операнда (индекс, таблица); цепочка неявная
+// (SDNPHasChain, как у PDP11brcc). В MI: %idx, %jump_table.N.
+def SDT_PDP11BrJT : SDTypeProfile<0, 2, [SDTCisVT<0, i16>,
+                                         SDTCisVT<1, i16>]>;
+def PDP11brjt : SDNode<"PDP11ISD::BR_JT", SDT_PDP11BrJT, [SDNPHasChain]>;
+
+let isBranch = 1, isTerminator = 1, isBarrier = 1, isIndirectBranch = 1 in {
+def JMP_r : PDP11CG<(outs), (ins GR16Alloc:$dst), "#JMP_r",
+                    [(brind GR16Alloc:$dst)]>,
+            PDP11MCRel<"JMP">;
+def JMP_JT : PDP11CG<(outs), (ins GR16Alloc:$idx, i16imm:$jt), "#JMP_JT",
+                     []>,
+             PDP11MCRel<"JMP">;
+let usesCustomInserter = 1 in
+def BR_JT : PDP11CG<(outs), (ins GR16Alloc:$idx, i16imm:$jt), "#BR_JT",
+                    [(PDP11brjt GR16Alloc:$idx,
+                                (PDP11Wrapper tjumptable:$jt))]>;
+}
 
 // Вызов (E2.6, §7.2/§7.3): «JSR PC,<приёмник>» (§1.3: 004RDD — кладёт
 // адрес возврата в стек, флагов не ставит). Приёмник (§9.3 п.2: только
@@ -1821,5 +1867,5 @@ def : Pat<(i16 (PDP11Wrapper tblockaddress:$src)), (MOV_ir tblockaddress:$src)>;
 //          цепочкой COM/INC и смешанные формы «слово-константа» — общая
 //          форма (кандидаты E4);
 //   E4+ — SelectAddrDeferred (@-косвенность §9.1), автоинк/автодек (§10),
-//          SOB-циклы (§8.1), brind (§7.8).
+//          SOB-циклы (§8.1), brind (§7.8 — сделано на E3.13).
 //===----------------------------------------------------------------------===//

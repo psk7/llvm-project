@@ -35,6 +35,10 @@
 //     analyzeBranch: Cond = {SOB_cg, регистр}, условие необратимо.
 //   * сдвиги i32/i64 (E3.12, §8.2): форма ASHC_PAIR_ri «ashc #amt,Reven» —
 //     4 байта (доп. слово счётчика); строят только раскрытия.
+//   * косвенные переходы (E3.13, §7.4/§12): JMP_r «jmp @Rn» — 2 байта,
+//     JMP_JT «jmp @tbl(R)» — 4 (доп. слово — символ таблицы); в анализе
+//     ветвей не участвуют (isIndirectBranch: цель неизвестна — analyzeBranch
+//     даёт «не анализируется», BranchRelaxation их не трогает).
 //
 // Ветви (§12) анализируются по опкодам. РЕШЕНИЕ E2.3 (зафиксировано в
 // PDP11.md §20): машинные ветви — CodeGen-only опкоды (BR_cg/Bcc_cg с
@@ -768,6 +772,8 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case PDP11::SXT_r:
   case PDP11::CMP_rr:
   case PDP11::BIT_rr:
+  // JMP_r — «jmp @Rn» (E3.13, brind): режим 1, без доп. слова.
+  case PDP11::JMP_r:
     return 2;
 
   // «Сравнение + ветвь» (фикс E2.5): размер псевдо-терминатора —
@@ -803,8 +809,10 @@ unsigned PDP11InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case PDP11::SUBSP_i:
   case PDP11::ADDSP_i:
   // Дальний безусловный переход (E2.5, §12): JMP_cg — канонический
-  // JMP с rel-операндом (режим 67, PC) — доп. слово смещения.
+  // JMP с rel-операндом (режим 67, PC) — доп. слово смещения; JMP_JT —
+  // «jmp @tbl(R)» (E3.13, режим 7): доп. слово — символ таблицы.
   case PDP11::JMP_cg:
+  case PDP11::JMP_JT:
     return 4;
 
   // Вызов (E2.6): «JSR PC,приёмник» + доп. слово приёмника. Символ (режим
@@ -970,6 +978,9 @@ unsigned getOppositeBccCgOpcode(unsigned Opc) {
 /// JMP_cg и псевдо-терминаторы BRCC_* — селекция E2.3/E2.5, фикс E2.5;
 /// SOB_cg — ветвь цикла сдвига, E3.11) и канонические (путь для
 /// MC-потребителей; см. решение E2.3 в журнале §20).
+/// Косвенные JMP_r/JMP_JT (E3.13) здесь нарочно нет: цель неизвестна —
+/// analyzeBranch отвечает «не анализируется» (isUnpredicatedTerminator),
+/// BranchRelaxation их не спрашивает (isIndirectBranch).
 bool isPDP11BranchOpcode(unsigned Opc) {
   return Opc == PDP11::BR_cg || Opc == PDP11::JMP_cg || isBccCgOpcode(Opc) ||
          isFusedBrccOpcode(Opc) || Opc == PDP11::BR || isBccOpcode(Opc) ||

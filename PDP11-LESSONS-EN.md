@@ -2389,3 +2389,91 @@
      44 = the BEFORE list + pair_w64 (a neighbour's renumbered label).
      Update the expectation of the script with the step, or read its
      verdict lines.
+ 282. **`tjumptable` is an SDNode leaf, not an operand class; the type
+      profile of a chain node counts only the EXPLICIT operands.** The
+      table entry of a jump-table MI cannot be `(ins tjumptable:$jt)` --
+      TableGen refuses it (an SDNode is not an Operand). The ARM canon:
+      the operand is `i16imm:$jt`, the pattern binds it to
+      `(PDP11Wrapper tjumptable:$jt)`; the operand of the MI is the
+      MachineOperand MO_JumpTableIndex. And `SDTypeProfile<0, 2, ...>`
+      for (idx, table) -- the chain is implicit (SDNPHasChain), counting
+      it gives "invalid number of operands". Both were found by the
+      private TableGen run of the preparation -- the run pays for itself
+      before the first real build.
+ 283. **A custom inserter that moves the block tail into a block which is
+      NOT the last inserted one must make an implicit fall-through
+      explicit.** The select diamonds (E2.5 SELECT_cg: thisMBB -> copyF ->
+      merge -> copyT; E3.5 SELCCW: thisMBB -> chain -> Outcome -> merge ->
+      Other) splice the tail of the original block into the merge block
+      and return it as the "current" block. The tail may rely on the
+      fall-through into the next block of the OLD layout: the DAG builder
+      emits no BR into the jump-table block (visitJumpTableHeader: "Avoid
+      emitting unnecessary branches to the next block") and at -O1+ no BR
+      for an unconditional br to the next block (visitUncondBr). The
+      merge block fell into copyT/Other («br merge»): a wrong code at -O0
+      (the table i32/i64: every in-range value -> the default), the
+      MachineVerifier "MBB has unexpected successors" after ISel at
+      -O1+ (latent on HEAD for two weeks; BranchFolder repaired the final
+      code there). Rule: after the splice, `analyzeBranch` the merge
+      block -- no branch -> BR_cg to the single successor; only a
+      conditional -> BR_cg to the OTHER successor (`makeFallthroughExplicit`);
+      the other inserters (emitShiftLoop, emitWideShift, emitWideBrccChain)
+      are safe by construction (their tail block IS the last inserted, or
+      the trail BR is moved explicitly). A related rule: the verifier in
+      every RUN line and a V2 probe over every shape of the design -- the
+      i32 switch at -O0 found it before any test existed.
+ 284. **CMP on the PDP-11 computes src - dst.** The range check of the
+      table «cmp #(N-1), Rx; bcs default» reads INVERTED to somebody used
+      to x86/MSP430 (dst - src): C = the borrow of (src - dst) = "x >
+      N-1" -- exactly the default case. The spec's decision log (sec. 20,
+      E2.5: "confirmed by external sources") and the simulator's model
+      (`r = src - d`, `C = src < d`) agree with each other and with
+      EmitCMP's swap. Rule: before "fixing" an inverted-looking condition,
+      read the simulator's model of the instruction and the decision log
+      -- the simulator executes the object code; the reading habit does
+      not.
+ 285. **`git checkout -- <file>` under core.autocrlf=true re-creates the
+      working copy with CRLF.** The project's working copies are LF
+      everywhere except PDP11ISelLowering.cpp / the two state documents
+      (lesson 275 saw the other half: an empty diff with "M"). A revert-
+      and-reapply cycle therefore hands the patcher CRLF inputs; the
+      patcher must write the DECLARED EOL per file (`CRLF_FILES`), not
+      "the style it read" -- the E3.12 patcher preserved what it read and
+      would have left six LF files as CRLF.
+ 286. **A chain of constant adds folds in the SelectionDAG even at -O0.**
+      The probe "a big block between the switch and the default" was 61
+      x `%v = add i16 %v, k` -- the DAG printed ONE «add #1891, R0»: the
+      block was 2 words, not 400. For a block that must be big at every
+      level use stores/loads/calls (not foldable): jt_far has 48 stores to
+      a global. Also: at -O0 an IR chain of constants is NOT "-O0 code".
+ 287. **The SPEC must not feed values the IR declares unreachable, and a
+      reference is code too.** (1) `default: unreachable` -- the simulator
+      ran off the function for x = 8 before any compare ("pc outside the
+      function"): a "do not compare" result is not enough, the POOL must
+      be restricted (the type "r" = 0..7). (2) jt_loop / ibr_loop were
+      do-while loops -- the body runs max(n, 1) times, not n; the default
+      block forgot to increment the counter (an infinite loop in MY IR,
+      caught by the step limit). Lesson 273 again: every mismatch is read;
+      four "mismatches" of the first run were four defects of the table,
+      none of the compiler.
+ 288. **Inline asm in a .ll: a double quote is `\22`; the assembler's
+      numbers are OCTAL.** The self-test generator emits the directives of
+      the llc output verbatim (`.section .rodata,"a",@progbits`) -- inside
+      the IR string literal the quotes are `\22`; `mov #8, R0` is
+      rejected ("invalid octal number '8'") -- `mov #10, R0`. A naked
+      function may switch the section in its asm and come back (`.text`)
+      -- the table lands in .rodata with the relocations .rela.rodata ->
+      .text+addr, exactly as the compiler's.
+ 289. **The tools of the step are tested on the OLD side too.** The probe
+      script passed an empty string for the "legacy pipeline" variant --
+      llc read "" as a file name and every first-column entry was "RC1";
+      the mktest template was a Python %-string holding `%s`/`%t` of lit
+      ("unsupported format character 't'") and a PowerShell `.Replace`
+      hit the `.replace("@F@")` call as well as the placeholders; the
+      runrun runner needs lit's internal `diff` emulated. Rules: filter
+      empty arguments before a tool call; a template with lit's `%`
+      placeholders is NOT a %-format string (use `.replace` on a distinct
+      marker, and never edit a Python file through a PowerShell string --
+      lesson 278); the litfail `--old` half and the self-test on the
+      preserved tools are what make "0 mismatches" a statement about the
+      compiler rather than about the harness.
