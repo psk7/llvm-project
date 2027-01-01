@@ -1,5 +1,34 @@
 ## 5. Lessons about the TableGen / LLVM 23 API (so as not to step on the same rakes again)
 
+**Index by step** (added at E3.14; the numbers are referenced from the
+sources, the tests and `PDP11.md` sec. 20 -- they never change, new lessons
+are only appended):
+
+| Items | The step / the topics |
+|---|---|
+| 1-45 | E1: the TD bits and the MC classes (1-20), the hand-written assembler, the directives, the local labels `n$`, the fixups, the relaxation, the disassembler's Size contract, the tools' printing (21-45) |
+| 46-72 | E2: the skeleton and the TD/MSVC pitfalls (46-49), the machine layer, ISel, the legalization order, the branches (50-60, 62-63), the directives/printInt/the E2.7 defects/the frame offsets/EH (61, 64-69), FileCheck/lit, PowerShell/Cyrillic, -O2 in both pipelines (70-72) |
+| 73-79, 82-90 | E3.1: the LibCall action's limits, the expanded types' dispatcher, isOperationLegalOrCustom, the composition of DefaultRuntimeLibcallImpls, the libcall names, LegalizeOp's asserts, the spill class check, EXTRACT_ELEMENT, despeculateCountZeros, the wide node creators, CHECK-COUNT, the octal asm / the decimal MIR |
+| 80-81 | The environment: the F: crash (a DirIOError = STOP), the control configuration |
+| 91-99 | E3.2: the custom inserter in SSA, a new CodeGen form vs the canonical, AddOperand's getSExtValue, the single-use PatFrag, the stale read tool, the numbers cross-checked with a tool, update_llc_test_checks.py |
+| 100-110 | E3.3: ReplaceNodeResults' contract, isDead and PSW, "x - c" -> "add x, -c", the DEFECT E2.5 found, the flag chains and the scheduler |
+| 111-120 | The E2.5 fix: the fused pseudo-terminator, the pass order, a pass for both pipelines, insertBranch from Cond, the MIR YAML, "ours or pre-existing?" |
+| 121-128 | The fix of (a): the raw FrameIndex in a pattern, a defect by its MECHANISM, SDNodeXForm without Defs, the OBJ block's opt level, the edit tool and Cyrillic |
+| 129-138 | The fix of (b): the call frame size of the inserter's blocks, where the MachineVerifier runs, -run-pass in the new PM, defect (c), FileCheck literals, a failing probe is a new defect until proven otherwise, the fixb-* tools |
+| 139-141 | The fix of (c): the upstream first, fixa-probe.py and the globals, a common-code step and the shared-lib build |
+| 142-150 | E3.4: the world of i1, the builder's inversions, how to read our CMP, FinalizeISel's scan, the FileCheck conventions, the regeneration cycle, the EXP blocks, the replay stand and the Debug build |
+| 151-159 | E3.5: the value forms, where a Custom hook fires, the visit order, the known bits, shouldAvoidTransformToShift, the bare-branch arm, the name-sorted opcode enum, a multi-result profile |
+| 160-176 | E3.6: the promotion of i8/i1, the anyext trap, load i1, the TableGen drafts before the tree, allowsMisalignedMemoryAccesses, shouldReduceLoadWidth, the negative control, the simulator, the Debug build's generic assert, Storage Sense |
+| 177-194 | E3.7: the features in the TargetLowering constructor, the private build, the EIS textual order, the name-sorted enum, visitMUL, the tied pair with different classes, the simulator's first argument, the unreliable incremental build, the session discipline |
+| 195-214 | E3.8: an illegal node before selection, REG_SEQUENCE, the ILP scheduler's VT, the mulh creators, the i64 upper words, llvm.mulhs does not exist, RegState, the pure libcalls, the pseudos first in the enum, a post-RA pseudo's later writes |
+| 215-228 | E3.9: RegState::Implicit on an explicit operand, the entry-chain libcalls, the «(x % C) == 0» crash, llvm.sdivrem does not exist, NOT-only prefixes, DIV's V, the whole-suite rehearsal, PerformDAGCombine's tail, a tool's «old» side |
+| 229-238 | E3.9b: the reverse visit order of Legalize, a cycle in the DAG, the working ordering rule, a post-ISel fixup is incomplete, a zero-size VLA, git checkout and CRLF, the %t files |
+| 239-252 | E3.10: the imm pattern matches Constant only, the BEFORE-scanner's regex, any comment text as a directive, the per-use CopyFromReg instability, a SPEC executed end-to-end, the absolute addresses in OBJ chunks |
+| 253-268 | E3.11: the rotation amount mod 16, a defining terminator cannot be looped back, BuildMI of REG_SEQUENCE, no -mllvm, the CFG MIR form rehearsed, a pass defect found by the scanner, the simulator's --old, the first probe covers every shape |
+| 269-281 | E3.12: a cost model's overheads, a self-test's domain, poison is not a reference, the renum of a MIR INPUT, "M" with an empty diff, the vreg captures, an inline python -c, a section's check blocks before the IR |
+| 282-289 | E3.13: tjumptable, the fall-through of a moved tail, CMP = src - dst, a chain of adds at -O0, the SPEC and UB, inline asm in a .ll, the tools tested on the old side |
+| 290-301 | E3.14: the generic expansions and the legal halves, the Custom action by the operand type, LowerOperation's multi-result contract, the sign word of an i32, the octal offsets, the simulator's sret harness, the self-contained probe sections, FileCheck's regex classes, the probe matrix of the finalization, the compaction of a state document |
+
 1. `RegisterClass<..., [i16], ...>` -- the types as a LIST (`[i16]`, not `i16`).
 2. TableGen has NO octal literals `0o...` -- only dec/hex/0b (we write dec + a
    comment).
@@ -2477,3 +2506,115 @@
       lesson 278); the litfail `--old` half and the self-test on the
       preserved tools are what make "0 mismatches" a statement about the
       compiler rather than about the harness.
+
+290. **The generic expansions assume the LEGAL halves of the double-width
+     type.** On a 16-bit target `forceExpandWideMUL` builds SMULO i32 as a
+     libcall of four i32 halves and then `SplitInteger(MulLo)` asserts
+     ("Lo.getValueType() == TLI.getTypeToTransformTo"): the halves of i64
+     are i32 -- still illegal here; the unsigned expansion
+     (`ExpandIntRes_XMULO`) needs UMULO of the half type, i.e. a full
+     product of the halves. A target lowering through the next-width
+     libcall: `makeLibCall(DAG, RTLIB::MUL_I64, MVT::i64, {A, AHi, B,
+     BHi}, Opts.setIsSigned(S).setIsPostTypeLegalization(true))` -- four
+     i32 halves as four i32 arguments have the stack layout of two i64;
+     the result is MERGE_VALUES of the four register words (`Ret.
+     getOperand(0..3)`). The same replacement catches every UMULO i32 the
+     legalizer creates inside the i64 expansion: umulo i64 = 3 x __muldi3
+     on every CPU.
+291. **The Custom action keyed by the type of the OPERAND fires BEFORE the
+     type legalizer expands the operand.** `ExpandIntegerOperand` /
+     `PromoteIntegerOperand` first try `CustomLowerNode(N, operandVT,
+     false)` -> LowerOperationWrapper -> LowerOperation: for `SMULFIX i16`
+     with the i32 scale operand `setOperationAction(SMULFIX, i32, Custom)`
+     serves BOTH the i32-result nodes (ReplaceNodeResults) and the
+     i16-result nodes (LowerOperation; the raw i32 operand arrives
+     unexpanded -- `getConstantOperandVal(2)` reads it). Without it: "Do
+     not know how to expand this operator's operand!" (the ExpandIntOp
+     dispatcher has no case for the scale); a 32-bit target never sees it
+     -- the scale is legal there.
+292. **LowerOperation of a MULTI-result node returns a node with the SAME
+     results.** The op legalizer ("the handling for custom lowering with
+     multiple results is a complete mess", LegalizeDAG.cpp) asserts
+     `Res->getValueType(i) == Node->getValueType(i)` for every i and
+     replaces the node with `Res.getValue(i)`; the type legalizer's
+     LowerOperationWrapper asserts the same count. Return `MERGE_VALUES(i16
+     lo, i1 ovf)`. The RISCV/Mips canon "replace value 1 yourself and
+     return value 0" works only where the caller tolerates one result.
+293. **The sign bit of a 32-bit value is the top bit of WORD 1.** The
+     first lowerWideMulOverflow32 took the sign of the low half from
+     `Ret.getOperand(0)` (bit 15 of word 0): smul32_f 39 mismatches of 174
+     at `-Rand 150` on the first run; `Ret.getOperand(1)` is right (bit
+     31). A quick simulator run right after the first build is the cheapest
+     probe of a new lowering -- it beat every text check here.
+294. **The numbers in the asm listing are OCTAL, the memory offsets
+     included.** Reading «mov 40(SP), R1» as decimal gave a wrong frame
+     layout twice (40 octal = 32 decimal: a.lo/a.hi/b.lo/b.hi at 26..32).
+     Convert before reasoning about a listing by hand; the simulator's
+     disassembly prints the addresses in hex.
+295. **The simulator's harness for a value returned through sret.** An
+     i128 result goes through sret (the pointer in R0 = the FIRST
+     argument): the spec type "p" as the first argument puts the block
+     address into R0; the result kind "qmem<k>" compares the 16 bytes of
+     block k; a multi-word FIRST argument (i128 = 8 words, i64 = 4) goes
+     to the stack entirely (run37); a pointer argument whose memory must
+     be 16 bytes long needs its own type ("P": the base "p" randomizes and
+     compares 8 bytes). The base driver loop's kind dispatch is a closed
+     if-chain (`mem<k>` = 8 bytes): a new kind = a copy of the loop
+     (main314). The HARNESS control: the tests that compiled BEFORE the
+     step run on the OLD tools with 0 mismatches (addsub-overflow.ll +
+     i128.ll: 50 004 cases) -- that is what makes "0 mismatches on the new
+     tools" a statement about the compiler.
+296. **A probe file split by ";---" markers: every section must be
+     SELF-CONTAINED.** A `declare` written BEFORE the marker lands in the
+     PREVIOUS section ("invalid redefinition" / "use of undefined value").
+     The generator writes the declare INSIDE each section (and
+     deduplicates only when a whole-file stage source is assembled).
+     Python: f-strings for the IR templates (a %-format string holding
+     `%f`/`%s` of the IR text: "must be real number, not str"); a line
+     that was NOT %-formatted keeps its `%%` -- repair with a final
+     `.replace("%%", "%")` on the assembled text.
+297. **FileCheck: a regex class must be inside `{{ }}`.** `llvm.[su]mul`
+     is a LITERAL "[su]"; after a regex the literal ")" must be inside the
+     regex too when the text continues («... или -mattr=+eis)»). And
+     `llvm.umul.fix.i16` is not accepted by the IR parser ("invalid
+     redefinition of function 'llvm.smul.fix.i16'"): the unsigned
+     fixed-point multiply starts at i32.
+298. **PowerShell, once more (289 again).** An EMPTY string argument
+     (`$pm = ''` passed with `& tool $pm`) becomes an empty argument:
+     every "legacy pipeline" entry of the probe "Could not open input
+     file"; `"... $n:"` is a parse error ("$n:" is parsed as a scoped
+     variable) -> `"${n}:"`; `$t.Contains($o)` is the way to check a
+     multi-line here-string anchor before `.Replace` (a silent no-op
+     otherwise).
+299. **"Everything that remains a generic expansion" is found by a PROBE
+     MATRIX, not by reading the plan.** e314-probe.py: every ";--- name"
+     section x -O0/-O2 x both pipelines x {default, +eis} with the
+     verifier; the verdict OK + the words + the libcalls / F: the fatal /
+     X: a crash; the summary line "runs 800: F 40, OK 680" is read
+     against the design (F 40 = exactly the i16 mulo on the default
+     CPU). At the START of the finalization it found: i128 compiles
+     except the division, add/sub with overflow of every width compile,
+     mul.with.overflow i32/i64 = the fatal, mul.fix i16/i32 = three kinds
+     of generic crashes. The plan's letter ("SETCC chains; the
+     optimization is E4") was wrong about the mechanism.
+300. **The finalization of a stage is itself a step with its own
+     defects.** The honest refusals get owners (unsupported.ll is the
+     executable list: "ONLY the items with E4/E6 owners remain" really
+     means "every remaining line names its owner -- a stage, the
+     hardware, or the spec's scope"); the spec's test list is reviewed
+     against the files and the deviations are recorded in sec. 20
+     (sdivrem.ll impossible; cpu-vm1a/cpu-lsi11-mxps are not separate
+     files; shift-sob-var = shift-var.ll).
+301. **The compaction of a state document (E3.14).** (1) The section
+     numbers that the sources' diagnostics point at are part of the ABI:
+     "§4.5" stays the not-done list (the frozen Russian file and the new
+     English one agree). (2) The lessons are referenced by NUMBER from
+     the sources, the tests and `PDP11.md` -- never renumber; an index by
+     step goes at the top. (3) Before deleting anything: write the
+     pointer to the history (`git show <commit>:PDP11-STATE-EN.md`, the
+     per-step record directories). (4) The facts of the new "what is
+     built" section are EXTRACTED from the sources (the constructor's
+     setOperationAction lines, the SDNodes, the inserter switch, the
+     passes) -- not retold from memory. (5) The numbers come from the
+     logs of the step; the commit table from `git log --format='%h %ad
+     %s'` (lesson 211 again).

@@ -73,6 +73,12 @@
 // лишь с Custom-действием, а тогда деление на константу пошло бы через mulh
 // и пословные сдвиги (пересмотр — E4: и с командами E3.10 mulh-цепочки
 // длиннее вызова).
+// Умножение с переполнением i32/i64 (E3.14). i32: ReplaceNodeResults —
+// произведение удвоенной ширины libcall'ом __muldi3 (lowerWideMulOverflow32),
+// флаг — одно сравнение i32 старшей половины с нулём либо со знаком младшей;
+// на любом CPU. i64: Expand — generic-раскладка типовой легализации (и
+// знаковое, и беззнаковое: перекрёстные произведения половин суть UMULO i32,
+// их принимает та же замена; 3-4 вызова __muldi3), на любом CPU.
 // Деление i16 со знаком (E3.9, §8.3): при +eis SDIV/SREM — Custom, узел
 // PDP11ISD::DIVREM (частное — sub_hi пары, остаток — sub_lo) → псевдо
 // DIVMOD_rr/ir («mov делимое,Rodd; sxt Reven; div src,Reven»); без +eis —
@@ -152,21 +158,46 @@ using namespace llvm;
 
 #define DEBUG_TYPE "pdp11-lower"
 
-// llvm.{s,u}mul.with.overflow: generic-раскладки для этой цели не работают
-// (для i16 без MUL они идут по i8-половинам — нелегальный тип; для i32/i64 —
-// через ADD/SETCC/UMULO-цепочки). Для i16 при +mul узел перехватывает
-// целевой DAGCombine ДО легализации (PerformDAGCombine, E3.8) — до действия
-// дело не доходит. Честный отказ с владельцем: i16 без +mul (нет полного
-// произведения — некому построить узел MUL_LOHI) и i32/i64 (цепочки переноса
-// и generic-сравнения — E3.14).
-[[noreturn]] static void reportFatalMulOverflow(bool IsSigned, EVT VT) {
+// llvm.{s,u}mul.with.overflow: узел I16 попадает в LowerOperation (а не в
+// целевой DAGCombine, E3.8) на CPU без +mul — полного произведения 16×16
+// нет (некому построить узел MUL_LOHI). Честный отказ: не хватает команды
+// аппаратуры (вариант «полное произведение libcall'ом __mulsi3» — кандидат
+// E4; i32/i64 компилируются на любом CPU — libcall __muldi3).
+[[noreturn]] static void reportFatalMulOverflow(bool IsSigned) {
   report_fatal_error(
-      Twine("PDP11: llvm.") + (IsSigned ? "s" : "u") + "mul.with.overflow.i" +
-      Twine(VT.getSizeInBits()) +
-      (VT == MVT::i16
-           ? " требует команду MUL (+mul: -mcpu=vm1g или -mattr=+eis)"
-           : " будет реализован на этапе E3.14 (цепочки переноса)") +
-      "; см. PDP11-STATE.md §4");
+      Twine("PDP11: llvm.") + (IsSigned ? "s" : "u") +
+      "mul.with.overflow.i16 требует команду MUL (+mul: -mcpu=vm1g или "
+      "-mattr=+eis); см. PDP11-STATE.md §4.5");
+}
+
+// llvm.{s,u}mul.fix[.sat] (E3.14): умножение с фиксированной запятой ТЗ не
+// описывает. Generic для i16 не умеет расширять i32-операнд масштаба («Do not
+// know how to expand this operator's operand!»), для i32 с ненулевым
+// масштабом падает assert легализатора («TableId should be non-zero»,
+// LegalizeTypes.h:161) — на 32-битных целях масштаб (i32) легален, поэтому
+// выше по течению этого не видели. Честный отказ вместо падения; масштаб 0
+// без насыщения — это mul (свёртка generic сохранена). i64 оставлен generic:
+// «школьное» разложение через __muldi3 компилируется.
+[[noreturn]] static void reportFatalMulFix(unsigned Opcode) {
+  const char *Name;
+  switch (Opcode) {
+  case ISD::SMULFIX:    Name = "smul.fix"; break;
+  case ISD::UMULFIX:    Name = "umul.fix"; break;
+  case ISD::SMULFIXSAT: Name = "smul.fix.sat"; break;
+  default:              Name = "umul.fix.sat"; break;
+  }
+  report_fatal_error(
+      Twine("PDP11: llvm.") + Name +
+      " — умножение с фиксированной запятой не описано в ТЗ: честный отказ "
+      "(i64 — generic через __muldi3); см. PDP11-STATE.md §4.5");
+}
+
+// «x * y с масштабом 0 без насыщения» — это просто mul (свёртка generic
+// DAGCombiner, до легализации не срабатывает — сохранена в LowerOperation).
+static bool isPlainMulFix(SDNode *N) {
+  return N->getOpcode() != ISD::SMULFIXSAT &&
+         N->getOpcode() != ISD::UMULFIXSAT &&
+         N->getConstantOperandVal(2) == 0;
 }
 
 // Субтаргет вне конструктора (E3.9): hasEIS() нужен в LowerDIVREM; субтаргет
@@ -175,6 +206,11 @@ static bool hasEIS(const SelectionDAG &DAG) {
   return static_cast<const PDP11Subtarget &>(
              DAG.getMachineFunction().getSubtarget())
       .hasEIS();
+}
+static bool hasMUL(const SelectionDAG &DAG) {
+  return static_cast<const PDP11Subtarget &>(
+             DAG.getMachineFunction().getSubtarget())
+      .hasMUL();
 }
 
 // Опция -pdp11-shift-loops (E3.11, §8.1): true (по умолчанию) — сдвиги и
@@ -486,14 +522,30 @@ PDP11TargetLowering::PDP11TargetLowering(const TargetMachine &TM,
   // (udivrem всегда; sdivrem без +eis) — sdiv + srem / udiv + urem (два
   // вызова), LowerDIVREM.
   setOperationAction({ISD::SDIVREM, ISD::UDIVREM}, MVT::i16, Custom);
-  // Умножение с переполнением (llvm.{s,u}mul.with.overflow): generic для
-  // i16 без MUL раскладывает по нелегальным i8-половинам, для i32/i64 —
-  // через ADD/SETCC/UMULO-цепочки; честная диагностика вместо этого. Для
-  // i16 при +mul узел перехватывает целевой DAGCombine ДО легализации
-  // (PerformDAGCombine, E3.8) — до действия дело не доходит; generic-цепочки
-  // i32/i64 — E3.14.
-  setOperationAction({ISD::UMULO, ISD::SMULO}, {MVT::i16, MVT::i32, MVT::i64},
-                     Custom);
+  // Умножение с переполнением (llvm.{s,u}mul.with.overflow). i16 — Custom:
+  // без +mul generic раскладывает по нелегальным i8-половинам (честный
+  // отказ); при +mul узел из IR перехватывает целевой DAGCombine ДО
+  // легализации (PerformDAGCombine, E3.8), а любой узел UMULO i16,
+  // созданный generic-кодом, принимает LowerOperation — та же связка
+  // MUL_LOHI (E3.14). i32 — Custom: произведение удвоенной ширины libcall'ом
+  // __muldi3, одно сравнение i32 (lowerWideMulOverflow32, E3.14; generic
+  // здесь предполагает легальные половины удвоенного типа — assert на
+  // 16-битной цели). i64 — Expand: generic-раскладка (перекрёстные
+  // произведения половин — UMULO i32, т.е. та же замена; 3-4 вызова
+  // __muldi3), на любом CPU.
+  setOperationAction({ISD::UMULO, ISD::SMULO}, MVT::i16, Custom);
+  setOperationAction({ISD::UMULO, ISD::SMULO}, MVT::i32, Custom);
+  setOperationAction({ISD::UMULO, ISD::SMULO}, MVT::i64, Expand);
+  // Умножение с фиксированной запятой llvm.{s,u}mul.fix[.sat] (E3.14): вне
+  // рамок ТЗ. Generic для i16 не умеет расширять i32-операнд масштаба («Do
+  // not know how to expand this operator's operand!»), для i32 с ненулевым
+  // масштабом — assert легализатора (на 16-битных целях не встречалось выше
+  // по течению). Честный отказ с владельцем; масштаб 0 без насыщения — это
+  // mul (свёртка generic сохранена). i64 оставлен generic: «школьное»
+  // разложение через __muldi3 компилируется.
+  setOperationAction({ISD::SMULFIX, ISD::UMULFIX, ISD::SMULFIXSAT,
+                      ISD::UMULFIXSAT},
+                     {MVT::i16, MVT::i32}, Custom);
 
   // Кадровые узлы (E2.6, §7.3/§7.4): FRAMEADDR/RETURNADDR (только depth 0),
   // STACKSAVE/STACKRESTORE, DYNAMIC_STACKALLOC (VLA: функция получает
@@ -1183,6 +1235,11 @@ SDValue PDP11TargetLowering::LowerBR_JT(SDValue Op, SelectionDAG &DAG) const {
                      Table);
 }
 
+// Опережающее объявление (определение — после correctUnsignedHigh, ей нужна
+// та): llvm.{s,u}mul.with.overflow.i16 при +mul — произведение + флаг.
+static void buildMulOverflow16(SDNode *N, SelectionDAG &DAG, SDValue &Lo,
+                               SDValue &Ovf);
+
 // Точка входа Custom-легализации для узлов с ЛЕГАЛЬНЫМИ типами
 // (GlobalAddress/ExternalSymbol/BlockAddress/JumpTable — адреса и таблица
 // переходов, BR_CC/SETCC/SELECT_CC i16, BR_JT, кадровые узлы —
@@ -1302,8 +1359,35 @@ SDValue PDP11TargetLowering::LowerOperation(SDValue Op,
     return SDValue();
   case ISD::UMULO:
   case ISD::SMULO:
-    reportFatalMulOverflow(Op.getOpcode() == ISD::SMULO,
-                           Op.getOperand(0).getValueType());
+    // Только i16 (i32 — ReplaceNodeResults, i64 — Expand). При +mul — та
+    // же связка, что в DAGCombine (сюда попадает лишь узел, созданный
+    // generic-кодом: из IR узел перехвачен до легализации); результат — узел
+    // с теми же значениями (i16, i1): контракт LowerOperation для
+    // многорезультатного узла (оп-легализатор заменяет все результаты).
+    // Без +mul — честный отказ.
+    assert(Op.getOperand(0).getValueType() == MVT::i16 &&
+           "PDP11: Custom-действие UMULO/SMULO — только i16");
+    if (hasMUL(DAG)) {
+      SDValue Lo, Ovf;
+      buildMulOverflow16(Op.getNode(), DAG, Lo, Ovf);
+      return DAG.getNode(ISD::MERGE_VALUES, SDLoc(Op),
+                         DAG.getVTList(MVT::i16, Op.getNode()->getValueType(1)),
+                         Lo, Ovf);
+    }
+    reportFatalMulOverflow(Op.getOpcode() == ISD::SMULO);
+  case ISD::SMULFIX:
+  case ISD::UMULFIX:
+  case ISD::SMULFIXSAT:
+  case ISD::UMULFIXSAT:
+    // i16 (E3.14): результат легальный, операнд масштаба i32 — нет, и
+    // типовая легализация не расширяет его сама (Custom его перехватывает).
+    // Масштаб 0 без насыщения — mul; иначе честный отказ (вне рамок ТЗ).
+    assert(Op.getValueType() == MVT::i16 &&
+           "PDP11: Custom-действие mul.fix в LowerOperation — только i16");
+    if (isPlainMulFix(Op.getNode()))
+      return DAG.getNode(ISD::MUL, SDLoc(Op), MVT::i16, Op.getOperand(0),
+                         Op.getOperand(1));
+    reportFatalMulFix(Op.getOpcode());
   case ISD::FRAMEADDR:
     return LowerFRAMEADDR(Op, DAG);
   case ISD::RETURNADDR:
@@ -1469,6 +1553,108 @@ static SDValue combineWideMul(SDNode *N, SelectionDAG &DAG) {
   SDValue HiPair = DAG.getNode(ISD::BUILD_PAIR, dl, MVT::i32, Up, Up);
   return DAG.getNode(ISD::BUILD_PAIR, dl, MVT::i64, Pair, HiPair);
 }
+
+// llvm.{s,u}mul.with.overflow.i16 при +mul (E3.8): произведение — узел
+// MUL_LOHI (младшее слово), флаг переполнения — сравнение старшего слова со
+// знаком младшего (SRA lo,15 = «tst; sxt») либо, для беззнакового, с нулём
+// (старшее слово — с поправками). Флаг не используется — второе значение
+// мёртвое (undef), произведение строит обычный mul i16. Два потребителя:
+// целевой DAGCombine (узел из IR, до легализации) и LowerOperation (любой
+// узел UMULO i16, созданный generic-кодом; сегодня легализатор таких не
+// создаёт — половины i64 суть i32, их принимает lowerWideMulOverflow32;
+// путь оставлен для целостности).
+static void buildMulOverflow16(SDNode *N, SelectionDAG &DAG, SDValue &Lo,
+                               SDValue &Ovf) {
+  EVT VT = N->getValueType(0);
+  EVT BitVT = N->getValueType(1);
+  assert(VT == MVT::i16 && "PDP11: mul.with.overflow — только i16");
+  SDLoc dl(N);
+  bool Signed = N->getOpcode() == ISD::SMULO;
+  SDValue A = N->getOperand(0);
+  SDValue B = N->getOperand(1);
+  if (!N->hasAnyUseOfValue(1)) {
+    // Флаг не используется: второе значение (мёртвое) — undef.
+    Lo = DAG.getNode(ISD::MUL, dl, VT, A, B);
+    Ovf = DAG.getUNDEF(BitVT);
+    return;
+  }
+  SDValue Mul = DAG.getNode(PDP11ISD::MUL_LOHI, dl,
+                            DAG.getVTList(MVT::i16, MVT::i16), A, B);
+  Lo = Mul.getValue(0);
+  SDValue Hi = Mul.getValue(1);
+  SDValue Ref;
+  if (Signed) {
+    Ref = DAG.getNode(ISD::SRA, dl, VT, Lo,
+                      DAG.getShiftAmountConstant(15, VT, dl));
+  } else {
+    Hi = correctUnsignedHigh(DAG, dl, Hi, A, B);
+    Ref = DAG.getConstant(0, dl, VT);
+  }
+  Ovf = DAG.getSetCC(dl, BitVT, Hi, Ref, ISD::SETNE);
+}
+
+// llvm.{s,u}mul.with.overflow.i32 (E3.14): произведение удвоенной ширины —
+// libcall __muldi3 расширенных операндов (знаково для smul, нулями для umul;
+// четыре слова-половины i32 как четыре аргумента i32 — раскладка стека та же,
+// что у двух i64: lo, hi, lo, hi), флаг — старшая половина произведения
+// против нуля (umul) либо против расширения знака младшей половины (smul:
+// «tst; sxt» младшего слова в обоих словах) — одно сравнение i32 (цепочка
+// E3.4/E3.5). Generic так умеет только для знакового (forceExpandWideMUL) и
+// предполагает легальные половины удвоенного типа (на 16-битной цели —
+// assert SplitInteger); беззнаковому нужны полные произведения половин
+// (команда MUL). Эту же замену получает каждый узел UMULO i32, созданный
+// легализатором в generic-раскладке беззнакового i64 (половины i64 — i32).
+// Контракт ReplaceNodeResults: значение 0 — младшая половина
+// (i32: BUILD_PAIR слов, расщепит типовая легализация), значение 1 — флаг i1.
+static void lowerWideMulOverflow32(SDNode *N,
+                                   SmallVectorImpl<SDValue> &Results,
+                                   SelectionDAG &DAG,
+                                   const TargetLowering &TLI) {
+  EVT VT = MVT::i32;
+  SDLoc dl(N);
+  bool Signed = N->getOpcode() == ISD::SMULO;
+  SDValue A = N->getOperand(0);
+  SDValue B = N->getOperand(1);
+  SDValue Zero = DAG.getConstant(0, dl, VT);
+  SDValue Sign = DAG.getShiftAmountConstant(31, VT, dl);
+  SDValue AHi = Signed ? DAG.getNode(ISD::SRA, dl, VT, A, Sign) : Zero;
+  SDValue BHi = Signed ? DAG.getNode(ISD::SRA, dl, VT, B, Sign) : Zero;
+  SDValue Ops[4] = {A, AHi, B, BHi};
+  TargetLowering::MakeLibCallOptions CallOptions;
+  CallOptions.setIsSigned(Signed);
+  CallOptions.setIsPostTypeLegalization(true);
+  SDValue Ret =
+      TLI.makeLibCall(DAG, RTLIB::MUL_I64, MVT::i64, Ops, CallOptions, dl)
+          .first;
+  // Результат после типовой легализации — MERGE_VALUES четырёх слов i16
+  // (IsPostTypeLegalization): lo…hi.
+  assert(Ret->getOpcode() == ISD::MERGE_VALUES && Ret->getNumValues() == 4 &&
+         "PDP11: __muldi3 — четыре слова");
+  SDValue Lo32 = packWordList(DAG, dl, VT,
+                              {Ret.getOperand(0), Ret.getOperand(1)});
+  SDValue Hi32 = packWordList(DAG, dl, VT,
+                              {Ret.getOperand(2), Ret.getOperand(3)});
+  SDValue Ovf;
+  if (!N->hasAnyUseOfValue(1)) {
+    Ovf = DAG.getUNDEF(N->getValueType(1));
+  } else {
+    SDValue Ref;
+    if (Signed) {
+      // Знак младшей половины (бит 31 -- старший бит слова 1), расширенный на
+      // оба слова: «tst; sxt» этого слова. (Слово 0 -- ошибка первой сборки,
+      // пойманная симулятором: бит 15 -- это не знак i32.)
+      SDValue N16 = DAG.getNode(ISD::SRA, dl, MVT::i16, Ret.getOperand(1),
+                                DAG.getShiftAmountConstant(15, MVT::i16, dl));
+      Ref = packWordList(DAG, dl, VT, {N16, N16});
+    } else {
+      Ref = Zero;
+    }
+    Ovf = DAG.getSetCC(dl, N->getValueType(1), Hi32, Ref, ISD::SETNE);
+  }
+  Results.push_back(Lo32);
+  Results.push_back(Ovf);
+}
+
 
 // ADD/SUB i32/i64 (E3.3, §7.4): целевой узел ADD32/ADD64/SUB32/SUB64 —
 // результат слова lo…hi, операнды — слова a0…, b0… (цепочки ADD/ADC и
@@ -2019,7 +2205,27 @@ void PDP11TargetLowering::ReplaceNodeResults(
     return;
   case ISD::UMULO:
   case ISD::SMULO:
-    reportFatalMulOverflow(N->getOpcode() == ISD::SMULO, VT);
+    // i32 (E3.14): произведение удвоенной ширины — libcall __muldi3, одно
+    // сравнение i32 (generic предполагает легальные половины удвоенного
+    // типа — assert на 16-битной цели). i64 — Expand: его раскладка
+    // создаёт UMULO i32, они возвращаются сюда (3 вызова __muldi3).
+    assert(VT == MVT::i32 && "PDP11: Custom-действие UMULO/SMULO — только i32");
+    lowerWideMulOverflow32(N, Results, DAG, *this);
+    return;
+  case ISD::SMULFIX:
+  case ISD::UMULFIX:
+  case ISD::SMULFIXSAT:
+  case ISD::UMULFIXSAT:
+    // i32 (E3.14): результат нелегальный (расширенный тип). Масштаб 0 без
+    // насыщения — mul i32 (типовая легализация раскроет его в libcall);
+    // иначе честный отказ (generic здесь падает — assert легализатора).
+    assert(VT == MVT::i32 && "PDP11: Custom-действие mul.fix — только i32");
+    if (isPlainMulFix(N))
+      Results.push_back(DAG.getNode(ISD::MUL, SDLoc(N), VT,
+                                    N->getOperand(0), N->getOperand(1)));
+    else
+      reportFatalMulFix(N->getOpcode());
+    return;
   case ISD::ADD:
   case ISD::SUB:
     // Действие Custom стоит только для i32/i64: целевой узел — слова
@@ -2088,8 +2294,10 @@ void PDP11TargetLowering::ReplaceNodeResults(
 // «TST; SXT», раньше — libcall __ashrhi3) либо, для беззнакового, старшего
 // слова с
 // поправками с нулём. Флаг не используется — произведение строит обычный
-// mul i16 (формы E3.7). Для i32/i64 узел с переполнением остаётся как есть —
-// честный отказ в LowerOperation (цепочки переноса — E3.14).
+// mul i16 (формы E3.7). Для i32/i64 узел с переполнением остаётся как есть:
+// i32 — ReplaceNodeResults (__muldi3), i64 — Expand (E3.14). Сама связка —
+// buildMulOverflow16 (её же принимает LowerOperation для узлов, созданных
+// generic-кодом).
 SDValue PDP11TargetLowering::PerformDAGCombine(SDNode *N,
                                                DAGCombinerInfo &DCI) const {
   SelectionDAG &DAG = DCI.DAG;
@@ -2113,32 +2321,12 @@ SDValue PDP11TargetLowering::PerformDAGCombine(SDNode *N,
   default:
     return SDValue();
   }
-  EVT VT = N->getValueType(0);
-  if (VT != MVT::i16)
+  // i32/i64 — не здесь (E3.14: ReplaceNodeResults / Expand): узел не трогаем.
+  if (N->getValueType(0) != MVT::i16)
     return SDValue();
-  SDLoc dl(N);
-  bool Signed = N->getOpcode() == ISD::SMULO;
-  SDValue A = N->getOperand(0);
-  SDValue B = N->getOperand(1);
-  if (!N->hasAnyUseOfValue(1)) {
-    // Флаг не используется: второе значение (мёртвое) — undef.
-    return DCI.CombineTo(N, DAG.getNode(ISD::MUL, dl, VT, A, B),
-                         DAG.getUNDEF(N->getValueType(1)));
-  }
-  SDValue Mul = DAG.getNode(PDP11ISD::MUL_LOHI, dl,
-                            DAG.getVTList(MVT::i16, MVT::i16), A, B);
-  SDValue Lo = Mul.getValue(0);
-  SDValue Hi = Mul.getValue(1);
-  SDValue Ref;
-  if (Signed) {
-    Ref = DAG.getNode(ISD::SRA, dl, VT, Lo,
-                      DAG.getShiftAmountConstant(15, VT, dl));
-  } else {
-    Hi = correctUnsignedHigh(DAG, dl, Hi, A, B);
-    Ref = DAG.getConstant(0, dl, VT);
-  }
-  SDValue Ov = DAG.getSetCC(dl, N->getValueType(1), Hi, Ref, ISD::SETNE);
-  return DCI.CombineTo(N, Lo, Ov);
+  SDValue Lo, Ovf;
+  buildMulOverflow16(N, DAG, Lo, Ovf);
+  return DCI.CombineTo(N, Lo, Ovf);
 }
 
 //===----------------------------------------------------------------------===//

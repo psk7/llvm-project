@@ -7,8 +7,9 @@
 ;   * беззнаковое: старшее слово с поправками (hi_s + (a<0 ? b : 0) +
 ;     (b<0 ? a : 0)) != 0.
 ; Флаг не используется — произведение строит обычный mul i16 (формы E3.7,
-; нечётный регистр). Без +mul — честный отказ (unsupported.ll: smulo.ll);
-; i32/i64 — честный отказ до E3.14.
+; нечётный регистр). Без +mul — честный отказ (unsupported.ll: mulo16s.ll);
+; i32/i64 — сделано на E3.14 (mul-overflow-wide.ll: libcall __muldi3
+; удвоенной ширины / generic-раскладка).
 ;
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -mattr=+eis -O0 -verify-machineinstrs -o - %s | FileCheck %s --check-prefix=CHECK
 ; RUN: llc -mtriple=pdp11-unknown-none-elf -mattr=+eis -O0 -verify-machineinstrs -enable-new-pm -o - %s | FileCheck %s --check-prefix=CHECK

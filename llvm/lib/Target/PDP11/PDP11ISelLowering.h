@@ -61,14 +61,21 @@
 //     EIS, E3.11; опция -pdp11-shift-loops=false — libcall),
 //     udivrem,
 //     подсчёт битов — Custom → makeLibCall; soft-float f32/f64 —
-//     генерик (SoftenFloat) без целевого кода; умножение с переполнением
-//     i32/i64 и i16 без +mul — честный отказ (E3.14);
+//     генерик (SoftenFloat) без целевого кода; умножение с переполнением:
+//     i16 при +mul — узел MUL_LOHI (E3.8), без +mul — честный отказ; i32 —
+//     libcall __muldi3 удвоенной ширины + одно сравнение i32 (E3.14);
+//     i64 — Expand (generic: 3-4 вызова __muldi3); llvm.{s,u}mul.fix[.sat]
+//     i16/i32 — честный
+//     отказ (вне рамок ТЗ; масштаб 0 без насыщения — mul; i64 — generic
+//     через __muldi3; E3.14);
 //   * полное произведение i16 (E3.8, §8.3): узел MUL_LOHI (слова произведения
 //     со знаком; формы MUL_PAIR_rr/ir — «mul src,Reven», пара GR32Pair);
 //     строит его только целевой DAGCombine при +mul (PerformDAGCombine):
 //     «mul (sext i16 a), (sext i16 b)» i32/i64 — одна MUL вместо __mulsi3
 //     (zext/zext — старшее слово с поправками), llvm.{s,u}mul.with.overflow
-//     i16 — произведение + флаг. Действия легализации не меняются: ISD-узлы
+//     i16 — произведение + флаг (узлы UMULO i16, созданные generic-кодом,
+//     принимает LowerOperation — та же связка buildMulOverflow16; E3.14).
+//     Действия легализации не меняются: ISD-узлы
 //     MULHS/MULHU/*MUL_LOHI остаются Expand (их generic-создатели
 //     BuildSDIV/expandMUL/expandMULO проверяют isOperationLegalOrCustom, а с
 //     Custom-действием деление на константу шло бы через mulh и пословные
@@ -142,9 +149,16 @@ public:
   ///     or(shl,srl) с масками mod 16;
   ///     Сдвиги i32/i64 (E3.12) перехватывает типовая легализация
   ///     (ReplaceNodeResults) — сюда они не попадают;
-  ///   * UMULO/SMULO (E3.8): сюда попадают только i32/i64 и i16 без +mul —
-  ///     честный отказ (E3.14); i16 при +mul перехватывает PerformDAGCombine
-  ///     до легализации;
+  ///   * UMULO/SMULO (E3.8/E3.14): i16 при +mul из IR перехватывает
+  ///     PerformDAGCombine до легализации; сюда попадает любой узел i16,
+  ///     созданный generic-кодом, — при +mul та же связка
+  ///     (buildMulOverflow16), без +mul — честный отказ; i32 —
+  ///     ReplaceNodeResults (lowerWideMulOverflow32: libcall __muldi3 +
+  ///     сравнение i32), i64 — Expand (его раскладка создаёт UMULO i32);
+  ///   * llvm.{s,u}mul.fix[.sat] i16 (E3.14): результат легальный, операнд
+  ///     масштаба i32 — нет (типовая легализация его не расширяет — сама не
+  ///     умеет): масштаб 0 без насыщения — mul, иначе честный отказ (вне
+  ///     рамок ТЗ); i32 — ReplaceNodeResults (то же), i64 — generic;
   ///   * BR_CC i32/i64 и BRCOND с i1-условием «setcc i32/i64» (E3.4):
   ///     lowerWideBrCC/lowerWideBrcond — перехват на типовой легализации,
   ///     до генерик-расщепления с его select_cc-деревьями: целевой узел
