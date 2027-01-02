@@ -29,6 +29,7 @@ are only appended):
 | 282-289 | E3.13: tjumptable, the fall-through of a moved tail, CMP = src - dst, a chain of adds at -O0, the SPEC and UB, inline asm in a .ll, the tools tested on the old side |
 | 290-301 | E3.14: the generic expansions and the legal halves, the Custom action by the operand type, LowerOperation's multi-result contract, the sign word of an i32, the octal offsets, the simulator's sret harness, the self-contained probe sections, FileCheck's regex classes, the probe matrix of the finalization, the compaction of a state document |
 | 302 | The E4 planning (E4.0): one feature per step, the BEFORE list, the metric tool first, the safety net before the producers, the reserve |
+| 303 | E4.0 (the decisions): the resolved entries in the plan, a delegated choice with the return condition, the mandatory re-asks bound to the records, one row in the spec's log, the two stock libcall families of the atomics, the encoding by the bytes, the output re-checked before the commit |
 
 1. `RegisterClass<..., [i16], ...>` -- the types as a LIST (`[i16]`, not `i16`).
 2. TableGen has NO octal literals `0o...` -- only dec/hex/0b (we write dec + a
@@ -2620,8 +2621,6 @@ are only appended):
      logs of the step; the commit table from `git log --format='%h %ad
      %s'` (lesson 211 again).
 302. **The plan of an optimization stage (the E4 planning; the user's
-
-302. **The plan of an optimization stage (the E4 planning; the user's
      instruction: not too large a step, not too many steps).** (1) ONE
      feature per step, S or M; the larger entries carry a marked SPLIT
      POINT (a)/(b) and a decision point to drop the second half. (2) The
@@ -2643,3 +2642,35 @@ are only appended):
      `__atomic_*_N` libcalls (not `__sync_*`; the `order` argument is an
      i32 -- a TODO for 16-bit int targets, AtomicExpandPass.cpp:2084),
      LSR asks isIndexedLoadLegal itself (LoopStrengthReduce.cpp:1461).
+303. **The resolution of the decision points of a plan (E4.0, the
+     continuation of 2027-01-02).** (1) The user's decisions are written
+     INTO the plan as resolved entries: who decided (the user / the agent
+     by the delegation), the date, what changes in the step entries; the
+     entry itself is rewritten -- the plan stays the single source for
+     the next sessions. (2) A delegated decision is recorded as the
+     agent's choice WITH the reasons and the return condition (DP2: R1
+     returns if the probes of E4.10 require it). (3) The user's "re-ask
+     before it is needed" (DP5, DP9) becomes a MANDATORY re-ask bound to
+     the concrete preparation record (E4.1: the -O0 folding; E4.9: the
+     level of the MIR passes; E4.13: the pushed arguments) -- a new
+     session cannot forget it. (4) A decision that deviates from the
+     spec goes to `PDP11.md` sec. 20 as ONE row (in Russian); the
+     sections of the spec are not rewritten. (5) The atomics -- TWO
+     stock mechanisms in LLVM 23: the IR pass AtomicExpand emits
+     `__atomic_*_N` with an i32 `order` (AtomicExpandPass.cpp:2084; only
+     when getMaxAtomicSizeInBitsSupported is below the size of the
+     operation, :267-273); the legalizer's Expand emits `__sync_*_N`
+     without any order (LegalizeDAG.cpp:4788-4825, RTLIB::getSYNC --
+     TargetLoweringBase.cpp:853-889; i32/i64: LegalizeIntegerTypes.cpp:
+     3448-3472). For a uniprocessor with a 16-bit int the second family
+     fits; load/store/fence have no stock function without the order ->
+     the own definitions (the contract for E7). (6) The encoding of a
+     file is determined by its BYTES (the UTF-8 lead pairs D0/D1, a
+     strict decode) or by the read tool -- never by what the console
+     shows: a UTF-8 file read with GetEncoding(866) and printed in a
+     CP866 console shows correct Russian (the bytes make a round trip);
+     `PDP11.md` is UTF-8/LF/no BOM like the other documents. (7) The
+     output of a patcher is checked line by line BEFORE the commit: the
+     commit E4.0 carried a duplicated first line of lesson 302 (found at
+     the next fixation; the check "the lesson N exactly once" must cover
+     the NEW lessons too).

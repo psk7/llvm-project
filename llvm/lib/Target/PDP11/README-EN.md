@@ -32,8 +32,9 @@ SOB loops, the indirect jumps and the jump table, the libcalls, i128 and the
 overflow intrinsics) are done; stage E3 was closed by its finalization
 E3.14. The next stage -- E4 (the full addressing modes in CodeGen, RMW,
 auto-increment/decrement, the removal of the comparisons, atomics; `PDP11.md`
-sec. 2/9/10) is planned (2027-01-02: `PDP11-STATE-EN.md` sec. 4.6 -- 14
-steps in 6 blocks + the reserve; the execution is not started).
+sec. 2/9/10) is planned and approved by the user (2027-01-02:
+`PDP11-STATE-EN.md` sec. 4.6 -- 14 steps in 6 blocks + the reserve, the
+decisions in sec. 4.6.4; the execution is not started).
 
 `llc` works in both pipelines (legacy and `-enable-new-pm`) at -O0..-O2:
 
