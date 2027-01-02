@@ -28,6 +28,7 @@ are only appended):
 | 269-281 | E3.12: a cost model's overheads, a self-test's domain, poison is not a reference, the renum of a MIR INPUT, "M" with an empty diff, the vreg captures, an inline python -c, a section's check blocks before the IR |
 | 282-289 | E3.13: tjumptable, the fall-through of a moved tail, CMP = src - dst, a chain of adds at -O0, the SPEC and UB, inline asm in a .ll, the tools tested on the old side |
 | 290-301 | E3.14: the generic expansions and the legal halves, the Custom action by the operand type, LowerOperation's multi-result contract, the sign word of an i32, the octal offsets, the simulator's sret harness, the self-contained probe sections, FileCheck's regex classes, the probe matrix of the finalization, the compaction of a state document |
+| 302 | The E4 planning (E4.0): one feature per step, the BEFORE list, the metric tool first, the safety net before the producers, the reserve |
 
 1. `RegisterClass<..., [i16], ...>` -- the types as a LIST (`[i16]`, not `i16`).
 2. TableGen has NO octal literals `0o...` -- only dec/hex/0b (we write dec + a
@@ -2618,3 +2619,27 @@ are only appended):
      passes) -- not retold from memory. (5) The numbers come from the
      logs of the step; the commit table from `git log --format='%h %ad
      %s'` (lesson 211 again).
+302. **The plan of an optimization stage (the E4 planning; the user's
+
+302. **The plan of an optimization stage (the E4 planning; the user's
+     instruction: not too large a step, not too many steps).** (1) ONE
+     feature per step, S or M; the larger entries carry a marked SPLIT
+     POINT (a)/(b) and a decision point to drop the second half. (2) The
+     output of the old tests WILL change -- the BEFORE list (which
+     functions and why) is predicted before the comparison; the simulator
+     executes the old tests on their new code. (3) The metric tool comes
+     FIRST (the bytes of the code of every test, before -> after -- the
+     numbers from a tool, lesson 211). (4) The safety net (the predicate,
+     the verifier, the assert) is a step of its own BEFORE the first
+     producer of the dangerous forms. (5) A level of a proposed scheme
+     that another level covers (the DAG indexed loads against the MIR
+     pass) is a RESERVE item with the probe that triggers it -- not a
+     step. (6) The candidates are a numbered reserve: each "becomes a
+     step only by the user's decision". (7) The plan is checked against
+     the tree BEFORE it is written: three references of the spec were
+     outdated in LLVM 23.1.7 -- isLegalToFold/isProfitableToFold are not
+     target hooks any more (SelectionDAGISel.cpp:2418-2433: nothing folds
+     a load at -O0), the atomics go through AtomicExpand with the
+     `__atomic_*_N` libcalls (not `__sync_*`; the `order` argument is an
+     i32 -- a TODO for 16-bit int targets, AtomicExpandPass.cpp:2084),
+     LSR asks isIndexedLoadLegal itself (LoopStrengthReduce.cpp:1461).

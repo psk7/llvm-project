@@ -14,15 +14,15 @@ details are in `PDP11.md` sec. 20 (the decision log) and in git.
   decision log (sec. 20).
 - **Operational status**: `PDP11-STATE-EN.md` in the root of the tree
   (mandatory reading before continuing the work: the environment and the
-  recipe, what is built and how it is arranged, the invariants, the input
-  for the E4 planning, the tools). The Russian original `PDP11-STATE.md` is
+  recipe, what is built and how it is arranged, the invariants, the E4
+  plan and its input, the tools). The Russian original `PDP11-STATE.md` is
   frozen as of 2026-12-17 and is kept only as a reference.
 - **API lessons** (TableGen / LLVM 23): `PDP11-LESSONS-EN.md` in the root of
   the tree (numbered; an index by step at the top).
 - **Target triple**: `pdp11-unknown-none-elf`.
 - **Enabling in the build**: `-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=PDP11`.
 
-## Current state (2027-01-01): the stages E0, E1, E2 and E3 are complete
+## Current state (2027-01-02): the stages E0, E1, E2 and E3 are complete
 
 E0 (the architecture registration), E1 (the MC layer), E2 (the minimal
 CodeGen) and E3 (the types i1/i8/i32/i64: the logic, the multiword ADD/SUB,
@@ -32,8 +32,8 @@ SOB loops, the indirect jumps and the jump table, the libcalls, i128 and the
 overflow intrinsics) are done; stage E3 was closed by its finalization
 E3.14. The next stage -- E4 (the full addressing modes in CodeGen, RMW,
 auto-increment/decrement, the removal of the comparisons, atomics; `PDP11.md`
-sec. 2/9/10) -- is not planned yet: the input for the planning is
-`PDP11-STATE-EN.md` sec. 4.
+sec. 2/9/10) is planned (2027-01-02: `PDP11-STATE-EN.md` sec. 4.6 -- 14
+steps in 6 blocks + the reserve; the execution is not started).
 
 `llc` works in both pipelines (legacy and `-enable-new-pm`) at -O0..-O2:
 

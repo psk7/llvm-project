@@ -17,7 +17,7 @@
 > (byte-exact on Cyrillic; a byte check after it -- `fixa-check.py`).
 >
 > **This file was COMPACTED at E3.14 (2027-01-01, the user's instruction):
-> 5158 lines -> about 1417.** Removed: the per-step narratives of sec. 3
+> 5158 lines -> 1417 (plus the E4 plan).** Removed: the narratives of sec. 3
 > (the results of E3.1-E3.13), the step sketches of the E3 plan with their
 > status records, the per-step history of the numbers and of the user's build,
 > the listings of the per-step tools. Kept: what is built AS OF E3.14 and how
@@ -29,25 +29,18 @@
 > patcher = the source of truth of the edits, the generators) -- the
 > directories `R:\etc\temp\opencode\e3N\` (sec. 5.2).
 >
-> Checkpoint updated: **2027-01-01 -- STAGE E3 IS CLOSED: E3.14 (the
-> finalization) DONE; the working tree awaits the user's commit "PDP11
-> E3.14" (the base is abf0592cdbfc "PDP11 E3.13").** E3.14: the review of the
-> spec sec. 17 coverage (sec. 2.10); "everything that remains a generic
-> expansion" fixated by tests and executed by the simulator --
-> llvm.{s,u}{add,sub,mul}.with.overflow of every width, i128 (sec. 2.4);
-> llvm.{s,u}mul.with.overflow i32/i64, an honest fatal until E3.14, now
-> compile on every CPU (i32: one libcall __muldi3 of the double width, the
-> target lowering lowerWideMulOverflow32; i64: the generic expansion through
-> the same replacement); the two pre-existing generic crashes
-> (llvm.{s,u}mul.fix i16/i32, found at E3.7/E3.8) are an honest fatal with an
-> owner; the regression over the 9 paths:
-> 1171 tests = 1115 PASS + 55 Unsupported + 1 XFAIL; the extended run:
-> 5652 unchanged (5634 + 3 + 15); the user's Debug build:
-> 17 steps, 0 warnings; the replay stand 740/740 RUN lines,
-> 204 variants byte-for-byte except the known 6; the simulator on it
-> 778 984 cases, 0 mismatches. The state documents are compacted.
-> **The next step -- only on the user's explicit instruction: the PLANNING of
-> stage E4** (the input: sec. 4.4, sec. 4.5, `PDP11.md` sec. 2/9/10/7.6).
+> Checkpoint updated: **2027-01-02 -- STAGE E3 IS COMMITTED AND CLOSED
+> (E3.14 = 187dd60fe433 "PDP11 E3.14"; the compact state = 64ff1726a748
+> "PDP11 E3 State"). STAGE E4 IS PLANNED -- the plan is sec. 4.6 (14
+> steps in 6 blocks + the reserve, the decision points DP1-DP9); the
+> execution is NOT started.** The baselines of E4 (the numbers of E3.14):
+> the regression over the 9 paths: 1171 tests = 1115 PASS + 55 Unsupported
+> + 1 XFAIL; the extended run: 5652 (5634 + 3 + 15); the user's Debug
+> build: the replay stand 740/740 RUN lines, 204 variants byte-for-byte
+> except the known 6; the simulator 778 984 cases, 0 mismatches; the asm
+> stand `e27-replay-e314\`; CodeGen/PDP11 58 tests, 741 RUN lines.
+> **The next step -- only on the user's explicit instruction: E4.1 after
+> the approval of the plan (sec. 4.6).**
 >
 > **Working rule: one step per session -- implementation -> control lit
 > tests -> regression -> fixation (this file, the target's `README-EN.md`,
@@ -63,8 +56,9 @@
 | E0 | 2026-12-13: 8ecca1f9b8bd (with E1.1-E1.3), 7ff18d995ca6, ab4937f9a2f1, 558038307c35, c2e910206868 (E1.4-E1.7) | the registration: the Triple `pdp11`, ELF `EM_PDP11` / `EF_PDP11_*` / `R_PDP11_*` (RELA), the tools read the objects (10 lit tests, TripleTest 29/29) | git; `PDP11.md` sec. 3 |
 | E1 | 2026-12-14: 27b1479eca6e | the MC layer: the TD of the base set + EIS/FIS/VM1, the hand-written assembler (the octal lexing, the local labels `n$`, .blkw/.blkb/.even/.word..., the feature gating, the model-dependent checks), the emitter, the fixups and the relaxation, the relocations, the disassembler, the octal output | sec. 2.1; the tests `MC/PDP11` (30 files), `MC/Disassembler/PDP11` (4) |
 | E2 | 2026-12-14/15: 16722db8a3da, 6c3f989a6ee5, 2f7fca3c9c0f, 37e9bde6a965, c05d87cd85e0, 94ac446a078a, 88a2c92d6110 (E2.7); the E2.5 fix f30341c73e44; the fixes (a) 866fd3555b69, (b) 1b3dae203931, (c) 06b5bde4ca40 (a BACKPORT of the upstream PR #238888); the English documents 04572b6c8ae2 | the minimal CodeGen: i16, calls, the frame, load/store, branching -- both pipelines, -O0..-O2; the octal asm output (the common hook `MCAsmInfo::printInt`); four defects of E2.7 and the family (a)/(b)/(c) closed | sec. 2.2, 2.3, 2.7; the step-by-step history: `git show 88a2c92d6110:PDP11-STATE.md`; `PDP11.md` sec. 20 |
-| E3 | E3.1 47bbdb45fbf2, E3.2 a32153213dd8 (2026-12-16), E3.3 0fb9d1062821 (12-17), E3.4 48d3b309756b, E3.5 7978390b8b70 (12-22), E3.6 48fa4cf5fed0 (12-23), E3.7 354110a69028 (12-24), E3.8 0323c0d10f9f, E3.9 fb953625a051, E3.9b d0f7f6b3cf6d (12-25), E3.10 1a26c6aab4e2 (12-26), E3.11 6f915af6733e (12-29), E3.12 25218a34acad (12-31), E3.13 abf0592cdbfc (2027-01-01), E3.14 -- NOT COMMITTED (awaiting "PDP11 E3.14"); the plan 3fe6ad857b4a | the types i1/i8/i32/i64 and their operations: the logic (E3.2), the multiword ADD/SUB (E3.3), the comparisons -- branching and value (E3.4, E3.5), the bytes (E3.6), the multiplication and division at +mul/+eis (E3.7-E3.9), the shifts and rotations -- the tables of sec. 8.1/8.2 and the SOB loops (E3.10-E3.12), the indirect jumps and the jump table (E3.13), the libcalls (E3.1), i128 and the overflow intrinsics (E3.14); the fix of the VLA + call frames miscompile (E3.9b) | sec. 2.4-2.6 (the consolidated table), sec. 3.1 (the step list with the deviations); `PDP11.md` sec. 20, rows E3.1-E3.14; the lessons 81-301 |
-| E4-E8 | -- | NOT PLANNED yet (`PDP11.md` sec. 2: E4 -- the optimizations, atomics; E5 -- varargs, tail calls, interrupt; E6 -- Clang; E7 -- PIC, lld, compiler-rt, DWARF; E8 -- LLDB) | the input for the E4 planning: sec. 4.4, sec. 4.5 |
+| E3 | E3.1 47bbdb45fbf2, E3.2 a32153213dd8 (2026-12-16), E3.3 0fb9d1062821 (12-17), E3.4 48d3b309756b, E3.5 7978390b8b70 (12-22), E3.6 48fa4cf5fed0 (12-23), E3.7 354110a69028 (12-24), E3.8 0323c0d10f9f, E3.9 fb953625a051, E3.9b d0f7f6b3cf6d (12-25), E3.10 1a26c6aab4e2 (12-26), E3.11 6f915af6733e (12-29), E3.12 25218a34acad (12-31), E3.13 abf0592cdbfc, E3.14 187dd60fe433 (2027-01-01), the compact state 64ff1726a748 (2027-01-02); the E3 plan 3fe6ad857b4a | the types i1/i8/i32/i64 and their operations: the logic (E3.2), the multiword ADD/SUB (E3.3), the comparisons -- branching and value (E3.4, E3.5), the bytes (E3.6), the multiplication and division at +mul/+eis (E3.7-E3.9), the shifts and rotations -- the tables of sec. 8.1/8.2 and the SOB loops (E3.10-E3.12), the indirect jumps and the jump table (E3.13), the libcalls (E3.1), i128 and the overflow intrinsics (E3.14); the fix of the VLA + call frames miscompile (E3.9b) | sec. 2.4-2.6 (the consolidated table), sec. 3.1 (the step list with the deviations); `PDP11.md` sec. 20, rows E3.1-E3.14; the lessons 81-301 |
+| E4 | 2027-01-02: PLANNED, not started (the plan commit "PDP11 E4 plan" -- NOT COMMITTED at the time of writing; the hash is recorded by the next fixation) | the memory operands and the full addressing modes, RMW, the comparisons (the memory forms, the removal of the redundant compares, the fast cases of setcc), the atomics, the auto-increment/decrement (the MIR pass + the LSR hints), the deferred indirection, the spill folding, the call frame | the plan: sec. 4.6; the input: sec. 4.2-4.5 |
+| E5-E8 | -- | NOT PLANNED yet (`PDP11.md` sec. 2: E5 -- varargs, tail calls, alloca/FP, naked, interrupt, BranchRelaxation; E6 -- Clang; E7 -- PIC, lld, compiler-rt, DWARF; E8 -- LLDB) | the input for the E5 planning: sec. 4.5 after E4 |
 
 ---
 
@@ -72,7 +66,7 @@
 
 **Working tree:** `D:\dev\llvm\llvm-aipdp-11` (LLVM 23.1.7, monorepo, git;
 `core.autocrlf=true`: the index is LF, see the EOL rule of sec. 5.1).
-Commits are made by the user, with messages of the form `PDP11 E3.14`.
+Commits are made by the user, with messages of the form `PDP11 E4.N`.
 
 > The working directory and the control build live on **R:**
 > (`R:\etc\temp\opencode`) since the crash of volume F: (2026-12-16, NTFS
@@ -897,7 +891,7 @@ relaxation, the relocations), `MC/Disassembler/PDP11` (4), the tools'
 | E3.11 (12-29) | 6f915af6733e | the SOB loops: «dec; tst; bne» + the pass PDP11FormSOB after RA (NOT SOB from the inserter: a defining terminator cannot be looped back at -O0); the rotations mod 16; the E3.10 miscompile fixed; `-pdp11-shift-loops` |
 | E3.12 (12-31) | 25218a34acad | the shifts i32/i64: the chain/loop threshold BY SIZE (the customer's clause "the loop at n >= 4 is optional"), «ashc» for i32 (ASHC_PAIR_ri), the variable srl = the loop, M = 3 = the 64 node with a dead word |
 | E3.13 (01-01) | abf0592cdbfc | the indirect jumps: the table in the spec's form «asl; jmp @tbl(R)» (the address NOT materialized), brind by the ISD pattern; the latent diamond fall-through defect fixed |
-| E3.14 (01-01) | NOT COMMITTED | i128 (the generic expansion, a test), the overflow intrinsics of every width (tests + the simulator), llvm.{s,u}mul.with.overflow i32/i64 (i32: one `__muldi3`; i64: generic), llvm.{s,u}mul.fix i16/i32 = the honest fatal; the review of the spec sec. 17; the compaction of this file |
+| E3.14 (01-01) | 187dd60fe433 | i128 (the generic expansion, a test), the overflow intrinsics of every width (tests + the simulator), llvm.{s,u}mul.with.overflow i32/i64 (i32: one `__muldi3`; i64: generic), llvm.{s,u}mul.fix i16/i32 = the honest fatal; the review of the spec sec. 17; the compaction of this file |
 
 The per-step records (the preparation with the facts/decisions/recipe, the
 journal, the patcher, the generators, the simulator layer, the tools):
@@ -981,7 +975,7 @@ fix, PDP11SystemLibrary). The step-by-step history of E2:
 
 ---
 
-## 4. THE NEXT STAGE -- THE INPUT FOR THE PLANNING OF E4
+## 4. STAGE E4 -- THE INPUT FOR THE PLANNING (4.1-4.5) AND THE PLAN (4.6)
 
 ### 4.1 The working rules for the next steps
 
@@ -995,7 +989,8 @@ the two differ, the progress wins). The tree is touched only after the
 rehearsal (the patcher on a copy, the private TableGen/build when needed).
 The first task of the E4 planning session: read `PDP11.md` sec. 2, 7.4-7.6,
 9, 10, 12, 17 and this sec. 4; write the E4 plan into this file (a new sec.
-4.6 or a separate plan) for the user's approval.
+4.6 or a separate plan) for the user's approval -- DONE 2027-01-02: the
+plan is sec. 4.6 (awaiting the approval; the decision points: sec. 4.6.4).
 
 ### 4.2 What the spec says about E4 (`PDP11.md`)
 
@@ -1070,8 +1065,8 @@ The first task of the E4 planning session: read `PDP11.md` sec. 2, 7.4-7.6,
   cc-csr-by-ret/call), varargs (E5), sret, byval (= args-stack); frame:
   frame-sp-only/alloca-dynamic-fp/frame-pointer-all (= frame), spill-fold,
   call-frame-push; misc: atomics; safety: model-dependent-negative.
-  E4 needs its own step list and sizes (the plan) -- the candidates below are
-  the input.
+  The step list and the sizes: sec. 4.6 (the plan of E4); the candidates
+  that are not steps: sec. 4.6.3.
 
 ### 4.3 What the E3 experience adds to the E4 plan (the pitfalls to expect)
 
@@ -1157,6 +1152,563 @@ The first task of the E4 planning session: read `PDP11.md` sec. 2, 7.4-7.6,
 | LLDB | -- | E8 | sec. 16 |
 | C++ exceptions (invoke/landingpad/resume) | OUTSIDE THE SPEC'S SCOPE -- an honest fatal | -- (the customer's decision) | sec. 14.2 |
 | **The permanent honest limits:** a frame > 64K (a hardware limit); mul.with.overflow.i16 without +mul (no full 16x16 product -- sec. 4.4 item 4); the division i128 (the names opted out); FPP/CIS/MMU (neither assembled nor decoded) | an honest fatal | -- | sec. 2.8 |
+
+### 4.6 THE PLAN OF STAGE E4 (2027-01-02; NOT started; for the approval)
+
+> The frame of the stage (`PDP11.md` sec. 2): "the full addressing modes in
+> CodeGen, RMW, the auto-increment/decrement (DAG + a MIR pass), the removal
+> of the comparisons; the criterion -- the tests addressing/RMW/autoinc".
+> The spec sections: 7.3, 7.5, 7.6, 9, 10, 12, 17 (the digest: sec. 4.2;
+> the pitfalls: sec. 4.3). **The plan is written; the steps are NOT started;
+> E4.1 begins only on the user's explicit instruction after the approval of
+> the plan (the decision points: sec. 4.6.4).** The sizes follow the user's
+> instruction of 2027-01-02: not too large a step (ONE feature per step --
+> the context of the implementation session must not swell), not too many
+> steps.
+
+#### 4.6.1 The rules of the stage (in addition to sec. 4.1 and sec. 2.7)
+
+- **The size of a step: ONE feature, S or M** (S = about 150 lines of the
+  target code at most, M = about 400; no L). A step that threatens to grow
+  to twice its estimate stops at a correct intermediate state (a working
+  feature or an honest diagnostic) and offers the SPLIT POINT marked in
+  its entry (sec. 3.3). A step = the preparation session (the record
+  `e4N-plan.md`: the facts with the anchors, the probes, the decisions,
+  the recipe; about 500 lines at most) + the implementation session (the
+  journal `e4N-progress.md`).
+- **At -O0 nothing folds** (a fact of LLVM 23.1.7): a pattern that folds
+  an interior chain-bearing node (a load) into the instruction it feeds
+  goes through `OPC_CheckFoldableChainNode` ->
+  `SelectionDAGISel::IsProfitableToFold` / `IsLegalToFold`
+  (SelectionDAGISel.cpp:2418-2433); both return false at
+  `CodeGenOptLevel::None`; at -O1+ a load folds into the root of its
+  pattern when it has one use and no cycle results (the chains are
+  validated by the common code). The "IsLegalToFold/IsProfitableToFold
+  as in MSP430" of the spec sec. 9.1 are not target hooks any more
+  (MSP430 does not override them). Consequences: the memory-operand forms
+  of E4.1-E4.4 and E4.11 appear at -O1+ only; the register patterns of
+  E4.1 and the patterns without an interior node (`(store 0, a)`) apply
+  at every opt level; the -O0 CHECK blocks of the old tests stay
+  unchanged by the folding steps; the new tests pin "-O0: the plain
+  form" explicitly; the MIR-level steps state their own -O0 behaviour
+  (DP9).
+- **The output of the old tests changes ON PURPOSE** -- that is the point
+  of the stage. The BEFORE list (WHICH functions are expected to change
+  and WHY) is written down BEFORE the comparison; the BEFORE/AFTER stands
+  are taken with the tools of E3.10/E3.11 (`e4N-before.py` /
+  `-after.py`; the asm baseline `e27-replay-e314\`); every difference is
+  READ; a function that became LONGER without a written reason is a
+  defect.
+- **The metric of the stage** (built at E4.1): `e4-size.py` -- the bytes
+  of the code (the st_size of the function symbols of the assembled
+  objects) of every positive test x {-O0,-O2} x both pipelines; the
+  stage base on the E3.14 tools: `e4-size-base.txt`. Every step reports
+  "before -> after" (the total and the per-file); an optimization step
+  whose total did not get smaller is a question to the user.
+- **The simulator executes ALL the test files on every step** (the old
+  tests on their new code): the text checks pin a shape, the execution
+  proves the folded forms. A new machine shape (a memory operand inside
+  a flag chain, a base register updated by an instruction, a folded
+  reload) gets a test with register pressure at -O0 and -O2 in both
+  pipelines (the rules 5, 19, 21). The models of the new modes and
+  instructions are self-tested on naked functions on the OLD tools
+  BEFORE the compiler change (the E3.10/E3.13 pattern).
+- **The scanners grow with the stage** (a rule that cannot fail by its
+  own negative control is not a rule): the hazard scan -- the memory
+  forms of the compares (E4.4), the Bcc after a non-compare producer
+  (E4.5), the new chains (E4.6), the folded reloads (E4.12); the
+  call-sequence scan -- revised at E4.13.
+- **The volatile and atomic accesses are never folded** into an RMW or a
+  memory-operand form (the number of the accesses is the semantics);
+  each folding step has a counter-example section.
+- **The model-dependent forms** (sec. 1.4 item 3): until E4.8 nothing can
+  produce them (the modes 2-5 are not selected today); from E4.8 on the
+  predicate + the verifier (every RUN line) + the AsmPrinter assert
+  exist BEFORE the first producer (E4.9); every producer (the Selection,
+  PDP11AutoIncDec, PDP11MemFold, PDP11CallFrameOpt,
+  foldMemoryOperandImpl) asks the same predicate before every fold.
+- **The common code**: ONE entry of `RuntimeLibcalls.td` in the stage --
+  the atomic libcall names (E4.7; `PDP11AtomicOptOut`, line 3035);
+  nothing else is planned. A common-code step = the full rebuild, the
+  extended run, the user's build with the tools (rule 20).
+- **The directories**: `R:\etc\temp\opencode\e4N\` = E4.N (`e41\` ...
+  `e414\`); this planning session: `e40\`. The tooling template of a
+  step: `e314\` (sec. 5.2). The preserved tools of the previous step:
+  `e4N\ctl<N-1>\bin\` (E4.1 keeps the tools of HEAD 64ff1726a748 as
+  `e41\ctl314\bin\`).
+- **Commits**: "PDP11 E4.N" by the user after every step; the plan commit
+  "PDP11 E4 plan" (this file, README-EN.md, the lessons).
+- **The exit criterion of the stage**: the names of the spec sec. 17 for
+  E4 exist as files and pass (E4.14); `unsupported.ll` has no E4 owner
+  left; the metric reported; the regression, the extended run, the
+  user's build and the simulator as after E3.14.
+
+#### 4.6.2 The steps (14; the dependencies; the sizes)
+
+The blocks: **A. The memory operands** E4.1-E4.4 -> **B. The
+comparisons** E4.5-E4.6 -> **C. The atomics** E4.7 -> **D. The
+auto-increment/decrement** E4.8-E4.11 -> **E. The frame** E4.12-E4.13 ->
+**F. The finalization** E4.14. The dependencies: E4.1 -> E4.2 -> E4.3,
+E4.4, E4.7, E4.12; E4.4 -> E4.5 -> E4.6 (the flag table is shared);
+E4.8 -> E4.9 -> E4.10, E4.11; E4.12 -> E4.13; all -> E4.14. The blocks B
+and C do not depend on D and E (the user may reorder them). Common to
+every step: the control build `LLVMPDP11CodeGen llc`, 0 warnings; the
+opcode renumbering of the MIR pins (rule 16); the regression; the
+fixation.
+
+**E4.1 -- The one-operand instructions: INC/DEC/CLR in registers and the
+one-operand RMW in memory [M]**
+- The feature: (1) the register patterns `(add x, 1)` -> INC_r, `(sub x,
+  1)` -> DEC_r, `(sub 0, x)` -> NEG_r, the zero value -> CLR_r (the list
+  and the canonicalization of DAGCombiner -- by the probes; `~x` is COM_r
+  since E3.2); (2) the memory RMW of sec. 9.1 at -O1+: `(store (add
+  (load a:$dst), 1), a:$dst)` -> INC_m, `... (sub ... 1)` -> DEC_m,
+  `(store 0, a)` -> CLR_m (a plain store -- every opt level), `(store
+  (xor (load a:$dst), -1), a:$dst)` -> COM_m, `(store (sub 0, (load
+  a:$dst)), a:$dst)` -> NEG_m; the candidates by the probes: ASL_m,
+  ASR_m, SWAB_m. The forms INC_r/DEC_r/NEG_r and CLR_r exist without
+  patterns (PDP11InstrCodeGen.td:811-813, 803-805); the loaded value
+  must have the single use at -O1+ (the common rule above).
+- The code: the class of the memory RMW form (no outs; ins cgmem:$dst;
+  mayLoad + mayStore; Defs = [PSW]), the CodeGenToMC rows, the sizes --
+  the helper `getMemOpBytes(MI, OpIdx)` (2 + 2 per extra word of the
+  triple) for ALL the memory forms of the stage.
+- The old tests: every `x + 1`, `x - 1`, `-x`, `x = 0` in a register at
+  EVERY opt level (arith-i16, branches, pointers, i1/i8/i32/i64, the
+  loops' counters «add #1,Rx» -> «inc Rx»); `(store 0, a)` -> CLR_m at
+  every opt level; the memory RMW of the alloca/spilled variables at
+  -O2; PDP11FormSOB already consumes DEC_r. The deliberate lines pinning
+  «add #1» are edited (the list in the record BEFORE the edit).
+- The tests: `rmw.ll` (NEW, generated; the one-operand section; the word
+  counts in the header -- the load/op/store of 4-6 words against 1-2);
+  the volatile counter-example; the pressure at -O0/-O2. The simulator:
+  the memory RMW of INC/DEC/CLR/COM/NEG with the modes (R)/X(R)/@#A.
+- The metric: `e4-size.py` + `e4-size-base.txt` (the E3.14 tools).
+
+**E4.2 -- The two-operand instructions with a memory operand: the source
+forms `_rm` and the RMW destination forms `_mr`/`_im` [M; the split
+point: (a) the source forms | (b) the RMW destination]**
+- The feature (the multiclass; the canon MSP430InstrInfo.td:489-497 --
+  the same `addr:$dst` in the load and in the store): for ADD/SUB/BIS/
+  BIC/XOR/AND/MOV: `_rm` = `(set GR16:$dst, (op (load addr:$src), x))`
+  (the loaded operand is the tied one or the free one -- both orders for
+  SUB/BIC); `_mr`/`_im` = `(store (op (load addr:$dst), x|imm),
+  addr:$dst)`; the priority: a step of +-1 is INC_m/DEC_m (E4.1) over
+  ADD_im; AND: `mem &= imm` -> BIC_im with the inverted mask
+  (inv16imm_XFORM), `mem &= x` -> the pseudo AND_mr («com t,x; bic
+  t,mem» by the inserter); XOR: «xor x,mem» is natural, `xor mem, imm` ->
+  the pseudo (the inserter: «mov #imm,t; xor t,mem»); MOV_mm («mov
+  (a),(b)», a word copy) -- by the probes. Only the plain i16 loads fold
+  (never the extending, volatile or atomic ones).
+- The code: the patterns, the CodeGenToMC rows, the sizes
+  (getMemOpBytes); the probes: a may-alias store between the load and
+  its use must stop the fold (the common legality -- the rule of sec.
+  4.6.1).
+- The old tests: at -O2 the loads fold into the arithmetic/logic
+  everywhere; the "no memory operand" pins (byte-ops.ll,
+  and-or-xor.ll -- the E3.6/E3.2 notes) are edited deliberately; at -O0
+  nothing changes.
+- The tests: `addr-modes.ll` (NEW: the matrix "every two-operand
+  instruction x {r, i, m} x {r, m}" + the symbolic X(R); grows in E4.8,
+  E4.9, E4.11), `rmw.ll` (+ the two-operand section: `+= -= |= &= ^=` by
+  a register and by a constant, the pointer/global/alloca destinations,
+  the volatile counter-example, the pressure). The simulator: ADD/SUB/
+  BIS/BIC/XOR with a memory operand.
+
+**E4.3 -- The byte RMW in memory (rmw-i8) [M]**
+- The feature: `(truncstore (op (extload i8 a:$dst), x), a:$dst)` (the
+  i8 values are promoted -- sext/zext/anyext loads) -> INCB_m/DECB_m/
+  CLRB_m/COMB_m/NEGB_m/BISB (or) /BICB (and-not: a constant mask
+  directly, a register through its inverted copy); the candidates ASLB_m,
+  ASRB_m, RORB_m, ROLB_m; `c += x` (there is no ADDB) stays
+  load/op/store -- the NOT lines.
+- The second half (the split point): «CLR R; BISB mem,R» for zextload
+  i8 (sec. 7.5; 1 word shorter than «movb; bic #177400») -- the tied
+  RMW form of BISB with a register destination (`Constraints = "$dst =
+  $src"`: the upper byte is preserved -- the "read-modify-write of the
+  whole register" of sec. 7.5) or a pseudo with an inserter.
+- The old tests: byte-ops.ll, i8.ll, i1.ll (the char arithmetic on
+  memory at -O2); the zextload pins if the second half is done.
+- The tests: `rmw-i8.ll` (NEW: the signed and the unsigned char, the odd
+  addresses, the volatile counter-example, the pressure). The simulator:
+  the byte RMW forms.
+
+**E4.4 -- The comparisons with a memory operand (cmp-mem) [M; the split
+point: (a) the word forms | (b) the byte forms]**
+- The feature: the fused pseudo-terminators get the memory forms (the
+  compare's operands are the operands of BRCC_*, sec. 4.3): BRCC_mr/rm
+  («cmp mem,R» / «cmp R,mem»), BRCC_im («cmp #c,mem»), BRCC_m («tst
+  mem»), BRBIT_im/rm («bit #mask,mem» / «bit R,mem»); the same compare
+  operands inside SELECT_cg_* (the inserter passes them through); the
+  forms CMP_mr/.../TST_m/BIT_im with Defs = [PSW] and no patterns.
+- The sizes: the compare part of a BRCC_* = getMemOpBytes -- in
+  getInstSizeInBytes, the byte counters of insertBranch/analyzeBranch/
+  removeBranch, isBranchOffsetInRange, PDP11FormSOB's "body <= 62 words"
+  (ONE helper everywhere).
+- (b) The byte compares TSTB_m/CMPB_im/BITB_im for `(ldi8sx addr)`
+  operands: eq/ne/lt/ge/le/gt are valid after a byte compare of
+  sign-extended bytes; the unsigned ones only when both operands are
+  known to be bytes (the known bits) -- the table in the record. The
+  i32/i64 chains are not touched (their words are compared from
+  registers by the inserter).
+- The old tests (at -O2): branches.ll, cmp-branch.ll, i32.ll/i64.ll,
+  pointers.ll.
+- The tests: `cmp-mem.ll` (NEW: the word + the byte sections; the branch
+  AND the value forms; the volatile counter-example; a compare with
+  memory inside a call sequence -- rule 12; the pressure).
+
+**E4.5 -- The removal of the redundant compares (sec. 7.6) [M]**
+- The table `PDP11InstrInfo::getFlagEffects` (sec. 1.4 item 4): per
+  opcode which of N/Z/V/C are set + the bits "the N/Z are those of
+  TST(result)" (MOV, ADD, SUB, BIS, BIC, XOR, INC, DEC, COM, NEG, ASL,
+  ASR, ROL, ROR, SWAB, ADC, SBC, TST, CMP, BIT) and "V is cleared" (MOV,
+  CLR, COM, SWAB, BIC, BIS, BIT, TST, XOR). The authority: `PDP11.md`
+  sec. 1.4 item 4 and the simulator's model (DP6).
+- The removal in PDP11ExpandBRCC (the LAST pass; the physical registers;
+  the compare stays the operands of the pseudo until then -- never two
+  separate instructions, rule 5): BRCC_r «tst X» is dropped when the
+  previous instruction of the same block defines exactly X, its flags
+  are TST-like, and the Bcc does not read V (eq/ne by Z, mi/pl by N) or
+  the producer clears V (lt/ge/le/gt). The generic hook
+  `optimizeCompareInstr` (TargetInstrInfo.h:1841) serves the standalone
+  compares -- none exist before the last pass; the choice is in the
+  record.
+- The consequences (every opt level): SOB is unaffected (PDP11FormSOB
+  runs before and sees the fused form); «dec Rc; tst Rc; bne L» not
+  formed into SOB becomes «dec Rc; bne L» (correct: DEC sets N/Z). The
+  spill/reload copies (MOV) and the reloads (MOV_rm) are TST-like
+  producers too -- the removal works at -O0.
+- The scanners: the hazard rule (1) learns the Bcc after a non-compare
+  producer; a MIR-level check (after `pdp11-expand-brcc`) proves "the
+  producer defines the compared register" (`e45-scanbcc.py` + its
+  control).
+- The old tests: every «tst Rx» right after a MOV/ADD/SUB/INC/DEC/...
+  (branches, cmp-branch, call, i32/i64, the SOB loops) -- at -O0 too.
+- The tests: `cmp-remove.ll` (NEW name -- DP3; per producer class x
+  {eq, ne, mi, pl, lt, ge, le, gt}; the negatives: MUL/DIV (CodeGen
+  never reads their flags), a different register, a PSW-writing
+  instruction in between; the pressure at -O0/-O2).
+
+**E4.6 -- The fast cases of setcc: the value of a comparison without the
+diamond (sec. 7.6) [M]**
+- (a) The feature: the fast paths in LowerSETCC before the SELECT_cg
+  diamond, ONE pseudo per sequence expanded in place after regalloc
+  (the E3.10 pattern -- no copy or spill can get inside): `x < 0` ->
+  «mov x,R; sxt R; neg R», `x >= 0` -> «mov x,R; sxt R; inc R», the
+  unsigned `<`/`>=` by C -> «clr R; cmp a,b; adc R» / «mov #1,R; cmp
+  a,b; sbc R» (CLR clears C -- it goes BEFORE the compare), `!= 0` ->
+  «clr R; neg x; adc R» (when x is dead); the table "the case | the
+  words | the diamond's words" in the record decides the final list.
+- (b) The constants of the arms (the split point): a general select with
+  constant arms materializes them IN the arms («mov #2» / «mov #3»),
+  not before the compare («mov R3,R0; br»).
+- The old tests (every opt level): branches.ll (the setcc/select
+  sections), i1.ll, sext-zext.ll, i32.ll/i64.ll (the narrow folds
+  against 0/-1).
+- The tests: `setcc-fast.ll` (NEW name -- DP3): every fast case x {the
+  value, a store, a call argument} x the pressure; the SPEC = the IR
+  semantics.
+
+**E4.7 -- The atomics (sec. 7.4) [M]**
+- The feature: `setMaxAtomicSizeInBitsSupported(16)`; ATOMIC_LOAD/STORE
+  i16 -> MOV (the MMO keeps the ordering/volatility); the RMW with the
+  result unused -- a single RMW instruction of E4.1/E4.2 with the MMO of
+  the atomic: add/sub (ADD/SUB), or (BIS), xor (XOR), inc/dec, and with
+  a CONSTANT mask (BIC_im); the mechanism -- a target DAGCombine BEFORE
+  the legalization replaces the node (the emptiness of the result's use
+  is checked there, never in the legalizer -- rule 14) with a target
+  node matched by the `_mr` form.
+- The rest (the old value used, xchg, cmpxchg, min/max, nand, i8) goes
+  through the common path of LLVM 23: the IR pass AtomicExpand
+  (`shouldExpandAtomic*InIR`, TargetLowering.h:2471-2509) with the
+  libcalls of the family `__atomic_*_2` (RTLIB::ATOMIC_LOAD_2,
+  ATOMIC_FETCH_ADD_2, ATOMIC_COMPARE_EXCHANGE_2 ...,
+  AtomicExpandPass.cpp:1899-1950) -- NOT the `__sync_*` family of the
+  spec (DP4); the names are registered by ONE change of
+  `PDP11AtomicOptOut` (RuntimeLibcalls.td:3035) -> the full rebuild,
+  the extended run, the user's build with the tools. The known trap:
+  the `order` argument is created as i32 (AtomicExpandPass.cpp:2084-2088,
+  an upstream TODO for 16-bit int targets) -- the call layout is fixed
+  in the record (DP4) and the runtime's prototypes are an E7 item.
+- i8 atomics: the `_1` libcalls only, or the honest fatal (DP4); the
+  fence: the common default (DP4).
+- `unsupported.ll`: the two ATOMIC sections removed; "no Cannot select"
+  in the whole target after the step (sec. 2.8 is updated).
+- The old tests: none by design (the atomic nodes are today's "Cannot
+  select"); the renumbering only.
+- The tests: `atomics.ll` (NEW: load/store/rmw/cmpxchg/fence x
+  {monotonic, seq_cst, volatile} x {the result used, unused}); the
+  simulator: the `__atomic_*_2` libcalls emulated.
+
+**E4.8 -- The model-dependent safety net + the forms of the
+auto-increment/decrement [M]**
+- The predicate `PDP11InstrInfo::isModelDependent(const MachineInstr&)`
+  (sec. 1.4 item 3 (a)-(e); before RA "the same vreg or its copy", after
+  RA the physical registers; from the cgmem triples and the register
+  operands) -- called from `verifyInstruction` (the MachineVerifier =
+  every RUN line of every CodeGen test) and from
+  `PDP11AsmPrinter::emitInstruction` (an assert on the lowered MCInst
+  through the existing `PDP11MCChecks::findModelDependent` -- the last
+  line of defence of the user's Debug build).
+- The TD: the operands `cgmem_pi/_pd/_pii/_pdi` (the modes 2/4/3/5); the
+  base register + the tied def `Constraints = "$base = $base_wb,
+  @earlyclobber $base_wb"` (the ARM canon); the base class without PC
+  and SP (SP only in the push/pop variants whose other operand class
+  has no SP); a multiclass generates the forms ONLY for the (src, dst)
+  classes the producers create in E4.9/E4.11/E4.13: the loads/stores
+  MOV/MOVB (incl. the copy «mov (R1)+,(R2)+»), ONE auto operand of "any
+  instruction" for the pass (ADD/SUB/BIS/BIC/XOR, the compare of
+  BRCC_*, INC/DEC/...); the names follow the matrix notation of sec. 9.1
+  (r/i/m/pi/pd/pii/pdi).
+- The sizes (getMemOpBytes), the MCInstLower (the def `$base_wb` is not
+  encoded: the mode carries it), the renumbering.
+- NOTHING produces the forms yet: the regression is byte-identical.
+- The tests: `model-dependent-negative.ll` (NEW: the MIR bodies with the
+  offending forms (a)-(e) -- the verifier's diagnostics; the valid forms
+  pass; the IR scenario `*p++ = p` stays plain today), a positive
+  section of `addr-modes.ll` (MIR-level).
+
+**E4.9 -- The MIR pass PDP11AutoIncDec: any instruction, one block [M;
+the split point: (a) the loads/stores | (b) any instruction + the word
+chains]**
+- The feature (sec. 10.4 level 3): pre-RA, in SSA, right after ISel
+  (the legacy hook addMachineSSAOptimization/addPreRegAlloc,
+  TargetPassConfig.h:369/383; the new PM -- the corresponding hook; the
+  choice in the record): inside one block a use of the base `Rb` in a
+  memory operand `(Rb)` + `Rb' = ADD Rb,#size` (ADD_ir/INC_r/DEC_r) ->
+  the form `_pi` (the instruction defines Rb', the ADD is erased); the
+  symmetric `Rb' = SUB Rb,#size` ... a use of `(Rb')` -> `-(Rb)` (`_pd`);
+  (b) the chains `(Rb), 2(Rb)` + `ADD #4,Rb` -> `(Rb)+,(Rb)+` (the i32
+  words) and the copy `MOV (R1)+,(R2)+`.
+- The checks: the access size = the step (a byte instruction: 1, a word:
+  2); the base has no other use after the instruction; no PSW reader
+  between the ADD and the next PSW producer (the chains ADC/SBC/ROL/ROR/
+  SXT read the flags of an ADD -- rule 5); not SP/PC; the
+  model-dependent predicate (the base in another operand of the same
+  instruction -- case (a)); the two-address rules 2/6 (the def is a NEW
+  vreg).
+- The models: ARMLoadStoreOptimizer::MergeBaseUpdateLoadStore,
+  AArch64LoadStoreOptimizer::findMatchingUpdateInsnForward/Backward
+  (the anchors in the record). The shapes without LSR: the straight-line
+  `*p++`/`*--p`, the do-while bodies (the access and the increment in
+  one block), the field walks; the `for`/`while` loops with the
+  increment in the latch -- E4.10.
+- The tests: `autoinc.ll`, `autodec.ll` (NEW), `autoinc-negative.ll`
+  (NEW: the base in both operands (`*p++ = p`), the flags of the
+  increment used by a compare, the other uses of the base, the byte/word
+  size mismatch, SP as the base), the pass test `autoinc-pass.mir` (NEW;
+  the input/output MIR; DP3); the pressure at -O0/-O2 (the copies of
+  RegAllocFast). The simulator: the modes 2/4 for ANY operand (the base
+  updated by the instruction; the byte step 1; SP/PC always 2) -- the
+  self-test on naked functions on the OLD tools BEFORE the compiler
+  change.
+- The old tests: the pointer walks in one block (pointers.ll,
+  args-stack.ll, byval, frame-value.ll) -- the BEFORE list by the probes.
+
+**E4.10 -- The LSR hints (TTI): the auto-increment in loops [M; the split
+point: (a) AMK_PostIndexed | (b) AMK_PreIndexed (the descending loops)]**
+- The feature (sec. 10.4 level 1): `PDP11TTIImpl`:
+  getPreferredAddressingMode -> AMK_PostIndexed (AMK_PreIndexed for the
+  descending loops -- by the facts of LSR: LoopStrengthReduce.cpp:
+  1445-1471, 3779, 3969); isIndexedLoadLegal/isIndexedStoreLegal = true
+  for POST_INC/PRE_DEC i8/i16 (TargetTransformInfo.h:1893-1896 -- LSR
+  asks them itself: LoopStrengthReduce.cpp:1461, 3969); the cost hooks
+  LSR asks (the facts); the consumer is the pass of E4.9.
+- The probes FIRST (a private build; the record holds the IR dumps): how
+  LSR makes a use post-inc and whether the shape "the increment right
+  after the access, in the same block" appears WITHOUT the DAG indexed
+  mechanism. If it does not -- the reserve R1 becomes a step (DP2).
+- The old tests: EVERY loop with an array access or a pointer arithmetic
+  at -O2 (branches, call, pointers, i32/i64, the shift loops) -- the
+  largest BEFORE list of the stage; every difference is READ; the total
+  bytes (the metric) must not grow.
+- The tests: `autoinc.ll`/`autodec.ll` (+ the loops: the sum of an array
+  i8/i16/i32, the strcpy/memcpy/strlen shapes, the reverse traversal);
+  the CPU equivalence by diff.
+
+**E4.11 -- The deferred indirection (addr-deferred): @X(R), @A, @(R)+,
+@-(R) [M]**
+- The feature (sec. 9.1): `SelectAddrDeferred` -- the ComplexPattern for
+  the loads/stores whose address is a LOAD of a pointer with the single
+  use as that address: `(load (load X(R)))` -> the mode 7, `(load (load
+  @#A))` -> the mode 77 (`@A`); both the loads and the stores (the
+  operand is the triple (7|77, base, disp)); the volatile/atomic inner
+  loads are never folded; with the auto-increment: `@(R)+` (the mode 3)
+  / `@-(R)` (the mode 5) -- a walk over a table of pointers (the manual
+  Select of `load (load R)` + the increment, or the pass's deferred
+  pattern -- the facts); the predicate of E4.8.
+- The pitfall: the folded instruction reads TWO locations but carries
+  ONE MMO -> a conservative MMO (it may alias everything), otherwise the
+  scheduler at -O2 may move a store to the pointer slot across it; the
+  test "an access through a pointer in memory, then a store to that
+  slot".
+- The simulator: the double indirection of the modes 7/77/3/5 (a pointer
+  in memory, the .rodata and the globals as the pointer tables) -- the
+  self-test on the OLD tools.
+- The tests: `addr-deferred.ll` (NEW: the pointer loads/stores, the
+  table of pointers, the globals, the volatile and the multi-use
+  counter-examples, the scheduler pitfall); `addr-modes.ll` (the static
+  matrix complete: 0/1/6/7/27/37/77).
+- The old tests: at -O2 the loads through a pointer in memory
+  (args-stack.ll, pointers.ll, globals-access.ll, frame-value.ll).
+
+**E4.12 -- The folding beyond the Selection: the spill slots as operands
+(spill-fold) + PDP11MemFold [M]**
+- (a) The certain part (sec. 9.2 level 3): the standard RA interface
+  `foldMemoryOperand` / `foldMemoryOperandImpl` (TargetInstrInfo.h:1269,
+  1457-1470): a reload of a spilled vreg folds into the source memory
+  operand of any instruction with a `_rm` form; a reload + a store of
+  the same slot around a two-address instruction -> the RMW form on the
+  slot («ADD 4(SP),R1»); the restrictions: ONE memory operand per
+  instruction, the model-dependent predicate, the BRCC_* compare
+  operands (expanded after RA) are not folded, the reloads that feed the
+  inserter chains are not folded (rule 5) -- the facts in the record.
+- (b) `PDP11MemFold` (pre-RA, in SSA; sec. 9.2 level 2) -- ONLY what the
+  probes prove is left after the Selection: the word-wise RMW of i32/i64
+  in memory («inc (R); adc 2(R)», «add #imm,(R); adc 2(R)», the neg
+  chain -- the one-operand memory forms ADC_m/SBC_m), a single-use load
+  that the Selection did not fold; if the probes show nothing -- the
+  pass is NOT written (DP7).
+- The tests: `spill-fold.ll` (NEW: the pressure at -O0/-O2 around every
+  foldable instruction; the MIR after the RA; the two-address RMW on a
+  slot), i32.ll/i64.ll (+ the memory RMW sections if (b)).
+- The old tests: the functions with spills at -O0/-O2 -- a large BEFORE
+  list; the hazard scan: the folded reload is still a MOV (it sets N/Z
+  and not C) -- a test with pressure for the chains by N.
+
+**E4.13 -- The call frame: the copy of SP folded, the pushed arguments by
+the sizes (call-frame-push) [M]**
+- (a) The certain part (every opt level): the copy of SP before the
+  outgoing arguments («mov SP,Rt; mov x,N(Rt)», LowerCall,
+  PDP11ISelLowering.cpp:754-763) folds into «mov x,N(SP)» -- the
+  physical SP as the base inside the frame (the chain keeps the stores
+  inside CALLSEQ); in a function with a VLA the copy stays (the frame is
+  not reserved there); -1 word per call site with stack arguments. The
+  call-sequence scan is revised: an SP-relative argument store inside
+  the frame is legal by design; the E3.9b rule (a copy of SP taken
+  INSIDE a frame) stays forbidden.
+- (b) The push/pop form (sec. 7.3 phase 2 -- a PROPOSAL of the spec,
+  DP5): the pass PDP11CallFrameOpt (the model: the X86 pass of the same
+  purpose): the stores of the outgoing arguments -> «mov x,-(SP)» in the
+  argument order; the cleanup «tst (SP)+» (2 bytes) / «cmp (SP)+,(SP)+»
+  (4) / «add #n,SP»; the FrameIndex offsets after the pushes inside the
+  frame; implemented ONLY for the argument sizes where it is shorter
+  than (a) by the measured words (the table in the record); the prologue
+  n=4 «cmp -(SP),-(SP)» (the proposal of sec. 7.3) -- by the sizes.
+- The tests: `call-frame-push.ll` (NEW), call.ll, args-stack.ll,
+  select-call.ll, vla-call.ll (the VLA functions keep the copy),
+  cc-csr-by-ret.ll.
+- The old tests: EVERY function with a call -- together with E4.10 the
+  largest BEFORE list; the simulator on everything (the calls are the
+  heart of the ABI).
+
+**E4.14 -- The finalization of E4 [M]**
+- The review of the spec sec. 17 names against the files (the table
+  "the name -> the file", incl. the abi/frame names already covered:
+  cc-first-arg = args-first.ll, cc-stack-args/byval = args-stack.ll,
+  cc-return-i32/i64 = cc-csr-by-ret.ll/call.ll, frame-sp-only/
+  alloca-dynamic-fp/frame-pointer-all = frame.ll) -- as E3.14 did for
+  E3; the matrix of `addr-modes.ll` complete; `unsupported.ll` without
+  an E4 owner; the stage metric (before -> after); the extended run; the
+  user's build replay; the simulator on all; the residue -> sec. 4.5 for
+  E5+; this file: sec. 2 "what is built" for E4, sec. 3 for E4.
+
+#### 4.6.3 The reserve (the candidates -- NOT steps; by the user's decision)
+
+Each item becomes a step only by the user's decision, inserted before
+E4.14:
+
+- R1. The DAG indexed loads/stores (sec. 10.4 level 2:
+  getPostIndexedAddressParts/getPreIndexedAddressParts,
+  TargetLowering.h:4128-4138; the manual Select; the TD
+  post_store/pre_store, TargetSelectionDAG.td:1613-1665) -- the spec's
+  proposal; skipped in favour of the MIR pass (DP2) unless the E4.10
+  probes show LSR does not form the shapes without it.
+- R2. «CLR R; BISB mem,R» (zextload i8) and the class "a mask after a
+  boolean value" created by the op legalizer (the «and x, 1» of `store
+  i1` of a comparison, the «and 255» of `zext (load i1)`): a pre-ISel
+  hook (PreprocessISelDAG) or a Custom action for the i1 loads -- if
+  not done inside E4.3.
+- R3. The value of a comparison, part 2: the CSE of a compare used as a
+  value AND as a branch (cmp_val_both); the boolean/fcmp/narrow
+  condition of an i32/i64 select; the i32/i64 switch at -O0 through the
+  value diamond; the bit test (BTST) of sparse switches.
+- R4. The EIS memory forms: MUL_PAIR and DIV with a memory source.
+- R5. The small arithmetic forms: neg i32/i64 (by the sizes), the
+  untied SHL16 pseudo (a mov + a CSR where the source is dead), the
+  "word-constant" forms of mixed operands, «(x % 2^k) == 0» -> BIT,
+  the known-non-negative sdiv -> `__udivhi3` at +eis, the self-move
+  «mov R1,R1» of DIV, `mul (zext lo), (zext lo)` i32 -> combineWideMul,
+  cttz i32/i64 by a single libcall, dead loads at -O0, select over
+  memory (shouldSinkOperands).
+- R6. The rotations i32/i64 and the two-operand funnel shifts.
+- R7. The mulh division chains (MULHS/MULHU at +mul; the decision D1 of
+  E3.8 revisited).
+- R8. The libcall-based full product for mul.with.overflow.i16 without
+  +mul (`__mulsi3`): closes one of the "permanent honest limits" (sec.
+  4.4 item 4).
+- R9. The VLA with an alignment > 2 (the honest fatal today) -- E4 or
+  E5 (DP8).
+- R10. The general HardwareLoops-like SOB formation and SOB -> DEC+BNE
+  via BranchRelaxation (sec. 12) -- a later stage (sec. 4.4 item 9).
+- R11. The RMW/memory-operand forms at -O0 by a manual Select (the
+  target's `Select()` for ISD::STORE against the common -O0 rule of sec.
+  4.6.1).
+- Not a candidate: mul.fix (outside the spec, sec. 4.4 item 5), the
+  exceptions, the i128 division names (E7).
+
+#### 4.6.4 The decision points for the user
+
+- DP1. The plan as a whole: to approve, to merge (the natural merges:
+  E4.5 + E4.6, E4.10 + E4.11), to drop (the optional halves: E4.3(b),
+  E4.6(b), E4.10(b), E4.12(b), E4.13(b)) or to reorder (the blocks B/C
+  against D/E).
+- DP2. The DAG indexed level (the spec's sec. 10 level 2) is skipped in
+  favour of the MIR pass -- a deviation from the three-level scheme of
+  the spec (which the spec itself marks as a proposal); R1 becomes a
+  step only if the E4.10 probes require it.
+- DP3. The names of the tests that the spec sec. 17 does not list:
+  cmp-remove.ll, setcc-fast.ll, autoinc-pass.mir (memfold.ll if
+  E4.12(b)).
+- DP4. The atomics: the libcall family `__atomic_*_2` (what LLVM 23
+  emits) instead of the spec's `__sync_*`; the layout of the `order`
+  argument (i32 in the IR -- the runtime's prototypes are fixed in E7,
+  or the target casts at the IR level); i8 -- the `_1` libcalls or the
+  honest fatal; the fence -- the common default.
+- DP5. The push/pop form of the arguments (E4.13(b)): only where it is
+  shorter by the measured words, or not at all.
+- DP6. The flag table: `PDP11.md` sec. 1.4 item 4 is the authority (COM
+  sets C -- the simulator models it so; the DEC handbook clears C). If
+  the customer confirms the difference is model-dependent, "CodeGen
+  never relies on C after COM" becomes an invariant (true today -- the
+  E4.5 record proves it by a scan); the TST removal reads N/Z/V only --
+  not blocking.
+- DP7. PDP11MemFold (E4.12(b)): written only for what the probes prove.
+- DP8. The reserve: which items (if any) become steps before E4.14; the
+  owner of R9 (E4 or E5).
+- DP9. -O0: the Selection-level forms do not fold (the rule of LLVM 23,
+  sec. 4.6.1) -- accept, or R11; the MIR-level passes (E4.9, E4.12,
+  E4.13(b)) at -O1+ (the precedent of the ARM/AArch64 load-store
+  optimizers) or at every level.
+
+#### 4.6.5 The status table (updated by the fixation of every step)
+
+| The step | The status | The commit | The deviations from the plan |
+|---|---|---|---|
+| E4.1 | not started | -- | -- |
+| E4.2 | not started | -- | -- |
+| E4.3 | not started | -- | -- |
+| E4.4 | not started | -- | -- |
+| E4.5 | not started | -- | -- |
+| E4.6 | not started | -- | -- |
+| E4.7 | not started | -- | -- |
+| E4.8 | not started | -- | -- |
+| E4.9 | not started | -- | -- |
+| E4.10 | not started | -- | -- |
+| E4.11 | not started | -- | -- |
+| E4.12 | not started | -- | -- |
+| E4.13 | not started | -- | -- |
+| E4.14 | not started | -- | -- |
 
 ---
 
@@ -1323,14 +1875,14 @@ tests avoid those shapes.
 
 ### 5.4 Git
 
-One commit per step, made by the user: "PDP11 E3.N" -- the target files, the
-tests, `PDP11-STATE-EN.md`, `PDP11-LESSONS-EN.md`, `README-EN.md`, `PDP11.md`
-(sec. 20); for a common-code step also the common files (the commit of the
-fix (c) -- by the user's decision, as a backport). The agent stages nothing.
-The decision that a step's commit records: `PDP11.md` sec. 20. For E3.14 TWO
-commits are natural (the user's choice): "PDP11 E3.14" (the code, the tests,
-README-EN.md, PDP11.md, the lessons) and "PDP11 STATE: compact after E3" (this
-file).
+One commit per step, made by the user: "PDP11 E3.N" in E3, "PDP11 E4.N" in
+E4 -- the target files, the tests, `PDP11-STATE-EN.md`, `PDP11-LESSONS-EN.md`,
+`README-EN.md`, `PDP11.md` (sec. 20); for a common-code step also the common
+files (the commit of the fix (c) -- by the user's decision, as a backport).
+The agent stages nothing. E3.14 was committed as TWO commits: 187dd60fe433
+"PDP11 E3.14" (the code, the tests, README-EN.md, PDP11.md, the lessons) and
+64ff1726a748 "PDP11 E3 State" (this file). The plan of E4: "PDP11 E4 plan"
+(this file, README-EN.md, the lessons).
 
 ### 5.5 The simulator (the arbiter of correctness)
 
